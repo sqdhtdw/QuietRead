@@ -1,3 +1,4 @@
+pub mod opds;
 pub mod tomato;
 
 use crate::db::{settings_repo, DbManager};
@@ -234,9 +235,11 @@ pub struct ProviderManager {
 
 impl ProviderManager {
     pub fn new(data_dir: PathBuf) -> Self {
-        let tomato_provider: Arc<dyn BookProvider> = Arc::new(tomato::TomatoProvider::new(data_dir));
+        let tomato_provider: Arc<dyn BookProvider> =
+            Arc::new(tomato::TomatoProvider::new(data_dir.clone()));
+        let opds_provider: Arc<dyn BookProvider> = Arc::new(opds::OpdsProvider::new(data_dir));
         Self {
-            providers: vec![tomato_provider],
+            providers: vec![tomato_provider, opds_provider],
             next_job_seq: AtomicU64::new(0),
             queue: Arc::new(Mutex::new(QueueState::default())),
             shutdown_flag: Arc::new(AtomicBool::new(false)),

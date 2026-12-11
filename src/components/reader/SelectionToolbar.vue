@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from "vue";
-import { Copy, Filter, Search, Trash2, X } from "lucide-vue-next";
+import { Copy, Filter, MessageSquareText, Search, Trash2, X } from "lucide-vue-next";
 import type { BookHighlight, HighlightColor, PurifyScope } from "@/types";
 import { HIGHLIGHT_COLOR_OPTIONS, type SelectionAnchor } from "@/utils/highlights";
 
@@ -19,6 +19,7 @@ const emit = defineEmits<{
   highlight: [color: HighlightColor];
   purify: [scope: PurifyScope];
   search: [keyword: string];
+  askAi: [quote: string];
   copy: [text: string];
   updateHighlight: [highlightId: string, patch: { color?: HighlightColor; note?: string }];
   deleteHighlight: [highlightId: string];
@@ -273,6 +274,16 @@ function handleChangeColor(color: HighlightColor) {
 
         <span class="bar-sep" aria-hidden="true" />
 
+        <button
+          type="button"
+          class="bar-action"
+          title="向 AI 小助手提问选中片段"
+          @mousedown.prevent
+          @click="emit('askAi', selection.displayText)"
+        >
+          <MessageSquareText :size="13" :stroke-width="1.6" />
+          <span>问 AI</span>
+        </button>
         <button
           type="button"
           class="bar-action"

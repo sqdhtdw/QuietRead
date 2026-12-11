@@ -7,6 +7,7 @@ import { applyPurifyRulesToBook, savePurifyRule } from "@/api/purify";
 import { setMiniWindowMode } from "@/api/system";
 import AppearanceDrawer from "@/components/reader/AppearanceDrawer.vue";
 import AutoReadBar from "@/components/reader/AutoReadBar.vue";
+import AiAssistantDrawer from "@/components/reader/AiAssistantDrawer.vue";
 import BookmarkDrawer from "@/components/reader/BookmarkDrawer.vue";
 import ImageLightbox from "@/components/reader/ImageLightbox.vue";
 import ReaderCanvas, { type PageStatePayload } from "@/components/reader/ReaderCanvas.vue";
@@ -17,6 +18,7 @@ import SelectionToolbar from "@/components/reader/SelectionToolbar.vue";
 import TocDrawer from "@/components/reader/TocDrawer.vue";
 import TtsControlBar from "@/components/reader/TtsControlBar.vue";
 import PurifyRuleDrawer from "@/components/settings/PurifyRuleDrawer.vue";
+import SystemSettingsDialog from "@/components/settings/SystemSettingsDialog.vue";
 import { useAutoRead } from "@/composables/useAutoRead";
 import { useReaderShortcuts } from "@/composables/useReaderShortcuts";
 import { useReadingTracker } from "@/composables/useReadingTracker";
@@ -93,12 +95,33 @@ const activeHighlight = computed<BookHighlight | null>(() => {
   return r.highlights.find((item) => item.id === activeHighlightId.value) ?? null;
 });
 
+const settingsDialogOpen = ref(false);
+const aiPendingQuote = ref("");
+const aiPendingQuoteToken = ref(0);
 const overlayBlocked = computed(
-  () => r.activeDrawer !== null || r.lightboxSrc !== null || updaterStore.state.dialogOpen,
+  () =>
+    r.activeDrawer !== null ||
+    r.lightboxSrc !== null ||
+    settingsDialogOpen.value ||
+    updaterStore.state.dialogOpen,
 );
 const chromePinnedOpen = computed(
-  () => r.activeDrawer !== null || r.lightboxSrc !== null || !r.chapter,
+  () => r.activeDrawer !== null || r.lightboxSrc !== null || settingsDialogOpen.value || !r.chapter,
 );
+const currentChapterPlainText = computed(() => {
+  const chapter = r.chapter;
+  if (!chapter) return "";
+  if (chapter.paragraphs && chapter.paragraphs.length > 0) {
+    return chapter.paragraphs.join("\n\n");
+  }
+  const epubBody = scrollContainerRef.value?.querySelector<HTMLElement>(".epub-body");
+  if (epubBody) {
+    return (epubBody.innerText || epubBody.textContent || "").trim();
+  }
+  if (!chapter.html) return "";
+  const parsed = new DOMParser().parseFromString(chapter.html, "text/html");
+  return (parsed.body?.textContent || "").replace(/\s+\n/g, "\n").trim();
+});
 const isTopBarVisible = computed(() => chromePinnedOpen.value || topBarRevealed.value);
 const isScrollbarHidden = computed(
   () => !chromePinnedOpen.value && !topBarRevealed.value && !scrollbarRevealed.value,
@@ -838,6 +861,16 @@ function handleSearchSelection(keyword: string) {
   r.activeDrawer = "search";
 }
 
+function handleAskAiSelection(quote: string) {
+  const trimmed = quote.trim();
+  dismissSelectionUi();
+  clearBrowserSelection();
+  if (!trimmed) return;
+  aiPendingQuote.value = trimmed;
+  aiPendingQuoteToken.value += 1;
+  r.activeDrawer = "ai";
+}
+
 function copyTextFallback(text: string): boolean {
   try {
     const textarea = document.createElement("textarea");
@@ -916,6 +949,10 @@ async function handleToggleFullscreen() {
 }
 
 async function handleEscape() {
+  if (settingsDialogOpen.value) {
+    settingsDialogOpen.value = false;
+    return;
+  }
   if (selectionAnchor.value || activeHighlightId.value) {
     dismissSelectionUi();
     clearBrowserSelection();
@@ -1026,6 +1063,10 @@ useReaderShortcuts({
     r.activeDrawer = "search";
   },
   onToggleAppearance: () => readerStore.toggleDrawer("appearance"),
+  onToggleAi: () => {
+    if (miniMode.value) return;
+    readerStore.toggleDrawer("ai");
+  },
   onAddBookmark: handleAddBookmark,
   onToggleFullscreen: () => {
     void handleToggleFullscreen();
@@ -1172,6 +1213,7 @@ onBeforeUnmount(() => {
       @highlight="(color) => void handleCreateHighlight(color)"
       @purify="(scope) => void handleQuickPurify(scope)"
       @search="handleSearchSelection"
+      @ask-ai="handleAskAiSelection"
       @copy="(text) => void handleCopySelection(text)"
       @update-highlight="handleUpdateHighlight"
       @delete-highlight="(id) => void handleDeleteHighlight(id)"
@@ -1187,6 +1229,11 @@ onBeforeUnmount(() => {
     <TtsControlBar
       :visible="tts.visible.value"
       :is-playing="tts.isPlaying.value"
+      :engine="tts.engine.value"
+      :edge-voice="tts.edgeVoice.value"
+      :edge-voices="tts.edgeVoices.value"
+      :custom-voice-label="tts.customVoiceLabel.value"
+      :fallback-to-local="tts.fallbackToLocal.value"
       :rate="tts.rate.value"
       :voice-u-r-i="tts.selectedVoiceURI.value"
       :voices="tts.voices.value"
@@ -1197,6 +1244,8 @@ onBeforeUnmount(() => {
       @toggle-play="tts.togglePlayPause()"
       @prev="tts.prevSegment()"
       @next="tts.nextSegment()"
+      @change-engine="tts.setEngine"
+      @change-edge-voice="tts.setEdgeVoice"
       @change-rate="tts.setRate"
       @change-voice="tts.setVoice"
       @change-sleep="tts.setSleepTimer"
@@ -1272,6 +1321,29 @@ onBeforeUnmount(() => {
       :book-title="r.book?.summary.title"
       @close="readerStore.closeDrawer()"
       @applied="void handlePurifyApplied()"
+    />
+
+    <AiAssistantDrawer
+      :open="r.activeDrawer === 'ai'"
+      :book-id="r.book?.summary.id ?? null"
+      :chapter-index="r.chapterIndex"
+      :chapters="r.chapters"
+      :chapter-text="currentChapterPlainText"
+      :pending-quote="aiPendingQuote"
+      :pending-quote-token="aiPendingQuoteToken"
+      @close="readerStore.closeDrawer()"
+      @open-settings="settingsDialogOpen = true"
+    />
+
+    <SystemSettingsDialog
+      :open="settingsDialogOpen"
+      @close="settingsDialogOpen = false"
+      @restored="
+        () => {
+          settingsDialogOpen = false;
+          void handleBack();
+        }
+      "
     />
 
     <ImageLightbox :src="r.lightboxSrc" @close="r.lightboxSrc = null" />

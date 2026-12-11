@@ -32,7 +32,10 @@ pub async fn update_app_settings(
     let provider_touched = patch.tomato_bridge_mode.is_some()
         || patch.tomato_exe_path.is_some()
         || patch.tomato_server_url.is_some()
-        || patch.tomato_password.is_some();
+        || patch.tomato_password.is_some()
+        || patch.opds_base_url.is_some()
+        || patch.opds_username.is_some()
+        || patch.opds_password.is_some();
     let updated = tokio::task::spawn_blocking(move || settings_repo::update_app_settings(&db, &patch))
         .await
         .map_err(|e| AppError::Internal(e.to_string()).to_command_error())??;

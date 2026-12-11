@@ -7,6 +7,7 @@ import {
   setWindowOpacity,
   updateAppSettings,
 } from "@/api/system";
+import { DEFAULT_AI_SYSTEM_PROMPT } from "@/types/ai";
 import type { AppSettings, AppSettingsPatch, SystemFont, ThemeId } from "@/types";
 import { toastStore } from "./toast";
 
@@ -47,6 +48,19 @@ const DEFAULT_SETTINGS: AppSettings = {
   tomatoServerUrl: "http://127.0.0.1:18423",
   tomatoPassword: "",
   tomatoOutputFormat: "epub",
+  opdsBaseUrl: "",
+  opdsUsername: "",
+  opdsPassword: "",
+  ttsEngine: "local",
+  ttsEdgeVoice: "zh-CN-XiaoxiaoNeural",
+  ttsCustomUrl: "",
+  ttsCustomKey: "",
+  ttsCustomModel: "",
+  ttsCustomVoice: "",
+  aiBaseUrl: "",
+  aiApiKey: "",
+  aiModel: "",
+  aiSystemPrompt: DEFAULT_AI_SYSTEM_PROMPT,
 };
 
 const systemPrefersDark = ref(

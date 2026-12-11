@@ -253,6 +253,15 @@ pub fn run() {
             commands::provider::provider_start_download,
             commands::provider::provider_cancel_download,
             commands::provider::provider_list_jobs,
+            // 多引擎语音合成
+            commands::tts::tts_list_edge_voices,
+            commands::tts::tts_synthesize,
+            // AI 阅读小助手
+            commands::ai::list_book_ai_messages,
+            commands::ai::clear_book_ai_messages,
+            commands::ai::ai_chat_stream,
+            commands::ai::ai_cancel_stream,
+            commands::ai::test_ai_connection,
         ])
         .build(tauri::generate_context!());
 

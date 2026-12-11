@@ -1,6 +1,6 @@
 use crate::db::DbManager;
 use crate::error::{AppError, AppResult};
-use crate::models::{now_millis, AppSettings, AppSettingsPatch};
+use crate::models::{now_millis, AppSettings, AppSettingsPatch, DEFAULT_AI_SYSTEM_PROMPT};
 use crate::system::secret;
 use rusqlite::{params, Connection};
 use std::collections::HashMap;
@@ -105,6 +105,49 @@ pub fn get_app_settings_with_conn(conn: &Connection) -> AppResult<AppSettings> {
             d.tomato_password,
         )),
         tomato_output_format: parse_key(&map, "tomatoOutputFormat", d.tomato_output_format),
+        opds_base_url: parse_key(&map, "opdsBaseUrl", d.opds_base_url),
+        opds_username: parse_key(&map, "opdsUsername", d.opds_username),
+        opds_password: secret::decrypt_secret(&parse_key(
+            &map,
+            "opdsPassword",
+            d.opds_password,
+        )),
+        tts_engine: {
+            let engine = parse_key(&map, "ttsEngine", d.tts_engine.clone());
+            if is_valid_tts_engine(&engine) {
+                engine
+            } else {
+                d.tts_engine
+            }
+        },
+        tts_edge_voice: {
+            let voice = parse_key(&map, "ttsEdgeVoice", d.tts_edge_voice.clone());
+            let trimmed = voice.trim();
+            if trimmed.is_empty() {
+                d.tts_edge_voice
+            } else {
+                trimmed.to_string()
+            }
+        },
+        tts_custom_url: parse_key(&map, "ttsCustomUrl", d.tts_custom_url),
+        tts_custom_key: secret::decrypt_secret(&parse_key(
+            &map,
+            "ttsCustomKey",
+            d.tts_custom_key,
+        )),
+        tts_custom_model: parse_key(&map, "ttsCustomModel", d.tts_custom_model),
+        tts_custom_voice: parse_key(&map, "ttsCustomVoice", d.tts_custom_voice),
+        ai_base_url: parse_key(&map, "aiBaseUrl", d.ai_base_url),
+        ai_api_key: secret::decrypt_secret(&parse_key(&map, "aiApiKey", d.ai_api_key)),
+        ai_model: parse_key(&map, "aiModel", d.ai_model),
+        ai_system_prompt: {
+            let prompt = parse_key(&map, "aiSystemPrompt", d.ai_system_prompt);
+            if prompt.trim().is_empty() {
+                DEFAULT_AI_SYSTEM_PROMPT.to_string()
+            } else {
+                prompt
+            }
+        },
     })
 }
 
@@ -182,6 +225,44 @@ pub fn update_app_settings(db: &DbManager, patch: &AppSettingsPatch) -> AppResul
         {
             return Err(AppError::InvalidArgument(
                 "服务地址需以 http:// 或 https:// 开头".to_string(),
+            ));
+        }
+    }
+    if let Some(url) = patch.opds_base_url.as_deref() {
+        let trimmed = url.trim();
+        if !trimmed.is_empty()
+            && !trimmed.starts_with("http://")
+            && !trimmed.starts_with("https://")
+        {
+            return Err(AppError::InvalidArgument(
+                "OPDS 目录地址需以 http:// 或 https:// 开头".to_string(),
+            ));
+        }
+    }
+    if let Some(engine) = patch.tts_engine.as_deref() {
+        if !is_valid_tts_engine(engine) {
+            return Err(AppError::InvalidArgument(format!("无效的听书引擎：{engine}")));
+        }
+    }
+    if let Some(url) = patch.tts_custom_url.as_deref() {
+        let trimmed = url.trim();
+        if !trimmed.is_empty()
+            && !trimmed.starts_with("http://")
+            && !trimmed.starts_with("https://")
+        {
+            return Err(AppError::InvalidArgument(
+                "自定义 TTS 接口地址需以 http:// 或 https:// 开头".to_string(),
+            ));
+        }
+    }
+    if let Some(url) = patch.ai_base_url.as_deref() {
+        let trimmed = url.trim();
+        if !trimmed.is_empty()
+            && !trimmed.starts_with("http://")
+            && !trimmed.starts_with("https://")
+        {
+            return Err(AppError::InvalidArgument(
+                "AI 接口地址需以 http:// 或 https:// 开头".to_string(),
             ));
         }
     }
@@ -303,6 +384,61 @@ pub fn update_app_settings(db: &DbManager, patch: &AppSettingsPatch) -> AppResul
         if let Some(v) = &patch.tomato_output_format {
             upsert_json(tx, "tomatoOutputFormat", v, now)?;
         }
+        if let Some(v) = &patch.opds_base_url {
+            let trimmed = v.trim();
+            upsert_json(tx, "opdsBaseUrl", &trimmed, now)?;
+        }
+        if let Some(v) = &patch.opds_username {
+            upsert_json(tx, "opdsUsername", &v.trim(), now)?;
+        }
+        if let Some(v) = &patch.opds_password {
+            let protected = secret::encrypt_secret(v)?;
+            upsert_json(tx, "opdsPassword", &protected, now)?;
+        }
+        if let Some(v) = &patch.tts_engine {
+            upsert_json(tx, "ttsEngine", v, now)?;
+        }
+        if let Some(v) = &patch.tts_edge_voice {
+            let trimmed = v.trim();
+            let normalized = if trimmed.is_empty() {
+                "zh-CN-XiaoxiaoNeural"
+            } else {
+                trimmed
+            };
+            upsert_json(tx, "ttsEdgeVoice", &normalized, now)?;
+        }
+        if let Some(v) = &patch.tts_custom_url {
+            upsert_json(tx, "ttsCustomUrl", &v.trim(), now)?;
+        }
+        if let Some(v) = &patch.tts_custom_key {
+            let protected = secret::encrypt_secret(v)?;
+            upsert_json(tx, "ttsCustomKey", &protected, now)?;
+        }
+        if let Some(v) = &patch.tts_custom_model {
+            upsert_json(tx, "ttsCustomModel", &v.trim(), now)?;
+        }
+        if let Some(v) = &patch.tts_custom_voice {
+            upsert_json(tx, "ttsCustomVoice", &v.trim(), now)?;
+        }
+        if let Some(v) = &patch.ai_base_url {
+            upsert_json(tx, "aiBaseUrl", &v.trim(), now)?;
+        }
+        if let Some(v) = &patch.ai_api_key {
+            let protected = secret::encrypt_secret(v.trim())?;
+            upsert_json(tx, "aiApiKey", &protected, now)?;
+        }
+        if let Some(v) = &patch.ai_model {
+            upsert_json(tx, "aiModel", &v.trim(), now)?;
+        }
+        if let Some(v) = &patch.ai_system_prompt {
+            let trimmed = v.trim();
+            let normalized = if trimmed.is_empty() {
+                DEFAULT_AI_SYSTEM_PROMPT
+            } else {
+                trimmed
+            };
+            upsert_json(tx, "aiSystemPrompt", &normalized, now)?;
+        }
         get_app_settings_with_conn(tx)
     })
 }
@@ -337,4 +473,8 @@ fn is_valid_day_theme(theme: &str) -> bool {
 
 fn is_valid_reading_mode(mode: &str) -> bool {
     matches!(mode, "scroll" | "paginated-single" | "paginated-dual")
+}
+
+fn is_valid_tts_engine(engine: &str) -> bool {
+    matches!(engine, "local" | "edge" | "custom")
 }

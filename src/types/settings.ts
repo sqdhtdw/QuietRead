@@ -5,6 +5,7 @@ export type ThemeId = "paper" | "sepia" | "sage" | "ink";
 export type DayThemeId = "paper" | "sepia" | "sage";
 export type CloseBehavior = "exit" | "tray";
 export type ReadingMode = "scroll" | "paginated-single" | "paginated-dual";
+export type TtsEngineId = "local" | "edge" | "custom";
 
 export interface AppSettings {
   theme: ThemeId;
@@ -43,6 +44,19 @@ export interface AppSettings {
   tomatoServerUrl: string;
   tomatoPassword: string;
   tomatoOutputFormat: TomatoOutputFormat;
+  opdsBaseUrl: string;
+  opdsUsername: string;
+  opdsPassword: string;
+  ttsEngine: TtsEngineId;
+  ttsEdgeVoice: string;
+  ttsCustomUrl: string;
+  ttsCustomKey: string;
+  ttsCustomModel: string;
+  ttsCustomVoice: string;
+  aiBaseUrl: string;
+  aiApiKey: string;
+  aiModel: string;
+  aiSystemPrompt: string;
 }
 
 export interface AppSettingsPatch {
@@ -82,6 +96,19 @@ export interface AppSettingsPatch {
   tomatoServerUrl?: string;
   tomatoPassword?: string;
   tomatoOutputFormat?: TomatoOutputFormat;
+  opdsBaseUrl?: string;
+  opdsUsername?: string;
+  opdsPassword?: string;
+  ttsEngine?: TtsEngineId;
+  ttsEdgeVoice?: string;
+  ttsCustomUrl?: string;
+  ttsCustomKey?: string;
+  ttsCustomModel?: string;
+  ttsCustomVoice?: string;
+  aiBaseUrl?: string;
+  aiApiKey?: string;
+  aiModel?: string;
+  aiSystemPrompt?: string;
 }
 
 export interface SystemFont {

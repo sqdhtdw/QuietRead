@@ -36,7 +36,10 @@ const state = reactive<{
   previewError: Record<string, string>;
   jobs: DownloadJob[];
 }>({
-  providers: [{ id: DEFAULT_PROVIDER_ID, name: "番茄下载器" }],
+  providers: [
+    { id: DEFAULT_PROVIDER_ID, name: "番茄下载器" },
+    { id: "opds", name: "OPDS 书库" },
+  ],
   selectedProviderId: DEFAULT_PROVIDER_ID,
   status: null,
   checkingStatus: false,
@@ -98,33 +101,48 @@ async function refreshJobs() {
   }
 }
 
+let statusSeq = 0;
+let searchSeq = 0;
+
 async function refreshStatus(providerId = state.selectedProviderId): Promise<ProviderStatus | null> {
-  state.checkingStatus = true;
+  const isCurrent = providerId === state.selectedProviderId;
+  const seq = ++statusSeq;
+  if (isCurrent) {
+    state.checkingStatus = true;
+  }
   try {
     const res = await checkProviderStatus(providerId);
-    state.status = res;
+    if (seq === statusSeq && state.selectedProviderId === providerId) {
+      state.status = res;
+    }
     return res;
   } catch (err) {
-    state.status = {
+    const fallback: ProviderStatus = {
       providerId,
-      mode: "managed",
+      mode: providerId === "opds" ? "opds" : "managed",
       configured: false,
       connected: false,
       version: null,
       locked: false,
       prewarmInProgress: false,
       prewarmError: null,
-      message: formatApiError(err, "检测下载器状态失败"),
+      message: formatApiError(err, providerId === "opds" ? "检测 OPDS 书库状态失败" : "检测下载器状态失败"),
       endpoint: null,
     };
-    return state.status;
+    if (seq === statusSeq && state.selectedProviderId === providerId) {
+      state.status = fallback;
+    }
+    return fallback;
   } finally {
-    state.checkingStatus = false;
+    if (seq === statusSeq && state.selectedProviderId === providerId) {
+      state.checkingStatus = false;
+    }
   }
 }
 
 async function search(rawKeyword?: string) {
   const kw = (rawKeyword ?? state.keyword).trim();
+  const targetProvider = state.selectedProviderId;
   state.keyword = kw;
   if (!kw) {
     state.results = [];
@@ -133,20 +151,26 @@ async function search(rawKeyword?: string) {
     return;
   }
 
+  const seq = ++searchSeq;
   state.searching = true;
   state.searchError = null;
   try {
-    state.results = await searchProviderBooks(kw, state.selectedProviderId);
+    const list = await searchProviderBooks(kw, targetProvider);
+    if (seq !== searchSeq || state.selectedProviderId !== targetProvider) return;
+    state.results = list;
     state.searchedOnce = true;
-    if (state.status && !state.status.connected) {
+    if (state.status && state.status.providerId === targetProvider && !state.status.connected) {
       state.status = { ...state.status, configured: true, connected: true };
     }
   } catch (err) {
+    if (seq !== searchSeq || state.selectedProviderId !== targetProvider) return;
     state.results = [];
     state.searchedOnce = true;
     state.searchError = formatApiError(err, "搜索失败，请稍后重试");
   } finally {
-    state.searching = false;
+    if (seq === searchSeq && state.selectedProviderId === targetProvider) {
+      state.searching = false;
+    }
   }
 }
 

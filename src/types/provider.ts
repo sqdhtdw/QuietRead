@@ -8,7 +8,7 @@ export interface ProviderInfo {
 
 export interface ProviderStatus {
   providerId: string;
-  mode: TomatoBridgeMode;
+  mode: TomatoBridgeMode | "opds";
   configured: boolean;
   connected: boolean;
   version: string | null;

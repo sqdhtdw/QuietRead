@@ -1459,7 +1459,7 @@ fn db_v2_to_v3_migration_creates_highlights_and_daily_stats_tables() {
         .query_row("PRAGMA user_version;", [], |row| row.get(0))
         .expect("read user_version");
     assert_eq!(version, CURRENT_SCHEMA_VERSION);
-    assert_eq!(version, 3);
+    assert!(version >= 3);
 
     let tables: HashSet<String> = conn
         .prepare("SELECT name FROM sqlite_master WHERE type = 'table';")
@@ -2418,4 +2418,634 @@ fn provider_mock_http_full_e2e_auth_queue_backoff_and_serial_update() {
         let leftovers: Vec<_> = fs::read_dir(tmp_root).unwrap().collect();
         assert!(leftovers.is_empty(), "expected cleaned tmp-imports, got {leftovers:?}");
     }
+}
+
+#[test]
+fn opds_feed_parses_search_template_links_and_covers() {
+    use crate::provider::opds::{
+        expand_search_template, filter_entries_locally, parse_opds_feed,
+        parse_opensearch_description,
+    };
+
+    let xml = r#"<?xml version="1.0" encoding="utf-8"?>
+    <feed xmlns="http://www.w3.org/2005/Atom">
+      <title>静阅测试书库</title>
+      <link rel="search" type="application/atom+xml;profile=opds-catalog" href="/opds/search?q={searchTerms}&amp;page={startPage?}" />
+      <entry>
+        <id>urn:book:nav</id>
+        <title>纯导航分类</title>
+        <link rel="subsection" type="application/atom+xml;profile=opds-catalog" href="/opds/new" />
+      </entry>
+      <entry>
+        <id>urn:book:1</id>
+        <title>山海夜谈</title>
+        <author><name>林墨</name></author>
+        <category label="奇幻" />
+        <summary type="html">&lt;p&gt;一段&lt;b&gt;温暖&lt;/b&gt;故事&amp;amp;旅途&lt;/p&gt;</summary>
+        <link rel="http://opds-spec.org/image" type="image/jpeg" href="../covers/1.jpg" />
+        <link rel="http://opds-spec.org/image/thumbnail" type="image/png" href="../covers/1-thumb.png" />
+        <link rel="http://opds-spec.org/acquisition/buy" type="application/epub+zip" href="/buy/1.epub" />
+        <link rel="http://opds-spec.org/acquisition" type="text/plain; charset=utf-8" href="/files/1.txt" />
+        <link rel="http://opds-spec.org/acquisition" type="application/epub+zip" href="/files/1.epub" />
+      </entry>
+      <entry>
+        <id>urn:book:2</id>
+        <title>Rust Notes</title>
+        <author><name>Alice</name></author>
+        <link rel="http://opds-spec.org/acquisition" type="text/plain" href="/files/rust.txt" />
+      </entry>
+    </feed>"#;
+
+    let feed = parse_opds_feed(xml, "https://books.example.com/opds/root.xml", Some(10))
+        .expect("parse opds feed");
+    assert_eq!(feed.title, "静阅测试书库");
+    let tpl = feed.search_template.as_deref().expect("search template");
+    assert_eq!(
+        expand_search_template(tpl, "山海"),
+        "https://books.example.com/opds/search?q=%E5%B1%B1%E6%B5%B7&page="
+    );
+    // 纯导航条目被过滤，仅保留可下载书籍
+    assert_eq!(feed.entries.len(), 2);
+    let first = &feed.entries[0];
+    assert_eq!(first.title, "山海夜谈");
+    assert_eq!(first.author, "林墨");
+    assert_eq!(first.summary, "一段 温暖 故事&旅途");
+    assert_eq!(first.file_ext, "epub");
+    assert_eq!(first.download_url, "https://books.example.com/files/1.epub");
+    assert_eq!(
+        first.cover_url.as_deref(),
+        Some("https://books.example.com/covers/1.jpg")
+    );
+    assert_eq!(
+        first.thumbnail_url.as_deref(),
+        Some("https://books.example.com/covers/1-thumb.png")
+    );
+    assert_eq!(feed.entries[1].file_ext, "txt");
+    assert_eq!(feed.entries[1].download_url, "https://books.example.com/files/rust.txt");
+
+    // 验证本地忽略大小写按书名/作者过滤
+    assert_eq!(filter_entries_locally(&feed.entries, "alice").len(), 1);
+    assert_eq!(filter_entries_locally(&feed.entries, "山海").len(), 1);
+    assert!(filter_entries_locally(&feed.entries, "不存在").is_empty());
+
+    // 验证 max_entries 限制（前 2 个 entry 节点含 1 个导航项与 1 本书）
+    let limited = parse_opds_feed(xml, "https://books.example.com/opds/root.xml", Some(2))
+        .expect("parse limited feed");
+    assert_eq!(limited.entries.len(), 1);
+
+    // 验证 OpenSearch 描述 XML 提取 Atom 模板
+    let osdd = r#"<?xml version="1.0" encoding="UTF-8"?>
+    <OpenSearchDescription xmlns="http://a9.com/-/spec/opensearch/1.1/">
+      <Url type="text/html" template="/html?q={searchTerms}" />
+      <Url type="application/atom+xml;profile=opds-catalog" template="/opds/find?term={searchTerms}" />
+    </OpenSearchDescription>"#;
+    let extracted = parse_opensearch_description(osdd, "https://books.example.com/opds/osd.xml")
+        .expect("parse opensearch");
+    assert_eq!(
+        expand_search_template(extracted.as_deref().unwrap(), "abc"),
+        "https://books.example.com/opds/find?term=abc"
+    );
+}
+
+#[test]
+fn opds_and_tts_secrets_encrypted_and_stripped_from_backup() {
+    let (dir, db) = setup_temp_env();
+    let opds_secret = "OpdsSecret!2026#XYZ";
+    let tts_secret = "sk-quietread-custom-tts-998877";
+
+    let saved = settings_repo::update_app_settings(
+        &db,
+        &AppSettingsPatch {
+            opds_base_url: Some("http://127.0.0.1:8080/opds".to_string()),
+            opds_username: Some("reader".to_string()),
+            opds_password: Some(opds_secret.to_string()),
+            tts_engine: Some("custom".to_string()),
+            tts_custom_url: Some("http://127.0.0.1:8880".to_string()),
+            tts_custom_key: Some(tts_secret.to_string()),
+            tts_custom_model: Some("kokoro".to_string()),
+            tts_custom_voice: Some("zf_xiaoxiao".to_string()),
+            ..Default::default()
+        },
+    )
+    .expect("save opds and tts secrets");
+    assert_eq!(saved.opds_password, opds_secret);
+    assert_eq!(saved.tts_custom_key, tts_secret);
+
+    // 校验 SQLite 原始存储已加密且不包含明文
+    let (raw_opds, raw_tts): (String, String) = db
+        .with_read(|conn| {
+            let p: String = conn.query_row(
+                "SELECT value FROM app_settings WHERE key = 'opdsPassword';",
+                [],
+                |row| row.get(0),
+            )?;
+            let k: String = conn.query_row(
+                "SELECT value FROM app_settings WHERE key = 'ttsCustomKey';",
+                [],
+                |row| row.get(0),
+            )?;
+            Ok((p, k))
+        })
+        .expect("read raw encrypted settings");
+    assert!(!raw_opds.contains(opds_secret));
+    assert!(!raw_tts.contains(tts_secret));
+    #[cfg(windows)]
+    {
+        assert!(raw_opds.contains("dpapi_hex:"));
+        assert!(raw_tts.contains("dpapi_hex:"));
+    }
+
+    // 导出备份并校验备份中无键且无明文字节残留
+    let backup_path = dir.path().join("sanitized-v12.db");
+    db.export_backup(&backup_path).expect("export backup");
+    let backup_conn = rusqlite::Connection::open(&backup_path).expect("open backup db");
+    let secret_rows: i64 = backup_conn
+        .query_row(
+            "SELECT COUNT(1) FROM app_settings WHERE key IN ('tomatoPassword', 'opdsPassword', 'ttsCustomKey');",
+            [],
+            |row| row.get(0),
+        )
+        .expect("count secrets in backup");
+    assert_eq!(secret_rows, 0);
+    drop(backup_conn);
+
+    let raw_bytes = fs::read(&backup_path).expect("read backup raw bytes");
+    assert!(
+        !raw_bytes.windows(opds_secret.len()).any(|w| w == opds_secret.as_bytes()),
+        "backup must not leak opdsPassword"
+    );
+    assert!(
+        !raw_bytes.windows(tts_secret.len()).any(|w| w == tts_secret.as_bytes()),
+        "backup must not leak ttsCustomKey"
+    );
+
+    // 原数据库读取不受影响
+    let current = settings_repo::get_app_settings(&db).expect("reload settings");
+    assert_eq!(current.opds_password, opds_secret);
+    assert_eq!(current.tts_custom_key, tts_secret);
+}
+
+#[test]
+fn tts_ssml_escape_rate_mapping_and_custom_url_normalization() {
+    use crate::system::tts::{
+        build_edge_ssml, compute_retry_token_from_date, compute_sec_ms_gec, escape_ssml_text,
+        format_edge_rate, normalize_custom_tts_url, parse_http_date_unix, DEFAULT_EDGE_VOICE,
+    };
+
+    assert_eq!(
+        escape_ssml_text("A & B <tag> \"hi\" 'ok'\u{0000}\u{0007}\n第二行\u{007F}"),
+        "A &amp; B &lt;tag&gt; &quot;hi&quot; &apos;ok&apos;\n第二行"
+    );
+    assert_eq!(format_edge_rate(0.8), "-20%");
+    assert_eq!(format_edge_rate(1.0), "+0%");
+    assert_eq!(format_edge_rate(1.2), "+20%");
+    assert_eq!(format_edge_rate(2.0), "+100%");
+    assert_eq!(format_edge_rate(3.5), "+100%");
+    assert_eq!(format_edge_rate(0.1), "-50%");
+    assert_eq!(format_edge_rate(f64::NAN), "+0%");
+
+    let ssml = build_edge_ssml("你好 <世界>", "zh-CN-YunxiNeural", 1.2);
+    assert!(ssml.contains("xml:lang='zh-CN'"));
+    assert!(ssml.contains("name='zh-CN-YunxiNeural'"));
+    assert!(ssml.contains("rate='+20%'"));
+    assert!(ssml.contains("你好 &lt;世界&gt;"));
+
+    let safe_ssml = build_edge_ssml("测试", "bad'><voice>", 1.0);
+    assert!(safe_ssml.contains(&format!("name='{DEFAULT_EDGE_VOICE}'")));
+
+    assert_eq!(
+        normalize_custom_tts_url("http://127.0.0.1:8880").unwrap(),
+        "http://127.0.0.1:8880/v1/audio/speech"
+    );
+    assert_eq!(
+        normalize_custom_tts_url("http://127.0.0.1:8880/v1/").unwrap(),
+        "http://127.0.0.1:8880/v1/audio/speech"
+    );
+    assert_eq!(
+        normalize_custom_tts_url("https://api.example.com/v1/audio/speech").unwrap(),
+        "https://api.example.com/v1/audio/speech"
+    );
+    assert_eq!(
+        normalize_custom_tts_url("http://127.0.0.1:9880/tts").unwrap(),
+        "http://127.0.0.1:9880/tts"
+    );
+    assert!(normalize_custom_tts_url("").is_err());
+    assert!(normalize_custom_tts_url("ftp://127.0.0.1:8880").is_err());
+
+    // 校验 Sec-MS-GEC v2 复合令牌格式：<16位大写hex>-<64位大写hex>
+    let gec_a = compute_sec_ms_gec(1_700_000_100);
+    let gec_b = compute_sec_ms_gec(1_700_000_250);
+    let gec_next = compute_sec_ms_gec(1_700_000_400);
+    assert_eq!(gec_a, gec_b);
+    assert_ne!(gec_a, gec_next);
+    let (cs64_part, sha_part) = gec_a.split_once('-').expect("v2 token should contain hyphen");
+    assert_eq!(cs64_part.len(), 16);
+    assert_eq!(sha_part.len(), 64);
+    assert!(cs64_part
+        .bytes()
+        .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_lowercase()));
+    assert!(sha_part
+        .bytes()
+        .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_lowercase()));
+
+    // 校验 RFC 2616 Date 解析与时钟偏差刷新（同 5 分钟窗口返回 None 防止盲目重试）
+    let parsed_ts = parse_http_date_unix("Fri, 11 Dec 2026 15:45:00 GMT").expect("parse rfc2616");
+    assert_eq!(parsed_ts, 1_797_003_900);
+    assert_eq!(parse_http_date_unix("Thu, 01 Jan 1970 00:00:00 GMT"), Some(0));
+    assert_eq!(parse_http_date_unix("not-a-date"), None);
+
+    let same_window_token = compute_sec_ms_gec((parsed_ts + 30) as u64);
+    assert!(
+        compute_retry_token_from_date(
+            &same_window_token,
+            parsed_ts + 30,
+            "Fri, 11 Dec 2026 15:45:00 GMT"
+        )
+        .is_none(),
+        "identical v2 token must suppress redundant retry"
+    );
+
+    let skewed_client = parsed_ts - 900;
+    let skewed_token = compute_sec_ms_gec(skewed_client as u64);
+    let (skew, refreshed) = compute_retry_token_from_date(
+        &skewed_token,
+        skewed_client,
+        "Fri, 11 Dec 2026 15:45:00 GMT",
+    )
+    .expect("skewed clock should yield refreshed v2 token");
+    assert_eq!(skew, 900);
+    assert_eq!(refreshed, compute_sec_ms_gec(parsed_ts as u64));
+}
+
+#[test]
+fn db_v3_to_v4_migration_and_book_ai_messages_crud_cascade() {
+    use crate::db::ai_repo;
+    use crate::db::migrations::{run_migrations, CURRENT_SCHEMA_VERSION};
+    use rusqlite::Connection;
+
+    let mut conn = Connection::open_in_memory().expect("open in-memory db");
+    conn.execute_batch(
+        "PRAGMA foreign_keys = ON;
+         CREATE TABLE books (id TEXT PRIMARY KEY, title TEXT NOT NULL);
+         INSERT INTO books (id, title) VALUES ('b1', '测试书');
+         PRAGMA user_version = 3;",
+    )
+    .expect("seed v3 schema");
+
+    run_migrations(&mut conn).expect("migrate v3 to v4");
+    run_migrations(&mut conn).expect("migration v4 should be idempotent");
+
+    let version: i32 = conn
+        .query_row("PRAGMA user_version;", [], |row| row.get(0))
+        .expect("read user_version");
+    assert_eq!(version, CURRENT_SCHEMA_VERSION);
+    assert_eq!(version, 4);
+
+    let idx_count: i64 = conn
+        .query_row(
+            "SELECT COUNT(1) FROM sqlite_master WHERE type = 'index' AND name = 'idx_book_ai_messages_book_created';",
+            [],
+            |row| row.get(0),
+        )
+        .expect("check index");
+    assert_eq!(idx_count, 1);
+
+    // 校验 role CHECK 约束
+    assert!(conn
+        .execute(
+            "INSERT INTO book_ai_messages (id, book_id, chapter_index, role, content, quote_text, created_at)
+             VALUES ('m_bad', 'b1', 0, 'system', 'invalid', '', 1);",
+            [],
+        )
+        .is_err());
+
+    // 在完整数据库中验证读写、清空与删书级联清理
+    let (dir, db) = setup_temp_env();
+    let sample_path = dir.path().join("ai_book.txt");
+    fs::write(&sample_path, "第一章 启程\n微风拂过青石板路，远山如黛。\n").expect("write txt");
+    let imported =
+        engine::import_single_book(&db, dir.path(), sample_path.to_str().unwrap(), |_| {});
+    let book_id = imported.book.expect("imported book").id;
+
+    let u1 = ai_repo::insert_book_ai_message(&db, &book_id, 0, "user", "这段氛围如何？", "远山如黛")
+        .expect("insert user msg");
+    let a1 = ai_repo::insert_book_ai_message(&db, &book_id, 0, "assistant", "宁静淡雅。", "")
+        .expect("insert assistant msg");
+    let list = ai_repo::list_book_ai_messages(&db, &book_id).expect("list ai messages");
+    assert_eq!(list.len(), 2);
+    assert_eq!(list[0], u1);
+    assert_eq!(list[1], a1);
+    assert_eq!(list[0].quote_text, "远山如黛");
+
+    let cleared = ai_repo::clear_book_ai_messages(&db, &book_id).expect("clear ai messages");
+    assert_eq!(cleared, 2);
+    assert!(ai_repo::list_book_ai_messages(&db, &book_id).unwrap().is_empty());
+
+    // 重新插入一条并在删书时确认级联清理
+    ai_repo::insert_book_ai_message(&db, &book_id, 0, "user", "级联检查", "")
+        .expect("reinsert user msg");
+    books_repo::delete_book_record(&db, &book_id).expect("delete book");
+    let remaining: i64 = db
+        .with_read(|c| {
+            Ok(c.query_row(
+                "SELECT COUNT(1) FROM book_ai_messages WHERE book_id = ?1;",
+                rusqlite::params![book_id],
+                |row| row.get(0),
+            )?)
+        })
+        .expect("count remaining ai messages");
+    assert_eq!(remaining, 0);
+}
+
+#[test]
+fn ai_api_key_encrypted_stripped_from_backup_and_preserved_on_reader_reset() {
+    let (dir, db) = setup_temp_env();
+    let secret_key = "sk-deepseek-secret-unit-test-445566";
+    let custom_prompt = "仅用三句话概括。";
+
+    let saved = settings_repo::update_app_settings(
+        &db,
+        &AppSettingsPatch {
+            ai_base_url: Some("https://api.deepseek.com/v1".to_string()),
+            ai_api_key: Some(secret_key.to_string()),
+            ai_model: Some("deepseek-chat".to_string()),
+            ai_system_prompt: Some(custom_prompt.to_string()),
+            font_size: Some(26.0),
+            ..Default::default()
+        },
+    )
+    .expect("save ai settings");
+    assert_eq!(saved.ai_api_key, secret_key);
+    assert_eq!(saved.ai_model, "deepseek-chat");
+    assert_eq!(saved.ai_system_prompt, custom_prompt);
+
+    let raw_key: String = db
+        .with_read(|conn| {
+            Ok(conn.query_row(
+                "SELECT value FROM app_settings WHERE key = 'aiApiKey';",
+                [],
+                |row| row.get(0),
+            )?)
+        })
+        .expect("read raw aiApiKey");
+    assert!(!raw_key.contains(secret_key));
+    #[cfg(windows)]
+    assert!(raw_key.contains("dpapi_hex:"));
+
+    // reset_reader_settings 不应重置 4 项 AI 配置
+    let after_reset = settings_repo::reset_reader_settings(&db).expect("reset reader settings");
+    assert_eq!(after_reset.font_size, 19.0);
+    assert_eq!(after_reset.ai_base_url, "https://api.deepseek.com/v1");
+    assert_eq!(after_reset.ai_api_key, secret_key);
+    assert_eq!(after_reset.ai_model, "deepseek-chat");
+    assert_eq!(after_reset.ai_system_prompt, custom_prompt);
+
+    // 导出备份需清除 aiApiKey 且文件字节流无明文残留
+    let backup_path = dir.path().join("sanitized-ai.db");
+    db.export_backup(&backup_path).expect("export backup");
+    let backup_conn = rusqlite::Connection::open(&backup_path).expect("open backup");
+    let key_rows: i64 = backup_conn
+        .query_row(
+            "SELECT COUNT(1) FROM app_settings WHERE key = 'aiApiKey';",
+            [],
+            |row| row.get(0),
+        )
+        .expect("count aiApiKey in backup");
+    assert_eq!(key_rows, 0);
+    drop(backup_conn);
+
+    let raw_bytes = fs::read(&backup_path).expect("read backup bytes");
+    assert!(
+        !raw_bytes.windows(secret_key.len()).any(|w| w == secret_key.as_bytes()),
+        "backup must not contain plaintext aiApiKey"
+    );
+    assert_eq!(
+        settings_repo::get_app_settings(&db).unwrap().ai_api_key,
+        secret_key
+    );
+}
+
+#[test]
+fn ai_sse_multibyte_parser_and_mock_http_stream_e2e_with_cancel() {
+    use crate::db::ai_repo;
+    use crate::models::{AiHistoryMessage, AppSettings};
+    use crate::system::ai::{
+        build_chat_messages, normalize_chat_completions_url, run_chat_stream, test_connection,
+        AiStreamManager, SseEvent, SseLineParser, StreamChatParams, MAX_CONTEXT_CHARS,
+        MAX_HISTORY_MESSAGES,
+    };
+    use std::io::{Read as _, Write as _};
+    use std::net::TcpListener;
+    use std::sync::Arc;
+    use std::thread;
+    use std::time::Duration;
+
+    // 1. URL 规范化
+    assert_eq!(
+        normalize_chat_completions_url("https://api.deepseek.com").unwrap(),
+        "https://api.deepseek.com/v1/chat/completions"
+    );
+    assert_eq!(
+        normalize_chat_completions_url("https://api.deepseek.com/v1").unwrap(),
+        "https://api.deepseek.com/v1/chat/completions"
+    );
+    assert_eq!(
+        normalize_chat_completions_url("https://api.example.com/api/v3").unwrap(),
+        "https://api.example.com/api/v3/chat/completions"
+    );
+    assert_eq!(
+        normalize_chat_completions_url("http://127.0.0.1:11434/v1/chat/completions").unwrap(),
+        "http://127.0.0.1:11434/v1/chat/completions"
+    );
+
+    // 2. 跨 chunk 拆分多字节 UTF-8 字符的 SSE 解析
+    let sse_line = "data: {\"choices\":[{\"delta\":{\"content\":\"山海夜谈，风起云涌\"}}]}\n\n".as_bytes();
+    let split_pos = sse_line
+        .windows(3)
+        .position(|w| w == "夜".as_bytes())
+        .expect("find chinese bytes")
+        + 1;
+    let mut parser = SseLineParser::new();
+    assert!(parser.push_chunk(&sse_line[..split_pos]).unwrap().is_empty());
+    let evs = parser.push_chunk(&sse_line[split_pos..]).unwrap();
+    assert_eq!(evs, vec![SseEvent::Delta("山海夜谈，风起云涌".to_string())]);
+    assert_eq!(
+        parser.push_chunk(b"data: {\"error\":{\"message\":\"quota exceeded\"}}\n").unwrap(),
+        vec![SseEvent::Error("quota exceeded".to_string())]
+    );
+    assert_eq!(parser.push_chunk(b"data: [DONE]\n").unwrap(), vec![SseEvent::Done]);
+
+    // 3. 上下文 12,000 字截断与最近 12 条历史裁剪
+    let long_ctx = "文".repeat(MAX_CONTEXT_CHARS + 500);
+    let history: Vec<AiHistoryMessage> = (0..16)
+        .map(|i| AiHistoryMessage {
+            role: if i % 2 == 0 { "user" } else { "assistant" }.to_string(),
+            content: format!("历史-{i}"),
+        })
+        .collect();
+    let built = build_chat_messages(&AppSettings::default(), "摘录", "提问", &long_ctx, &history);
+    assert_eq!(built.len(), 2 + MAX_HISTORY_MESSAGES + 1);
+    assert!(built[1]["content"].as_str().unwrap().contains("超长已截断"));
+    assert_eq!(built[2]["content"].as_str().unwrap(), "历史-4");
+
+    // 4. 启动本地 Mock OpenAI HTTP 服务端到端验证连通性测试、流式回复落盘与取消留存
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock ai server");
+    let addr = listener.local_addr().unwrap();
+    let (cancel_tx, cancel_rx) = std::sync::mpsc::channel::<()>();
+
+    let server_handle = thread::spawn(move || {
+        for req_idx in 0..3 {
+            let (mut stream, _) = listener.accept().expect("accept client");
+            let _ = stream.set_nonblocking(false);
+            let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+            let mut raw = Vec::new();
+            let mut buf = [0u8; 2048];
+            let mut header_end = None;
+            let mut content_len = 0usize;
+            while let Ok(n) = stream.read(&mut buf) {
+                if n == 0 {
+                    break;
+                }
+                raw.extend_from_slice(&buf[..n]);
+                if header_end.is_none() {
+                    if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                        header_end = Some(pos + 4);
+                        let headers = String::from_utf8_lossy(&raw[..pos]);
+                        for line in headers.lines() {
+                            if let Some((k, v)) = line.split_once(':') {
+                                if k.trim().eq_ignore_ascii_case("content-length") {
+                                    content_len = v.trim().parse().unwrap_or(0);
+                                }
+                            }
+                        }
+                    }
+                }
+                if let Some(end) = header_end {
+                    if raw.len() >= end + content_len {
+                        break;
+                    }
+                }
+            }
+            let body_str = header_end
+                .map(|end| String::from_utf8_lossy(&raw[end..]).into_owned())
+                .unwrap_or_default();
+
+            if req_idx == 0 {
+                assert!(body_str.contains("\"max_tokens\":16"), "body={body_str}");
+                let resp_body = r#"{"id":"cmpl-1","choices":[{"message":{"role":"assistant","content":"ok"}}]}"#;
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    resp_body.len(),
+                    resp_body
+                );
+                let _ = stream.write_all(resp.as_bytes());
+            } else if req_idx == 1 {
+                let header = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n";
+                let _ = stream.write_all(header.as_bytes());
+                let part1 = "data: {\"choices\":[{\"delta\":{\"content\":\"第一句\"}}]}\n\n".as_bytes();
+                let mid = part1.len() - 10;
+                let _ = stream.write_all(&part1[..mid]);
+                let _ = stream.flush();
+                thread::sleep(Duration::from_millis(20));
+                let _ = stream.write_all(&part1[mid..]);
+                let _ = stream.write_all(
+                    "data: {\"choices\":[{\"delta\":{\"content\":\"第二句。\"}}]}\n\ndata: [DONE]\n\n"
+                        .as_bytes(),
+                );
+                let _ = stream.flush();
+            } else {
+                let header = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n";
+                let _ = stream.write_all(header.as_bytes());
+                let _ = stream.write_all(
+                    "data: {\"choices\":[{\"delta\":{\"content\":\"半截回复\"}}]}\n\n".as_bytes(),
+                );
+                let _ = stream.flush();
+                let _ = cancel_tx.send(());
+                thread::sleep(Duration::from_secs(2));
+            }
+        }
+    });
+
+    let (dir, db_raw) = setup_temp_env();
+    let db = Arc::new(db_raw);
+    let sample_path = dir.path().join("ai_stream.txt");
+    fs::write(&sample_path, "第一章 序幕\n灯火阑珊。\n").expect("write txt");
+    let book_id = engine::import_single_book(&db, dir.path(), sample_path.to_str().unwrap(), |_| {})
+        .book
+        .expect("book")
+        .id;
+
+    let settings = AppSettings {
+        ai_base_url: format!("http://{addr}/v1"),
+        ai_api_key: String::new(), // 回环地址允许空密钥
+        ai_model: "mock-model".to_string(),
+        ..AppSettings::default()
+    };
+
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .expect("tokio runtime");
+    rt.block_on(async {
+        let ping_msg = test_connection(&settings).await.expect("test ai connection");
+        assert!(ping_msg.contains("mock-model"));
+
+        let manager = Arc::new(AiStreamManager::new());
+        let token1 = manager.register("req-1");
+        let out1 = run_chat_stream(
+            None,
+            Arc::clone(&db),
+            Arc::clone(&manager),
+            settings.clone(),
+            StreamChatParams {
+                request_id: "req-1".to_string(),
+                book_id: book_id.clone(),
+                chapter_index: 0,
+                quote_text: String::new(),
+                user_prompt: "速览本章".to_string(),
+                context_text: "灯火阑珊。".to_string(),
+                history_messages: Vec::new(),
+            },
+            token1,
+        )
+        .await;
+        assert!(!out1.canceled);
+        assert!(out1.error.is_none());
+        assert_eq!(out1.saved_message.as_ref().unwrap().content, "第一句第二句。");
+
+        let token2 = manager.register("req-2");
+        let mgr_for_cancel = Arc::clone(&manager);
+        let cancel_handle = tokio::task::spawn_blocking(move || {
+            let _ = cancel_rx.recv_timeout(Duration::from_secs(3));
+            thread::sleep(Duration::from_millis(60));
+            mgr_for_cancel.cancel("req-2");
+        });
+        let out2 = run_chat_stream(
+            None,
+            Arc::clone(&db),
+            Arc::clone(&manager),
+            settings.clone(),
+            StreamChatParams {
+                request_id: "req-2".to_string(),
+                book_id: book_id.clone(),
+                chapter_index: 0,
+                quote_text: "灯火阑珊".to_string(),
+                user_prompt: "展开分析".to_string(),
+                context_text: String::new(),
+                history_messages: Vec::new(),
+            },
+            token2,
+        )
+        .await;
+        let _ = cancel_handle.await;
+        assert!(out2.canceled);
+        let partial = out2.saved_message.expect("partial message persisted on cancel");
+        assert!(partial.content.starts_with("半截回复"));
+        assert!(partial.content.contains("已停止生成"));
+
+        let stored = ai_repo::list_book_ai_messages(&db, &book_id).expect("list stored");
+        assert_eq!(stored.len(), 2);
+    });
+
+    let _ = server_handle.join();
 }

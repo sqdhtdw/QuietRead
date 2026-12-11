@@ -5,6 +5,7 @@ import {
   Filter,
   Headphones,
   List,
+  MessageSquareText,
   Pause,
   PictureInPicture2,
   Pin,
@@ -107,6 +108,16 @@ const emit = defineEmits<{
         @click="emit('toggleDrawer', 'purify')"
       >
         <Filter :size="14" :stroke-width="1.6" />
+      </button>
+      <button
+        type="button"
+        class="icon-btn"
+        :class="{ 'is-active': activeDrawer === 'ai' }"
+        title="AI 小助手 (I)"
+        aria-label="AI 小助手"
+        @click="emit('toggleDrawer', 'ai')"
+      >
+        <MessageSquareText :size="14.5" :stroke-width="1.6" />
       </button>
       <button
         type="button"

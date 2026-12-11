@@ -2,7 +2,7 @@ use crate::error::AppResult;
 use crate::models::now_millis;
 use rusqlite::{params, Connection};
 
-pub const CURRENT_SCHEMA_VERSION: i32 = 3;
+pub const CURRENT_SCHEMA_VERSION: i32 = 4;
 
 pub const REQUIRED_TABLES: &[&str] = &[
     "books",
@@ -217,6 +217,25 @@ pub fn run_migrations(conn: &mut Connection) -> AppResult<()> {
                  chapters_read     INTEGER NOT NULL DEFAULT 0,
                  updated_at        INTEGER NOT NULL
              );",
+        )?;
+        tx.pragma_update(None, "user_version", 3)?;
+    }
+
+    if version < 4 {
+        tx.execute_batch(
+            "CREATE TABLE IF NOT EXISTS book_ai_messages (
+                 id             TEXT PRIMARY KEY,
+                 book_id        TEXT NOT NULL,
+                 chapter_index  INTEGER NOT NULL,
+                 role           TEXT NOT NULL CHECK (role IN ('user', 'assistant')),
+                 content        TEXT NOT NULL,
+                 quote_text     TEXT NOT NULL DEFAULT '',
+                 created_at     INTEGER NOT NULL,
+                 FOREIGN KEY (book_id) REFERENCES books(id) ON DELETE CASCADE
+             );
+
+             CREATE INDEX IF NOT EXISTS idx_book_ai_messages_book_created
+                 ON book_ai_messages (book_id, created_at);",
         )?;
         tx.pragma_update(None, "user_version", CURRENT_SCHEMA_VERSION)?;
     }

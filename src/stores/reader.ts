@@ -30,7 +30,7 @@ import type {
 import { settingsStore } from "./settings";
 import { toastStore } from "./toast";
 
-export type ReaderDrawer = "toc" | "search" | "appearance" | "bookmark" | "purify" | null;
+export type ReaderDrawer = "toc" | "search" | "appearance" | "bookmark" | "purify" | "ai" | null;
 
 export interface RestoreRequest {
   token: number;

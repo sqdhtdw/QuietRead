@@ -7,7 +7,7 @@
 ## 1. 项目定位与实测基准环境
 
 ### 1.1 产品定位
-- **项目名称**：QuietRead（当前版本：`1.1.0`）
+- **项目名称**：QuietRead（当前版本：`1.2.0`）
 - **目标平台**：Windows 10 / Windows 11（x86_64，WebView2）
 - **核心理念**：参考 **Typora** 与 **Apple Books**，打造安静、克制、高留白、低干扰的轻量级本地小说阅读器，让正文始终处于视觉绝对中心，同时兼顾大体积 TXT（数十 MB、上万章）与标准 EPUB 图文书的流畅阅读。
 - **数据原则**：本地优先、离线可读；个人书库、缓存与 SQLite 数据库仅存于本机应用数据目录，严禁上传或纳入 Git 版本控制（仅应用内更新按需请求 GitHub Releases 公开清单）。
@@ -41,7 +41,7 @@
 | `tauri-plugin-dialog` (v2) | 原生文件选择（导入 `.txt`/`.epub`）、规则导出保存对话框 |
 | `tauri-plugin-single-instance` (v2) | 单实例锁，拦截二次启动参数并唤醒主窗口 |
 | `tauri-plugin-global-shortcut` (v2) | 全局快捷键（老板键快速隐藏/显示主窗口） |
-| `tauri-plugin-updater` (v2) | 基于 GitHub Releases `latest.json` 与 Ed25519 签名的应用内自动检查、下载与更新 |
+| `tauri-plugin-updater` (v2) | 基于免代理镜像 `latest-mirror.json`（优先）与 GitHub Releases `latest.json`（自动回退）及 Ed25519 签名的应用内自动检查、下载与更新 |
 | `rusqlite` | **必须启用 `bundled` 特性**，内置 SQLite 源码编译，零外部 DLL 依赖 |
 | `chardetng` | 无 BOM 中文/多语种字节流编码探测 |
 | `encoding_rs` | 流式转码（UTF-8 / GBK / GB18030 / UTF-16LE / UTF-16BE → UTF-8） |
@@ -53,17 +53,19 @@
 | `thiserror` | 统一后端错误类型定义，映射为结构化 `CommandError` |
 | `sha2` | 计算导入文件 SHA-256 哈希，用于去重与生成稳定 `book_id` |
 | `percent-encoding` | EPUB 内部 href、自定义协议 URL 与 Provider 下载路径段编解码 |
-| `reqwest` (0.13) | 复用 `tauri-plugin-updater` 既有 `rustls` TLS 栈（`json` / `stream`），用于外部书籍来源本地 HTTP 桥接 |
-| `futures-util` (0.3) | 流式读取外部下载器成品文件响应体落盘 |
+| `reqwest` (0.13) | 复用 `rustls` + `ring` TLS 栈（`json` / `stream`），用于外部书籍来源（Tomato 桥接、OPDS 电子书库）与自定义 OpenAI 兼容 TTS 请求 |
+| `tokio-rustls` (0.26) / `rustls-native-certs` (0.8) | 直接复用 `Cargo.lock` 既有依赖与 `ring` 加密后端，提供轻量 RFC 6455 WSS 客户端支持微软在线自然语音 v2 协议（`Sec-MS-GEC` v2 复合令牌、双端点兜底、`403` 时钟偏差校准与 HTTP `CONNECT` 代理隧道） |
+| `base64` (0.23) / `url` (2) / `getrandom` (0.3) | 直接复用 `Cargo.lock` 既有依赖，用于 OPDS HTTP Basic Auth、URL 相对解析、封面/音频 Base64 编码与 WebSocket 握手/掩码随机数 |
+| `futures-util` (0.3) | 流式读取外部下载器成品文件、OPDS 电子书与合成音频响应体 |
 | `notify` (8) | Windows 原生 `ReadDirectoryChangesW` 非递归目录监听（Watch Folder） |
-| `windows-sys` | 仅启用最小 Windows API 特性：`Win32_Foundation`、`Win32_Graphics_Gdi`（字体枚举）、`Win32_UI_WindowsAndMessaging`（整窗透明度）、`Win32_Security_Cryptography`（DPAPI 凭据静态加密）、`Win32_System_JobObjects` / `Win32_System_Threading`（托管子进程随宿主退出自动终止） |
+| `windows-sys` | 仅启用最小 Windows API 特性：`Win32_Foundation`、`Win32_Graphics_Gdi`（字体枚举）、`Win32_UI_WindowsAndMessaging`（整窗透明度）、`Win32_Security_Cryptography`（DPAPI 凭据静态加密）、`Win32_System_JobObjects` / `Win32_System_Threading`（托管子进程随宿主退出自动终止）、`Win32_System_Registry`（读取系统 WinINET 代理配置供 WSS 隧道复用） |
 
 ### 2.3 窗口与安全配置（`src-tauri/tauri.conf.json` 要点）
 - 主窗口 `label` 固定为 `"main"`，初始配置：`decorations: false`（自定义极简无边框标题栏）、`shadow: true`（保留 Windows 原生边缘微阴影与窗口吸附）、`resizable: true`、`width: 1120`、`height: 760`、`minWidth: 680`、`minHeight: 480`、`visible: false`（待首帧主题 CSS 与窗口尺寸应用完毕后再由前端/启动钩子显示，避免启动白屏闪烁）。
 - **透明度实现说明**：Tauri 2 核心窗口能力 schema **不提供**内置 `core:window:allow-set-opacity` 权限。整窗不透明度调节（范围 `0.35`～`1.0`）统一由后端自定义 Command `set_window_opacity` 实现：当 `opacity < 0.999` 时为窗口附加 Win32 `WS_EX_LAYERED` 样式位并调用 `SetLayeredWindowAttributes`；当 `opacity >= 0.999` 时**移除 `WS_EX_LAYERED` 样式位**并通知窗口刷新，避免 100% 不透明状态下 DWM 仍有分层合成开销，同时无需启用 `transparent: true`，完整保留 Windows 10/11 原生窗口阴影与 Aero Snap 性能。
-- **安装包目标与更新产物**：`bundle.targets` 锁定为 `["nsis"]`，仅生成 Windows `.exe` 安装包，并开启 `bundle.createUpdaterArtifacts: true` 输出签名校验文件；`plugins.updater` 指向 GitHub Releases `releases/latest/download/latest.json`，配置 Ed25519 公钥（私钥严禁入库）且 `windows.installMode` 设为 `"passive"`。
+- **安装包目标与更新产物**：`bundle.targets` 锁定为 `["nsis"]`，仅生成 Windows `.exe` 安装包，并开启 `bundle.createUpdaterArtifacts: true` 输出签名校验文件；`plugins.updater.endpoints` 顺序配置双端点（优先 `https://gh-proxy.com/https://github.com/sqdhtdw/QuietRead/releases/latest/download/latest-mirror.json`，失败自动回退官方 `latest.json`；工作流支持通过仓库变量 `vars.UPDATER_MIRROR_PREFIX` 替换镜像前缀），配置 Ed25519 公钥（私钥严禁入库）且 `windows.installMode` 设为 `"passive"`。工作流固定提取 Tag 附注传给 `releaseBody` 并关闭 `generateReleaseNotes`，前端 `UpdateDialog.vue` 剥离 Markdown 标记后纯文本插值渲染。
 - **文件系统隔离**：前端不引入 `tauri-plugin-fs`，所有文件读写、备份导入导出均由 Rust 后端受控完成；定位源文件 `reveal_book_in_explorer` 直接由 Rust 调用 `explorer.exe /select,<path>` 实现。
-- **CSP 策略**：严格限制 `default-src 'self'`，允许 `img-src 'self' data: http://quietread.localhost https://quietread.localhost`，允许 `style-src 'self' 'unsafe-inline'`（仅用于动态排版 CSS 变量），禁止 `unsafe-eval` 与任何远程外链资源加载。
+- **CSP 策略**：严格限制 `default-src 'self'`，允许 `img-src 'self' data: http://quietread.localhost https://quietread.localhost`、`media-src 'self' blob: data:`（供多引擎 TTS 合成音频 `Blob` URL 播放）与 `style-src 'self' 'unsafe-inline'`（仅用于动态排版 CSS 变量），禁止 `unsafe-eval` 与任何远程外链资源加载。
 
 ### 2.4 权限配置（`src-tauri/capabilities/default.json`）
 按最小权限原则仅绑定到 `"main"` 窗口：
@@ -280,7 +282,7 @@ com.quietread.app/
      - 顶部极简工具栏采用绝对定位覆盖与沉浸式自动隐藏交互：无抽屉/弹窗打开时，鼠标静止 2 秒或移出顶部 48px 区域后，顶栏仅通过 `opacity` / `transform` 平滑淡出（正文零跳动、禁用 `backdrop-filter`），滚动条同步隐藏（鼠标移近右侧 22px 边缘时临时显现）；鼠标移入顶部 48px 区域或轻点正文中央（排除选字与交互元素）即重新唤出。顶栏包含：返回书架、书名/当前章节名、目录、书签、书内搜索、排版设置、广告净化规则、离线听书、窗口置顶及窗口控制按钮。
      - 底部极细静默信息条（高 28px，低对比度次要色）：左侧上一章/下一章轻按钮，中间极细 `2px` 全书进度线，右侧章节序号与百分比进度。
      - 目录（TOC）、书签（支持行内备注编辑与 `Ctrl+Enter` 保存）、书内全文检索、排版面板（滑块 `@input` 纯前端预览、`@change` / 150ms 防抖落库）、净化规则抽屉（支持 `global`/`book` 筛选、增删改启停、内置折叠式正则试运行及“应用到当前书籍”自动重载）均以**按需唤出的轻量抽屉 / 弹出层**呈现，点击外部无模糊浅遮罩或按 `Esc` 立即关闭。
-     - **Windows 原生离线听书（TTS）**：基于 WebView2 原生 `window.speechSynthesis` 实现轻量悬浮窄条（播放/暂停、上下段跳转、语速 `0.8x`～`2.0x`、中文优先的系统语音包选择、段号进度与停止），语速与语音 URI 持久化于 `localStorage`。逐段朗读时通过柔和纸色高亮当前段落并平滑居中滚动，章末自动翻入下一章继续朗读；暂停/恢复采用取消队列并保留段号续读规避部分 Windows 离线语音卡死问题，无可用语音包时给出明确提示。
+     - **多引擎听书（TTS，默认本地离线优先）**：默认使用 WebView2 原生 `window.speechSynthesis`（完整保留系统音色并将 `zh-CN` / `zh-TW` / `zh-HK` 与 `Multilingual` 音色归入优先组）；同时支持在控制栏与设置页切换 **微软在线自然语音（`edge`）** 与 **自定义 OpenAI 兼容接口（`custom`）**（仅路径为空或 `/v1` 时自动补全 `/v1/audio/speech`）。网络引擎通过后端 `tts_synthesize` 合成音频返回前端以 `Blob` URL 播放，朗读第 `i` 段时并发预取第 `i+1` 段，切段/调速/切引擎/停止时取消过期预取并释放对象 URL；遇断网或接口异常弹一次提示并无缝降级回本地离线语音继续朗读，完整兼容逐句高亮跟随、翻页定位、语速 `0.8x`～`2.0x`、自动跨章与睡眠定时。
 
 ### 4.2 内置纸张主题 Token
 | 主题名 | `data-theme` | 页面背景 `--bg-page` | 面板表层 `--bg-surface` | 正文主色 `--text-primary` | 次要文字 `--text-secondary` | 细分割线 `--border-subtle` | 强调色 `--accent` |
@@ -310,6 +312,7 @@ com.quietread.app/
 - `PageUp` / `PageDown` / `Shift+Space`：向上 / 向下翻屏（翻页模式下为上一页 / 下一页）
 - `Space`：未开启自动阅读时向下翻屏/翻页；已开启自动阅读微条时一键暂停 / 继续
 - `A`：一键开启 / 暂停自动阅读（滚动模式为亚像素累加平滑滚屏，翻页模式为定时自动翻页）
+- `I`：切换右侧「AI 阅读小助手」抽屉（摸鱼小窗下与输入框聚焦时禁用）
 - `ArrowUp` / `ArrowDown`：仅在自动阅读激活时微调并防抖持久化数值（滚动模式 `±5 px/s`，翻页模式 `±1 s`）
 - `Ctrl+T`：切换目录抽屉
 - `Ctrl+F`：打开书内全文检索抽屉并聚焦输入框
@@ -459,7 +462,7 @@ QuietRead/
 
 ---
 
-## 6. SQLite 表结构设计（Schema v3）
+## 6. SQLite 表结构设计（Schema v4）
 
 时间字段统一采用 **UTC 毫秒 Unix 时间戳（`INTEGER`）**；布尔值采用 `INTEGER`（`0` / `1`）。
 
@@ -615,6 +618,21 @@ CREATE TABLE IF NOT EXISTS daily_reading_stats (
     chapters_read     INTEGER NOT NULL DEFAULT 0,
     updated_at        INTEGER NOT NULL
 );
+
+-- 11. 按书持久化 AI 阅读助手对话表（v4 新增，删书级联清理）
+CREATE TABLE IF NOT EXISTS book_ai_messages (
+    id             TEXT PRIMARY KEY,                     -- 随机加盐 SHA-256 前 24 位小写 hex
+    book_id        TEXT NOT NULL,
+    chapter_index  INTEGER NOT NULL,
+    role           TEXT NOT NULL CHECK (role IN ('user', 'assistant')),
+    content        TEXT NOT NULL,
+    quote_text     TEXT NOT NULL DEFAULT '',
+    created_at     INTEGER NOT NULL,
+    FOREIGN KEY (book_id) REFERENCES books(id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_book_ai_messages_book_created
+    ON book_ai_messages (book_id, created_at);
 ```
 
 ### `app_settings` 默认键集合（反序列化映射为 `AppSettings`）
@@ -656,6 +674,19 @@ CREATE TABLE IF NOT EXISTS daily_reading_stats (
 | `tomatoServerUrl` | `string` | `"http://127.0.0.1:18423"` | 外部模式下下载器 Web 服务基础地址 |
 | `tomatoPassword` | `string` | `""` | 外部模式可选访问密码（Windows DPAPI `dpapi_hex:` 静态加密落盘，导出备份自动清除并 `VACUUM` 脱敏） |
 | `tomatoOutputFormat` | `"epub" \| "txt"` | `"epub"` | 下载前对齐的默认单文件输出格式 |
+| `opdsBaseUrl` | `string` | `""` | 标准 OPDS Atom 电子书库根目录地址（支持 OpenSearch 探测、`?q=` / `?search=` 及根目录前 100 条本地过滤） |
+| `opdsUsername` | `string` | `""` | OPDS 可选 HTTP Basic Auth 用户名（仅向同源 URL 发送） |
+| `opdsPassword` | `string` | `""` | OPDS 可选 HTTP Basic Auth 密码（Windows DPAPI `dpapi_hex:` 静态加密落盘，导出备份自动清除并 `VACUUM` 脱敏） |
+| `ttsEngine` | `"local" \| "edge" \| "custom"` | `"local"` | 默认听书引擎（默认本地离线优先） |
+| `ttsEdgeVoice` | `string` | `"zh-CN-XiaoxiaoNeural"` | 微软在线自然语音音色 ID |
+| `ttsCustomUrl` | `string` | `""` | 自定义 OpenAI 兼容 TTS 接口地址（路径为空或 `/v1` 时自动补全 `/v1/audio/speech`） |
+| `ttsCustomKey` | `string` | `""` | 自定义 TTS 可选 Bearer API Key（Windows DPAPI `dpapi_hex:` 静态加密落盘，导出备份自动清除并 `VACUUM` 脱敏） |
+| `ttsCustomModel` | `string` | `""` | 自定义 TTS 模型名（留空请求时兜底 `"tts-1"`） |
+| `ttsCustomVoice` | `string` | `""` | 自定义 TTS 音色名（留空请求时兜底 `"alloy"`） |
+| `aiBaseUrl` | `string` | `""` | AI 阅读小助手 OpenAI 兼容接口地址（用户自配；自动规范化至 `.../chat/completions`，`reset_reader_settings` 保留） |
+| `aiApiKey` | `string` | `""` | AI 接口 API Key（远程必填、回环地址可留空；Windows DPAPI `dpapi_hex:` 静态加密落盘，导出备份自动清除并 `VACUUM`） |
+| `aiModel` | `string` | `""` | AI 模型名称（用户自配，`reset_reader_settings` 保留） |
+| `aiSystemPrompt` | `string` | 内置克制阅读提示词 | AI 系统提示词（要求紧扣给定正文、不捏造未出现剧情、排版简洁；留空回退默认） |
 
 ---
 
@@ -888,6 +919,29 @@ pub async fn provider_cancel_download(app: AppHandle, state: State<'_, AppState>
 
 #[tauri::command]
 pub fn provider_list_jobs(state: State<'_, AppState>, provider_id: Option<String>) -> Vec<DownloadJob>;
+
+// 多引擎语音合成
+#[tauri::command]
+pub fn tts_list_edge_voices() -> Vec<EdgeVoiceInfo>;
+
+#[tauri::command]
+pub async fn tts_synthesize(state: State<'_, AppState>, text: String, rate: f64, engine: Option<String>, voice: Option<String>) -> Result<TtsSynthesizeResult, CommandError>;
+
+// AI 阅读小助手
+#[tauri::command]
+pub async fn list_book_ai_messages(state: State<'_, AppState>, book_id: String) -> Result<Vec<BookAiMessage>, CommandError>;
+
+#[tauri::command]
+pub async fn clear_book_ai_messages(state: State<'_, AppState>, book_id: String) -> Result<usize, CommandError>;
+
+#[tauri::command]
+pub async fn ai_chat_stream(state: State<'_, AppState>, request_id: String, book_id: String, chapter_index: i64, quote_text: String, user_prompt: String, context_text: String, history_messages: Vec<AiHistoryMessage>) -> Result<BookAiMessage, CommandError>;
+
+#[tauri::command]
+pub fn ai_cancel_stream(state: State<'_, AppState>, request_id: String) -> bool;
+
+#[tauri::command]
+pub async fn test_ai_connection(state: State<'_, AppState>) -> Result<String, CommandError>;
 ```
 
 ### 7.4 后端 → 前端事件约定
@@ -898,6 +952,9 @@ pub fn provider_list_jobs(state: State<'_, AppState>, provider_id: Option<String
 | `app://tray-toggle-pin` | `{ alwaysOnTop: boolean }` | 用户从系统托盘菜单切换窗口置顶时同步 UI 图标 |
 | `app://library-updated` | `{ bookId: string, title: string, action: "imported" \| "updated" \| "up_to_date" \| "batch", totalChapters: number, source: "watch_folder" \| "watch_scan" \| "provider" }` | 监听目录或外部下载器完成入库/追更后通知刷新书架与当前阅读书籍 |
 | `app://provider-job-updated` | `DownloadJob` | 本地串行下载队列任务排队、进度变化、导入或终态更新 |
+| `ai://stream-chunk` | `{ requestId: string, bookId: string, delta: string }` | AI 流式对话 SSE 增量内容片段推送 |
+| `ai://stream-done` | `{ requestId: string, bookId: string, canceled: boolean, message: BookAiMessage \| null }` | AI 流式对话正常完成或用户中止（如有非空片段则附持久化消息与停止标记） |
+| `ai://stream-error` | `{ requestId: string, bookId: string, message: string, partialMessage: BookAiMessage \| null }` | AI 流式对话请求失败、超时或接口返回错误（如有已生成非空片段则一并持久化返回） |
 
 ---
 

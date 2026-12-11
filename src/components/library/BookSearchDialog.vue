@@ -38,7 +38,10 @@ const activeTab = ref<"search" | "jobs">("search");
 const expandedKey = ref<string | null>(null);
 const searchInputRef = ref<HTMLInputElement | null>(null);
 
-const isReady = computed(() => Boolean(p.status?.connected));
+const isOpds = computed(() => p.selectedProviderId === "opds");
+const isReady = computed(
+  () => Boolean(p.status?.connected && p.status.providerId === p.selectedProviderId),
+);
 const activeCount = computed(() => providerStore.activeJobCount.value);
 
 function formatWordCount(count: number | null): string {
@@ -144,6 +147,7 @@ function handleOpenImported(job: DownloadJob) {
 
 function handleProviderChange() {
   expandedKey.value = null;
+  p.status = null;
   p.results = [];
   p.searchedOnce = false;
   p.searchError = null;
@@ -272,7 +276,7 @@ onBeforeUnmount(() => {
               v-model="p.keyword"
               type="text"
               class="search-input"
-              placeholder="输入书名、作者或书籍 ID，回车搜索"
+              :placeholder="isOpds ? '输入书名或作者，回车检索 OPDS 书库' : '输入书名、作者或书籍 ID，回车搜索'"
               aria-label="搜索外部书籍"
               :disabled="!isReady || p.searching"
               @keydown.enter.prevent="void providerStore.search()"
@@ -292,10 +296,38 @@ onBeforeUnmount(() => {
           <!-- 检测中 -->
           <div v-if="p.checkingStatus && !p.status" class="center-state">
             <RefreshCw :size="18" :stroke-width="1.5" class="state-icon is-spinning" />
-            <p class="state-desc">正在连接本地下载器…</p>
+            <p class="state-desc">{{ isOpds ? "正在连接 OPDS 书库…" : "正在连接本地下载器…" }}</p>
           </div>
 
           <!-- 未配置或连接失败引导态 -->
+          <div v-else-if="!isReady && isOpds" class="guide-box">
+            <h3 class="guide-title">
+              {{ p.status?.configured ? "无法连接到 OPDS 电子书库" : "尚未配置 OPDS 电子书库" }}
+            </h3>
+            <p class="guide-desc">
+              支持标准 Atom OPDS 书源（如 Calibre、Komga、Kavita 及公开 OPDS 目录），可在系统设置中填写目录地址与可选的 HTTP Basic 账号密码。
+            </p>
+            <p v-if="p.status?.configured && p.status.message" class="guide-error">
+              {{ p.status.message }}
+            </p>
+            <div class="guide-actions">
+              <button type="button" class="btn btn-primary" @click="emit('openSettings')">
+                <Settings :size="13" :stroke-width="1.6" />
+                <span>前往设置</span>
+              </button>
+              <button
+                v-if="p.status?.configured"
+                type="button"
+                class="btn"
+                :disabled="p.checkingStatus"
+                @click="void providerStore.refreshStatus('opds')"
+              >
+                <RefreshCw :size="13" :stroke-width="1.6" :class="{ 'is-spinning': p.checkingStatus }" />
+                <span>重试连接</span>
+              </button>
+            </div>
+          </div>
+
           <div v-else-if="!isReady" class="guide-box">
             <h3 class="guide-title">
               {{ p.status?.configured ? "无法连接到本地下载器" : "尚未配置本地下载器" }}
@@ -350,7 +382,13 @@ onBeforeUnmount(() => {
 
           <!-- 空结果 -->
           <div v-else-if="p.searchedOnce && p.results.length === 0" class="center-state">
-            <p class="state-desc">未找到相关书籍，可尝试更换关键词或输入书籍 ID。</p>
+            <p class="state-desc">
+              {{
+                isOpds
+                  ? "未找到匹配的 EPUB / TXT 书籍，可尝试更换书名或作者关键词。"
+                  : "未找到相关书籍，可尝试更换关键词或输入书籍 ID。"
+              }}
+            </p>
           </div>
 
           <!-- 初始静默态（无推荐流/榜单） -->
@@ -434,7 +472,14 @@ onBeforeUnmount(() => {
                   />
                   <div class="preview-meta">
                     <div class="preview-facts">
-                      <span>共 {{ p.previews[item.externalSourceKey].chapterCount }} 章</span>
+                      <span v-if="p.previews[item.externalSourceKey].chapterCount > 0">
+                        共 {{ p.previews[item.externalSourceKey].chapterCount }} 章
+                      </span>
+                      <span
+                        v-else-if="isOpds && p.previews[item.externalSourceKey].readCountText"
+                      >
+                        格式 {{ p.previews[item.externalSourceKey].readCountText }}
+                      </span>
                       <span v-if="p.previews[item.externalSourceKey].wordCount">
                         {{ formatWordCount(p.previews[item.externalSourceKey].wordCount) }}
                       </span>

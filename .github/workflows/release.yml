@@ -44,28 +44,22 @@ jobs:
         run: cargo test --manifest-path src-tauri/Cargo.toml --lib
 
       - name: Extract release notes
-        id: release_notes
         shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          NOTES=""
-          TAG_TYPE="$(git for-each-ref --format='%(objecttype)' "refs/tags/$GITHUB_REF_NAME")"
-          if [ "$TAG_TYPE" = "tag" ]; then
-            NOTES="$(git for-each-ref --format='%(contents)' "refs/tags/$GITHUB_REF_NAME")"
-          fi
-          if [ -z "$(printf '%s' "$NOTES" | tr -d '[:space:]')" ]; then
-            NOTES="$(gh api "repos/${{ github.repository }}/releases/generate-notes" -f tag_name="$GITHUB_REF_NAME" --jq .body || true)"
-          fi
+          set -euo pipefail
+          git fetch --force origin "refs/tags/${GITHUB_REF_NAME}:refs/tags/${GITHUB_REF_NAME}" 2>/dev/null || true
+          NOTES="$(git for-each-ref --format='%(contents)' "refs/tags/${GITHUB_REF_NAME}" | tr -d '\r')"
           if [ -z "$(printf '%s' "$NOTES" | tr -d '[:space:]')" ]; then
             NOTES="包含体验优化与问题修复。"
           fi
           EOF_MARKER="RELEASE_NOTES_EOF_$(date +%s)_$RANDOM"
           {
-            echo "body<<${EOF_MARKER}"
+            echo "RELEASE_BODY<<${EOF_MARKER}"
             printf '%s\n' "$NOTES"
             echo "${EOF_MARKER}"
-          } >> "$GITHUB_OUTPUT"
+          } >> "$GITHUB_ENV"
 
       - name: Build Tauri NSIS installer and publish Release
         uses: tauri-apps/tauri-action@v0
@@ -76,8 +70,54 @@ jobs:
         with:
           tagName: ${{ github.ref_name }}
           releaseName: "QuietRead ${{ github.ref_name }}"
-          releaseBody: ${{ steps.release_notes.outputs.body }}
+          releaseBody: ${{ env.RELEASE_BODY }}
+          generateReleaseNotes: false
           includeUpdaterJson: true
           releaseDraft: false
           prerelease: false
           args: "--bundles nsis"
+
+      - name: Generate and upload latest-mirror.json
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          UPDATER_MIRROR_PREFIX: ${{ vars.UPDATER_MIRROR_PREFIX }}
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          DOWNLOADED=0
+          for attempt in 1 2 3 4 5; do
+            if gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --pattern "latest.json" --clobber; then
+              DOWNLOADED=1
+              break
+            fi
+            echo "等待 latest.json 就绪（第 ${attempt} 次重试）..."
+            sleep 3
+          done
+          if [ "$DOWNLOADED" -ne 1 ]; then
+            echo "未能下载 latest.json，无法生成 latest-mirror.json" >&2
+            exit 1
+          fi
+          node -e '
+            const fs = require("fs");
+            const rawPrefix = (process.env.UPDATER_MIRROR_PREFIX || "").trim() || "https://gh-proxy.com/https://github.com/";
+            const mirrorPrefix = rawPrefix.endsWith("/") ? rawPrefix : `${rawPrefix}/`;
+            const targetPrefix = "https://github.com/";
+            const rewriteUrl = (value) =>
+              typeof value === "string" && value.startsWith(targetPrefix)
+                ? `${mirrorPrefix}${value.slice(targetPrefix.length)}`
+                : value;
+            const data = JSON.parse(fs.readFileSync("latest.json", "utf8"));
+            if (data.url) data.url = rewriteUrl(data.url);
+            if (data.platforms && typeof data.platforms === "object") {
+              for (const key of Object.keys(data.platforms)) {
+                const item = data.platforms[key];
+                if (item && typeof item === "object" && item.url) {
+                  item.url = rewriteUrl(item.url);
+                }
+              }
+            }
+            fs.writeFileSync("latest-mirror.json", `${JSON.stringify(data, null, 2)}\n`, "utf8");
+          '
+          gh release upload "$RELEASE_TAG" latest-mirror.json --repo "$GITHUB_REPOSITORY" --clobber
+          rm -f latest.json latest-mirror.json

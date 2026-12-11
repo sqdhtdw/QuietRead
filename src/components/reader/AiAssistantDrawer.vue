@@ -1,0 +1,966 @@
+<script setup lang="ts">
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import {
+  ChevronDown,
+  ChevronRight,
+  Copy,
+  SendHorizontal,
+  Settings,
+  Square,
+  Trash2,
+  X,
+} from "lucide-vue-next";
+import {
+  AI_CONTEXT_CHAR_LIMIT,
+  AI_HISTORY_LIMIT,
+  cancelAiChatStream,
+  clearBookAiMessages,
+  isAiConfigured,
+  listBookAiMessages,
+  startAiChatStream,
+} from "@/api/ai";
+import { formatApiError } from "@/api/client";
+import DrawerShell from "@/components/layout/DrawerShell.vue";
+import { settingsStore } from "@/stores/settings";
+import { toastStore } from "@/stores/toast";
+import type {
+  AiHistoryMessage,
+  AiStreamChunkEvent,
+  AiStreamDoneEvent,
+  AiStreamErrorEvent,
+  BookAiMessage,
+  ChapterMeta,
+} from "@/types";
+
+type ContextMode = "chapter" | "quote";
+
+const QUICK_PROMPTS: { label: string; prompt: string; preferChapter: boolean }[] = [
+  { label: "本章速览", prompt: "请用简洁条目概括这一章的主要情节与关键推进。", preferChapter: true },
+  { label: "人物关系", prompt: "请梳理出现的主要人物及其态度、立场或关系变化。", preferChapter: true },
+  { label: "细节解析", prompt: "请分析这段内容中的伏笔、潜台词或值得留意的细节。", preferChapter: false },
+];
+
+const props = defineProps<{
+  open: boolean;
+  bookId: string | null;
+  chapterIndex: number;
+  chapters: ChapterMeta[];
+  chapterText: string;
+  pendingQuote: string;
+  pendingQuoteToken: number;
+}>();
+
+const emit = defineEmits<{
+  close: [];
+  openSettings: [];
+}>();
+
+const s = settingsStore.state;
+const messages = ref<BookAiMessage[]>([]);
+const loadingHistory = ref(false);
+const loadedBookId = ref<string | null>(null);
+const contextMode = ref<ContextMode>("chapter");
+const quoteDraft = ref("");
+const inputDraft = ref("");
+const confirmClear = ref(false);
+const clearing = ref(false);
+
+const streaming = ref(false);
+const activeRequestId = ref<string | null>(null);
+const streamingContent = ref("");
+const streamingChapterIndex = ref(0);
+const streamError = ref<string | null>(null);
+const showQuoteFull = ref(false);
+
+const listRef = ref<HTMLElement | null>(null);
+const inputRef = ref<HTMLTextAreaElement | null>(null);
+const unlisteners: UnlistenFn[] = [];
+let loadSeq = 0;
+let reqSeq = 0;
+
+const configState = computed(() =>
+  isAiConfigured({
+    aiBaseUrl: s.data.aiBaseUrl,
+    aiApiKey: s.data.aiApiKey,
+    aiModel: s.data.aiModel,
+  }),
+);
+
+const chapterChars = computed(() => Array.from(props.chapterText.trim()).length);
+const isChapterTruncated = computed(
+  () => contextMode.value === "chapter" && chapterChars.value > AI_CONTEXT_CHAR_LIMIT,
+);
+const canSend = computed(
+  () =>
+    Boolean(props.bookId) &&
+    configState.value.ready &&
+    !streaming.value &&
+    inputDraft.value.trim().length > 0,
+);
+
+function chapterLabel(index: number): string {
+  const found = props.chapters.find((c) => c.chapterIndex === index);
+  if (found?.title?.trim()) return found.title.trim();
+  return `第 ${index + 1} 章`;
+}
+
+function truncateQuotePreview(raw: string, limit = 120): string {
+  const chars = Array.from(raw.trim());
+  if (chars.length <= limit) return raw.trim();
+  return `${chars.slice(0, limit).join("")}…`;
+}
+
+function sliceContextText(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return "";
+  const chars = Array.from(trimmed);
+  if (chars.length <= AI_CONTEXT_CHAR_LIMIT) return trimmed;
+  return chars.slice(0, AI_CONTEXT_CHAR_LIMIT).join("");
+}
+
+function scrollToBottom() {
+  void nextTick(() => {
+    const el = listRef.value;
+    if (el) {
+      el.scrollTop = el.scrollHeight;
+    }
+  });
+}
+
+function cancelActiveIfAny() {
+  const reqId = activeRequestId.value;
+  if (reqId) {
+    void cancelAiChatStream(reqId);
+  }
+}
+
+function resetStreamUi() {
+  streaming.value = false;
+  activeRequestId.value = null;
+  streamingContent.value = "";
+}
+
+async function loadHistory(bookId: string | null) {
+  confirmClear.value = false;
+  streamError.value = null;
+  if (!bookId) {
+    messages.value = [];
+    loadedBookId.value = null;
+    return;
+  }
+  const seq = ++loadSeq;
+  loadingHistory.value = true;
+  try {
+    const list = await listBookAiMessages(bookId);
+    if (seq !== loadSeq || props.bookId !== bookId) return;
+    messages.value = list;
+    loadedBookId.value = bookId;
+    scrollToBottom();
+  } catch (err) {
+    if (seq !== loadSeq) return;
+    toastStore.error(formatApiError(err, "读取 AI 对话记录失败"));
+  } finally {
+    if (seq === loadSeq) {
+      loadingHistory.value = false;
+    }
+  }
+}
+
+async function handleSend(customPrompt?: string) {
+  const bookId = props.bookId;
+  if (!bookId || streaming.value) return;
+  if (!configState.value.ready) {
+    toastStore.info(configState.value.reason);
+    return;
+  }
+
+  const prompt = (customPrompt ?? inputDraft.value).trim();
+  if (!prompt) return;
+
+  const quote = quoteDraft.value.trim();
+  if (contextMode.value === "quote" && !quote) {
+    toastStore.info("请先在正文中划选引用片段，或切换为「附带本章正文」");
+    return;
+  }
+
+  const historyMessages: AiHistoryMessage[] = messages.value
+    .slice(-AI_HISTORY_LIMIT)
+    .map((m) => ({ role: m.role, content: m.content }));
+  const contextText = contextMode.value === "chapter" ? sliceContextText(props.chapterText) : "";
+  const requestId = `ai-${Date.now()}-${++reqSeq}`;
+
+  streamError.value = null;
+  confirmClear.value = false;
+  activeRequestId.value = requestId;
+  streaming.value = true;
+  streamingContent.value = "";
+  streamingChapterIndex.value = props.chapterIndex;
+
+  const previousInput = inputDraft.value;
+  const previousQuote = quoteDraft.value;
+  if (customPrompt === undefined) {
+    inputDraft.value = "";
+  }
+  quoteDraft.value = "";
+  showQuoteFull.value = false;
+
+  try {
+    const savedUser = await startAiChatStream({
+      requestId,
+      bookId,
+      chapterIndex: props.chapterIndex,
+      quoteText: quote,
+      userPrompt: prompt,
+      contextText,
+      historyMessages,
+    });
+    if (props.bookId === bookId) {
+      messages.value.push(savedUser);
+      scrollToBottom();
+    }
+  } catch (err) {
+    resetStreamUi();
+    if (customPrompt === undefined) {
+      inputDraft.value = previousInput;
+    }
+    quoteDraft.value = previousQuote;
+    const msg = formatApiError(err, "发起 AI 对话失败");
+    streamError.value = msg;
+    toastStore.error(msg);
+  }
+}
+
+function handleQuickPrompt(item: { label: string; prompt: string; preferChapter: boolean }) {
+  if (streaming.value) return;
+  if (item.preferChapter && !quoteDraft.value.trim()) {
+    contextMode.value = "chapter";
+  } else if (!quoteDraft.value.trim() && contextMode.value === "quote") {
+    contextMode.value = "chapter";
+  }
+  void handleSend(item.prompt);
+}
+
+function handleStop() {
+  cancelActiveIfAny();
+}
+
+function handleInputKeyDown(event: KeyboardEvent) {
+  if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
+    event.preventDefault();
+    void handleSend();
+  }
+}
+
+async function handleClearHistory() {
+  const bookId = props.bookId;
+  if (!bookId || clearing.value || streaming.value) return;
+  clearing.value = true;
+  try {
+    await clearBookAiMessages(bookId);
+    if (props.bookId === bookId) {
+      messages.value = [];
+      streamError.value = null;
+      confirmClear.value = false;
+    }
+    toastStore.info("已清空本书对话记录");
+  } catch (err) {
+    toastStore.error(formatApiError(err, "清空对话记录失败"));
+  } finally {
+    clearing.value = false;
+  }
+}
+
+async function handleCopyMessage(text: string) {
+  try {
+    await navigator.clipboard.writeText(text);
+    toastStore.info("已复制回复内容");
+  } catch {
+    toastStore.error("复制失败，请手动选中文本复制");
+  }
+}
+
+watch(
+  () => props.bookId,
+  (nextId, prevId) => {
+    if (prevId && nextId !== prevId) {
+      cancelActiveIfAny();
+      resetStreamUi();
+      quoteDraft.value = "";
+      inputDraft.value = "";
+      showQuoteFull.value = false;
+    }
+    void loadHistory(nextId);
+  },
+  { immediate: true },
+);
+
+watch(
+  () => props.open,
+  (isOpen) => {
+    confirmClear.value = false;
+    if (isOpen) {
+      if (props.bookId && loadedBookId.value !== props.bookId && !loadingHistory.value) {
+        void loadHistory(props.bookId);
+      } else {
+        scrollToBottom();
+      }
+      if (configState.value.ready) {
+        void nextTick(() => inputRef.value?.focus());
+      }
+    }
+  },
+);
+
+watch(
+  () => props.pendingQuoteToken,
+  (token) => {
+    if (token <= 0) return;
+    const trimmed = props.pendingQuote.trim();
+    if (!trimmed) return;
+    quoteDraft.value = trimmed;
+    showQuoteFull.value = false;
+    contextMode.value = "quote";
+    streamError.value = null;
+    if (props.open && configState.value.ready) {
+      void nextTick(() => inputRef.value?.focus());
+    }
+  },
+);
+
+onMounted(async () => {
+  try {
+    unlisteners.push(
+      await listen<AiStreamChunkEvent>("ai://stream-chunk", (event) => {
+        const payload = event.payload;
+        if (payload.requestId !== activeRequestId.value) return;
+        streamingContent.value += payload.delta;
+        scrollToBottom();
+      }),
+    );
+    unlisteners.push(
+      await listen<AiStreamDoneEvent>("ai://stream-done", (event) => {
+        const payload = event.payload;
+        if (payload.requestId !== activeRequestId.value) return;
+        if (payload.message && payload.bookId === props.bookId) {
+          messages.value.push(payload.message);
+        }
+        resetStreamUi();
+        scrollToBottom();
+      }),
+    );
+    unlisteners.push(
+      await listen<AiStreamErrorEvent>("ai://stream-error", (event) => {
+        const payload = event.payload;
+        if (payload.requestId !== activeRequestId.value) return;
+        if (payload.partialMessage && payload.bookId === props.bookId) {
+          messages.value.push(payload.partialMessage);
+        }
+        streamError.value = payload.message;
+        resetStreamUi();
+        scrollToBottom();
+      }),
+    );
+  } catch {
+    // 忽略非 Tauri 预览环境
+  }
+});
+
+onBeforeUnmount(() => {
+  cancelActiveIfAny();
+  while (unlisteners.length > 0) {
+    unlisteners.pop()?.();
+  }
+});
+</script>
+
+<template>
+  <DrawerShell :open="open" title="AI 小助手" side="right" :width="384" @close="emit('close')">
+    <template #header-extra>
+      <template v-if="configState.ready && messages.length > 0">
+        <div v-if="confirmClear" class="clear-confirm">
+          <button
+            type="button"
+            class="mini-link is-danger"
+            :disabled="clearing || streaming"
+            @click="void handleClearHistory()"
+          >
+            {{ clearing ? "清空中…" : "确认清空" }}
+          </button>
+          <button
+            type="button"
+            class="mini-link"
+            :disabled="clearing"
+            @click="confirmClear = false"
+          >
+            取消
+          </button>
+        </div>
+        <button
+          v-else
+          type="button"
+          class="icon-btn"
+          title="清空本书对话记录"
+          aria-label="清空本书对话记录"
+          :disabled="streaming"
+          @click="confirmClear = true"
+        >
+          <Trash2 :size="14" :stroke-width="1.6" />
+        </button>
+      </template>
+      <button
+        type="button"
+        class="icon-btn"
+        title="AI 接口配置"
+        aria-label="AI 接口配置"
+        @click="emit('openSettings')"
+      >
+        <Settings :size="14" :stroke-width="1.6" />
+      </button>
+    </template>
+
+    <!-- 未配置引导态 -->
+    <div v-if="!configState.ready" class="ai-guide-wrap">
+      <div class="ai-guide-card">
+        <h3 class="guide-title">配置你的 AI 阅读助手</h3>
+        <p class="guide-desc">
+          QuietRead 不内置账号或密钥。请填写任意兼容 OpenAI 协议的接口地址、模型名称与 API Key（本地回环服务可留空密钥），密钥将通过 Windows DPAPI 加密存储在本地且不随备份导出。
+        </p>
+        <p class="guide-reason">{{ configState.reason }}</p>
+        <button type="button" class="btn btn-primary" @click="emit('openSettings')">
+          <Settings :size="13" :stroke-width="1.6" />
+          <span>前往配置</span>
+        </button>
+      </div>
+    </div>
+
+    <!-- 已配置对话态 -->
+    <div v-else class="ai-shell">
+      <div class="ai-toolbar">
+        <div class="quick-row">
+          <button
+            v-for="item in QUICK_PROMPTS"
+            :key="item.label"
+            type="button"
+            class="quick-chip"
+            :disabled="streaming"
+            @click="handleQuickPrompt(item)"
+          >
+            {{ item.label }}
+          </button>
+        </div>
+
+        <div class="context-bar">
+          <div class="seg-group" role="group" aria-label="上下文范围">
+            <button
+              type="button"
+              class="seg-btn"
+              :class="{ 'is-active': contextMode === 'chapter' }"
+              :disabled="streaming"
+              @click="contextMode = 'chapter'"
+            >
+              附带本章正文
+            </button>
+            <button
+              type="button"
+              class="seg-btn"
+              :class="{ 'is-active': contextMode === 'quote' }"
+              :disabled="streaming"
+              @click="contextMode = 'quote'"
+            >
+              仅针对引用片段
+            </button>
+          </div>
+          <span class="model-tag text-ellipsis" :title="s.data.aiModel">
+            {{ s.data.aiModel }}
+          </span>
+        </div>
+
+        <p v-if="isChapterTruncated" class="context-hint">
+          本章共约 {{ chapterChars.toLocaleString() }} 字，发送时将截取前 {{ AI_CONTEXT_CHAR_LIMIT.toLocaleString() }} 字。
+        </p>
+      </div>
+
+      <div ref="listRef" class="msg-list">
+        <div v-if="loadingHistory" class="empty-state">
+          <p class="empty-text">正在加载对话记录…</p>
+        </div>
+
+        <div v-else-if="messages.length === 0 && !streaming" class="empty-state">
+          <p class="empty-text">暂无对话记录</p>
+          <p class="empty-sub">点击上方快捷指令，或在正文中划词选择「问 AI」。记录将按书籍保存在本地。</p>
+        </div>
+
+        <template v-else>
+          <article
+            v-for="msg in messages"
+            :key="msg.id"
+            class="msg-item"
+            :class="msg.role === 'user' ? 'is-user' : 'is-assistant'"
+          >
+            <header class="msg-meta">
+              <span class="msg-role">{{ msg.role === "user" ? "我" : "助手" }}</span>
+              <span class="msg-chapter text-ellipsis" :title="chapterLabel(msg.chapterIndex)">
+                {{ chapterLabel(msg.chapterIndex) }}
+              </span>
+              <button
+                v-if="msg.role === 'assistant'"
+                type="button"
+                class="icon-btn copy-btn"
+                title="复制回复"
+                aria-label="复制回复"
+                @click="void handleCopyMessage(msg.content)"
+              >
+                <Copy :size="12" :stroke-width="1.6" />
+              </button>
+            </header>
+            <blockquote v-if="msg.quoteText" class="msg-quote">
+              {{ truncateQuotePreview(msg.quoteText, 180) }}
+            </blockquote>
+            <div class="msg-body">{{ msg.content }}</div>
+          </article>
+
+          <article v-if="streaming" class="msg-item is-assistant is-streaming" aria-live="polite">
+            <header class="msg-meta">
+              <span class="msg-role">助手</span>
+              <span class="msg-chapter text-ellipsis">
+                {{ chapterLabel(streamingChapterIndex) }}
+              </span>
+              <span class="stream-state">生成中…</span>
+            </header>
+            <div class="msg-body">{{ streamingContent || "正在思考…" }}</div>
+          </article>
+        </template>
+
+        <p v-if="streamError" class="error-banner">{{ streamError }}</p>
+      </div>
+
+      <footer class="composer">
+        <div v-if="quoteDraft" class="quote-box">
+          <button
+            type="button"
+            class="quote-toggle"
+            :title="showQuoteFull ? '收起引用' : '展开引用'"
+            @click="showQuoteFull = !showQuoteFull"
+          >
+            <ChevronDown v-if="showQuoteFull" :size="12" :stroke-width="1.6" />
+            <ChevronRight v-else :size="12" :stroke-width="1.6" />
+            <span class="quote-label">引用片段</span>
+          </button>
+          <button
+            type="button"
+            class="icon-btn quote-remove"
+            title="移除引用"
+            aria-label="移除引用"
+            @click="quoteDraft = ''"
+          >
+            <X :size="12" :stroke-width="1.6" />
+          </button>
+          <p class="quote-text">
+            {{ showQuoteFull ? quoteDraft : truncateQuotePreview(quoteDraft, 96) }}
+          </p>
+        </div>
+
+        <div class="composer-row">
+          <textarea
+            ref="inputRef"
+            v-model="inputDraft"
+            class="composer-input"
+            rows="2"
+            maxlength="2000"
+            :disabled="streaming"
+            :placeholder="
+              contextMode === 'quote'
+                ? '针对引用片段提问（Enter 发送，Shift+Enter 换行）'
+                : '输入问题（Enter 发送，Shift+Enter 换行）'
+            "
+            @keydown.stop="handleInputKeyDown"
+          />
+          <button
+            v-if="streaming"
+            type="button"
+            class="btn send-btn"
+            title="停止生成"
+            @click="handleStop"
+          >
+            <Square :size="12" :stroke-width="1.8" />
+            <span>停止</span>
+          </button>
+          <button
+            v-else
+            type="button"
+            class="btn btn-primary send-btn"
+            :disabled="!canSend"
+            title="发送 (Enter)"
+            @click="void handleSend()"
+          >
+            <SendHorizontal :size="13" :stroke-width="1.6" />
+            <span>发送</span>
+          </button>
+        </div>
+      </footer>
+    </div>
+  </DrawerShell>
+</template>
+
+<style scoped>
+.clear-confirm {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-right: 4px;
+}
+
+.mini-link {
+  font-size: 11.5px;
+  color: var(--text-secondary);
+  padding: 2px 4px;
+  border-radius: var(--radius-sm);
+}
+
+.mini-link:hover:not(:disabled) {
+  background-color: var(--bg-surface);
+  color: var(--text-primary);
+}
+
+.mini-link.is-danger {
+  color: var(--danger);
+}
+
+.mini-link:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.ai-guide-wrap {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px 16px;
+}
+
+.ai-guide-card {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 10px;
+  width: 100%;
+  padding: 16px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-subtle);
+  background-color: var(--bg-page);
+}
+
+.guide-title {
+  margin: 0;
+  font-size: 13.5px;
+  font-weight: 500;
+  color: var(--text-primary);
+}
+
+.guide-desc {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.65;
+  color: var(--text-secondary);
+}
+
+.guide-reason {
+  margin: 0;
+  font-size: 12px;
+  color: var(--text-primary);
+}
+
+.ai-shell {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.ai-toolbar {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--border-subtle);
+  flex-shrink: 0;
+}
+
+.quick-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.quick-chip {
+  height: 26px;
+  padding: 0 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-subtle);
+  background-color: var(--bg-page);
+  color: var(--text-secondary);
+  font-size: 12px;
+  transition: background-color var(--transition-fast), color var(--transition-fast),
+    border-color var(--transition-fast);
+}
+
+.quick-chip:hover:not(:disabled) {
+  border-color: var(--border-strong);
+  background-color: var(--bg-surface);
+  color: var(--text-primary);
+}
+
+.quick-chip:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.context-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.seg-group {
+  display: inline-flex;
+  padding: 2px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-subtle);
+  background-color: var(--bg-page);
+  flex-shrink: 0;
+}
+
+.seg-btn {
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 3px;
+  font-size: 11.5px;
+  color: var(--text-secondary);
+}
+
+.seg-btn.is-active {
+  background-color: var(--bg-surface);
+  color: var(--text-primary);
+  font-weight: 500;
+}
+
+.seg-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.model-tag {
+  font-size: 11px;
+  color: var(--text-muted);
+  font-family: Consolas, "Cascadia Mono", monospace;
+  min-width: 0;
+}
+
+.context-hint {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--text-muted);
+}
+
+.msg-list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.empty-state {
+  margin: auto 0;
+  padding: 24px 12px;
+  text-align: center;
+}
+
+.empty-text {
+  margin: 0;
+  font-size: 13px;
+  color: var(--text-secondary);
+}
+
+.empty-sub {
+  margin: 6px 0 0;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--text-muted);
+}
+
+.msg-item {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-subtle);
+  user-select: text;
+}
+
+.msg-item.is-user {
+  background-color: var(--bg-surface);
+}
+
+.msg-item.is-assistant {
+  background-color: var(--bg-page);
+}
+
+.msg-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  user-select: none;
+}
+
+.msg-role {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text-primary);
+  flex-shrink: 0;
+}
+
+.msg-chapter {
+  flex: 1;
+  min-width: 0;
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.stream-state {
+  font-size: 11px;
+  color: var(--accent);
+  flex-shrink: 0;
+}
+
+.copy-btn {
+  width: 22px;
+  height: 22px;
+  flex-shrink: 0;
+}
+
+.msg-quote {
+  margin: 0;
+  padding: 5px 8px;
+  border-left: 2px solid var(--border-strong);
+  background-color: var(--bg-elevated);
+  color: var(--text-secondary);
+  font-size: 11.5px;
+  line-height: 1.55;
+  word-break: break-word;
+}
+
+.msg-body {
+  font-size: 12.5px;
+  line-height: 1.7;
+  color: var(--text-primary);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.error-banner {
+  margin: 2px 0 0;
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-strong);
+  background-color: var(--bg-page);
+  color: var(--danger);
+  font-size: 12px;
+  line-height: 1.5;
+  word-break: break-word;
+}
+
+.composer {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 14px 12px;
+  border-top: 1px solid var(--border-subtle);
+  background-color: var(--bg-elevated);
+  flex-shrink: 0;
+}
+
+.quote-box {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  align-items: center;
+  gap: 4px 6px;
+  padding: 6px 8px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-subtle);
+  background-color: var(--bg-page);
+}
+
+.quote-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  color: var(--text-secondary);
+  font-size: 11.5px;
+  text-align: left;
+}
+
+.quote-label {
+  font-weight: 500;
+}
+
+.quote-remove {
+  width: 20px;
+  height: 20px;
+}
+
+.quote-text {
+  grid-column: 1 / -1;
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--text-secondary);
+  word-break: break-word;
+}
+
+.composer-row {
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+}
+
+.composer-input {
+  flex: 1;
+  min-width: 0;
+  min-height: 54px;
+  max-height: 132px;
+  padding: 7px 9px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-subtle);
+  background-color: var(--bg-page);
+  color: var(--text-primary);
+  font-family: var(--font-ui);
+  font-size: 12.5px;
+  line-height: 1.5;
+  resize: vertical;
+}
+
+.composer-input:focus {
+  outline: none;
+  border-color: var(--border-strong);
+}
+
+.composer-input:disabled {
+  opacity: 0.6;
+}
+
+.send-btn {
+  height: 32px;
+  padding: 0 11px;
+  flex-shrink: 0;
+}
+</style>

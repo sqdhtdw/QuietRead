@@ -13,6 +13,7 @@ interface ReaderShortcutHandlers {
   onToggleToc: () => void;
   onOpenSearch: () => void;
   onToggleAppearance: () => void;
+  onToggleAi: () => void;
   onAddBookmark: () => void;
   onToggleFullscreen: () => void;
   onEscape: () => void;
@@ -77,6 +78,11 @@ export function useReaderShortcuts(handlers: ReaderShortcutHandlers) {
       if (!event.shiftKey) {
         event.preventDefault();
         handlers.onToggleAutoRead();
+      }
+    } else if (event.key === "i" || event.key === "I") {
+      if (!event.shiftKey) {
+        event.preventDefault();
+        handlers.onToggleAi();
       }
     } else if (event.key === "ArrowLeft") {
       event.preventDefault();

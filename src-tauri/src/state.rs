@@ -1,5 +1,6 @@
 use crate::db::DbManager;
 use crate::provider::ProviderManager;
+use crate::system::ai::AiStreamManager;
 use crate::system::mini_window::MiniWindowManager;
 use crate::system::watcher::WatchFolderManager;
 use std::path::PathBuf;
@@ -15,6 +16,7 @@ pub struct AppState {
     pub mini_window: MiniWindowManager,
     pub watch_folder: WatchFolderManager,
     pub providers: ProviderManager,
+    pub ai_streams: Arc<AiStreamManager>,
 }
 
 impl AppState {
@@ -29,10 +31,12 @@ impl AppState {
             mini_window: MiniWindowManager::new(),
             watch_folder: WatchFolderManager::new(),
             providers,
+            ai_streams: Arc::new(AiStreamManager::new()),
         }
     }
 
     pub fn shutdown_background_services(&self) {
+        self.ai_streams.cancel_all();
         self.mini_window.cancel_pending();
         self.watch_folder.stop();
         self.providers.shutdown();

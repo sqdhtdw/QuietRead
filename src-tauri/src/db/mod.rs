@@ -1,3 +1,4 @@
+pub mod ai_repo;
 pub mod books_repo;
 pub mod chapters_repo;
 pub mod migrations;
@@ -328,10 +329,10 @@ fn sanitize_backup_file(path: &Path) -> AppResult<()> {
     {
         let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
         let conn = Connection::open_with_flags(path, flags)?;
-        // 移除外部下载器凭据并通过 VACUUM 重写空闲页，杜绝原始字节残留
+        // 移除外部下载器、OPDS 书库、自定义 TTS 与 AI 助手凭据，并通过 VACUUM 重写空闲页杜绝原始字节残留
         conn.execute_batch(
             "PRAGMA journal_mode = DELETE;
-             DELETE FROM app_settings WHERE key = 'tomatoPassword';
+             DELETE FROM app_settings WHERE key IN ('tomatoPassword', 'opdsPassword', 'ttsCustomKey', 'aiApiKey');
              VACUUM;",
         )?;
     }

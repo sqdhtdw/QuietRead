@@ -1,6 +1,8 @@
 import { createApp, defineComponent } from "vue";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { toastStore } from "@/stores/toast";
+import { settingsStore } from "@/stores/settings";
+import * as ttsApi from "@/api/tts";
 import { useTts } from "@/composables/useTts";
 
 class FakeUtterance {
@@ -54,6 +56,9 @@ describe("useTts 睡眠定时", () => {
       configurable: true,
     });
     toastStore.items.splice(0, toastStore.items.length);
+    settingsStore.state.data.ttsEngine = "local";
+    settingsStore.state.data.ttsEdgeVoice = "zh-CN-XiaoxiaoNeural";
+    vi.spyOn(ttsApi, "listEdgeVoices").mockResolvedValue(ttsApi.DEFAULT_EDGE_VOICES);
   });
 
   afterEach(() => {
@@ -123,6 +128,73 @@ describe("useTts 睡眠定时", () => {
     api.stop(true);
     expect(api.sleepMode.value).toBe("off");
     expect(api.sleepRemainingSec.value).toBe(0);
+    unmount();
+  });
+
+  it("本地模式完整保留繁粤中文与 Multilingual 系统音色并优先排序", () => {
+    Object.defineProperty(window, "speechSynthesis", {
+      value: {
+        getVoices: () => [
+          { voiceURI: "fr", name: "Microsoft Denise", lang: "fr-FR" },
+          { voiceURI: "multi", name: "Microsoft AvaMultilingual Online", lang: "en-US" },
+          { voiceURI: "hk", name: "Microsoft HiuGaai", lang: "zh-HK" },
+          { voiceURI: "tw", name: "Microsoft HsiaoChen", lang: "zh-TW" },
+          { voiceURI: "cn", name: "Microsoft Xiaoxiao", lang: "zh-CN" },
+        ],
+        speak: vi.fn(),
+        cancel: cancelMock,
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+      },
+      configurable: true,
+    });
+
+    const { api, unmount } = mountTts(async () => false);
+    expect(api.voices.value.map((v) => v.voiceURI)).toEqual(["cn", "tw", "hk", "multi", "fr"]);
+    expect(api.voices.value.slice(0, 4).every((v) => v.isChinese)).toBe(true);
+    expect(api.voices.value[4].isChinese).toBe(false);
+    unmount();
+  });
+
+  it("在线引擎并发预取下一段并在接口异常时单次提示降级本地语音", async () => {
+    const article = container.querySelector(".reader-article")!;
+    const p2 = document.createElement("p");
+    p2.className = "txt-paragraph";
+    p2.textContent = "第二段预取测试文本。";
+    p2.scrollIntoView = vi.fn();
+    p2.getBoundingClientRect = () => new DOMRect(0, 80, 600, 30);
+    article.appendChild(p2);
+
+    const synthSpy = vi
+      .spyOn(ttsApi, "synthesizeTts")
+      .mockRejectedValue(new Error("network offline"));
+    settingsStore.state.data.ttsEngine = "edge";
+
+    const { api, unmount } = mountTts(async () => false);
+    api.togglePanel();
+
+    // 播放第 0 段时应同时发起第 1 段预取
+    expect(synthSpy).toHaveBeenCalledTimes(2);
+    expect(synthSpy.mock.calls[0][0].text).toBe("第一段测试朗读内容。");
+    expect(synthSpy.mock.calls[1][0].text).toBe("第二段预取测试文本。");
+
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(api.fallbackToLocal.value).toBe(true);
+    expect(spoken.length).toBe(1);
+    expect(spoken[0].text).toBe("第一段测试朗读内容。");
+    const fallbackToast = toastStore.items.find((item) =>
+      item.text.includes("自动切换为本地离线语音"),
+    );
+    expect(fallbackToast?.text).toContain("网络连接异常");
+    expect(toastStore.items.filter((item) => item.text.includes("自动切换为本地离线语音")).length).toBe(1);
+
+    // 切入下一段继续沿用本地离线语音，不重复触发网络请求或重复提示
+    spoken[0].onend?.();
+    expect(synthSpy).toHaveBeenCalledTimes(2);
+    expect(spoken.length).toBe(2);
+    expect(toastStore.items.filter((item) => item.text.includes("自动切换为本地离线语音")).length).toBe(1);
     unmount();
   });
 });

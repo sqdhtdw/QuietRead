@@ -393,6 +393,53 @@ pub struct PurifyTestResult {
     pub match_count: usize,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct BookAiMessage {
+    pub id: String,
+    pub book_id: String,
+    pub chapter_index: i64,
+    pub role: String,
+    pub content: String,
+    pub quote_text: String,
+    pub created_at: i64,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AiHistoryMessage {
+    pub role: String,
+    pub content: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AiStreamChunkEvent {
+    pub request_id: String,
+    pub book_id: String,
+    pub delta: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AiStreamDoneEvent {
+    pub request_id: String,
+    pub book_id: String,
+    pub canceled: bool,
+    pub message: Option<BookAiMessage>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AiStreamErrorEvent {
+    pub request_id: String,
+    pub book_id: String,
+    pub message: String,
+    pub partial_message: Option<BookAiMessage>,
+}
+
+pub const DEFAULT_AI_SYSTEM_PROMPT: &str = "你是 QuietRead 的安静阅读助手。请严格依据用户提供的正文或引用片段客观回答，不捏造未出现的情节，不剧透后续内容。表达克制简洁、条理清晰；如所给片段信息不足，请直接说明。";
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct AppSettings {
@@ -432,6 +479,19 @@ pub struct AppSettings {
     pub tomato_server_url: String,
     pub tomato_password: String,
     pub tomato_output_format: String,
+    pub opds_base_url: String,
+    pub opds_username: String,
+    pub opds_password: String,
+    pub tts_engine: String,
+    pub tts_edge_voice: String,
+    pub tts_custom_url: String,
+    pub tts_custom_key: String,
+    pub tts_custom_model: String,
+    pub tts_custom_voice: String,
+    pub ai_base_url: String,
+    pub ai_api_key: String,
+    pub ai_model: String,
+    pub ai_system_prompt: String,
 }
 
 impl Default for AppSettings {
@@ -473,6 +533,19 @@ impl Default for AppSettings {
             tomato_server_url: "http://127.0.0.1:18423".to_string(),
             tomato_password: String::new(),
             tomato_output_format: "epub".to_string(),
+            opds_base_url: String::new(),
+            opds_username: String::new(),
+            opds_password: String::new(),
+            tts_engine: "local".to_string(),
+            tts_edge_voice: "zh-CN-XiaoxiaoNeural".to_string(),
+            tts_custom_url: String::new(),
+            tts_custom_key: String::new(),
+            tts_custom_model: String::new(),
+            tts_custom_voice: String::new(),
+            ai_base_url: String::new(),
+            ai_api_key: String::new(),
+            ai_model: String::new(),
+            ai_system_prompt: DEFAULT_AI_SYSTEM_PROMPT.to_string(),
         }
     }
 }
@@ -517,6 +590,19 @@ pub struct AppSettingsPatch {
     pub tomato_server_url: Option<String>,
     pub tomato_password: Option<String>,
     pub tomato_output_format: Option<String>,
+    pub opds_base_url: Option<String>,
+    pub opds_username: Option<String>,
+    pub opds_password: Option<String>,
+    pub tts_engine: Option<String>,
+    pub tts_edge_voice: Option<String>,
+    pub tts_custom_url: Option<String>,
+    pub tts_custom_key: Option<String>,
+    pub tts_custom_model: Option<String>,
+    pub tts_custom_voice: Option<String>,
+    pub ai_base_url: Option<String>,
+    pub ai_api_key: Option<String>,
+    pub ai_model: Option<String>,
+    pub ai_system_prompt: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]

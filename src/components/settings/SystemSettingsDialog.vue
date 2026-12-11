@@ -1,21 +1,34 @@
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { confirm, open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
-import { Copy, Download, FolderOpen, RefreshCw, Upload, X } from "lucide-vue-next";
+import {
+  ChevronDown,
+  ChevronRight,
+  Copy,
+  Download,
+  FolderOpen,
+  RefreshCw,
+  Upload,
+  X,
+} from "lucide-vue-next";
+import { AI_PROVIDER_PRESETS, testAiConnection, type AiPresetOption } from "@/api/ai";
 import { formatApiError } from "@/api/client";
 import { scanWatchFolder } from "@/api/provider";
 import { exportBackup, getAppInfo, importBackup, setBossKey } from "@/api/system";
+import { DEFAULT_EDGE_VOICES } from "@/api/tts";
 import { providerStore } from "@/stores/provider";
 import { settingsStore } from "@/stores/settings";
 import { toastStore } from "@/stores/toast";
 import { updaterStore } from "@/stores/updater";
 import {
   ApiError,
+  DEFAULT_AI_SYSTEM_PROMPT,
   type AppInfo,
   type CloseBehavior,
   type DayThemeId,
   type TomatoBridgeMode,
   type TomatoOutputFormat,
+  type TtsEngineId,
 } from "@/types";
 import { formatFileSize } from "@/utils/format";
 
@@ -24,6 +37,11 @@ const DAY_THEMES: { value: DayThemeId; label: string }[] = [
   { value: "paper", label: "素白" },
   { value: "sepia", label: "羊皮" },
   { value: "sage", label: "护眼" },
+];
+const TTS_ENGINES: { value: TtsEngineId; label: string }[] = [
+  { value: "local", label: "本地离线" },
+  { value: "edge", label: "微软在线" },
+  { value: "custom", label: "自定义接口" },
 ];
 
 const props = defineProps<{
@@ -57,6 +75,28 @@ const bridgeTesting = ref(false);
 const bridgeNotice = ref<string | null>(null);
 const bridgeNoticeError = ref(false);
 
+const opdsUrlDraft = ref("");
+const opdsUsernameDraft = ref("");
+const opdsPasswordDraft = ref("");
+const opdsTesting = ref(false);
+const opdsNotice = ref<string | null>(null);
+const opdsNoticeError = ref(false);
+
+const ttsCustomUrlDraft = ref("");
+const ttsCustomKeyDraft = ref("");
+const ttsCustomModelDraft = ref("");
+const ttsCustomVoiceDraft = ref("");
+const ttsNotice = ref<string | null>(null);
+
+const aiBaseUrlDraft = ref("");
+const aiApiKeyDraft = ref("");
+const aiModelDraft = ref("");
+const aiSystemPromptDraft = ref(DEFAULT_AI_SYSTEM_PROMPT);
+const aiPromptExpanded = ref(false);
+const aiTesting = ref(false);
+const aiNotice = ref<string | null>(null);
+const aiNoticeError = ref(false);
+
 let opacityTimer: number | null = null;
 let pendingOpacity: number | null = null;
 
@@ -88,6 +128,17 @@ function syncBossDraftFromStore() {
 function syncBridgeDraftFromStore() {
   serverUrlDraft.value = s.data.tomatoServerUrl || "http://127.0.0.1:18423";
   passwordDraft.value = s.data.tomatoPassword || "";
+  opdsUrlDraft.value = s.data.opdsBaseUrl || "";
+  opdsUsernameDraft.value = s.data.opdsUsername || "";
+  opdsPasswordDraft.value = s.data.opdsPassword || "";
+  ttsCustomUrlDraft.value = s.data.ttsCustomUrl || "";
+  ttsCustomKeyDraft.value = s.data.ttsCustomKey || "";
+  ttsCustomModelDraft.value = s.data.ttsCustomModel || "";
+  ttsCustomVoiceDraft.value = s.data.ttsCustomVoice || "";
+  aiBaseUrlDraft.value = s.data.aiBaseUrl || "";
+  aiApiKeyDraft.value = s.data.aiApiKey || "";
+  aiModelDraft.value = s.data.aiModel || "";
+  aiSystemPromptDraft.value = s.data.aiSystemPrompt || DEFAULT_AI_SYSTEM_PROMPT;
 }
 
 async function pickWatchFolder() {
@@ -208,6 +259,167 @@ async function handleTestBridgeConnection() {
     }
   } finally {
     bridgeTesting.value = false;
+  }
+}
+
+async function saveOpdsDraft(silent = false): Promise<boolean> {
+  const nextUrl = opdsUrlDraft.value.trim();
+  const nextUser = opdsUsernameDraft.value.trim();
+  const nextPass = opdsPasswordDraft.value;
+  if (
+    nextUrl === s.data.opdsBaseUrl &&
+    nextUser === s.data.opdsUsername &&
+    nextPass === s.data.opdsPassword
+  ) {
+    return true;
+  }
+  const saved = await settingsStore.patch(
+    {
+      opdsBaseUrl: nextUrl,
+      opdsUsername: nextUser,
+      opdsPassword: nextPass,
+    },
+    silent,
+  );
+  if (saved) {
+    opdsUrlDraft.value = saved.opdsBaseUrl;
+    opdsUsernameDraft.value = saved.opdsUsername;
+    opdsPasswordDraft.value = saved.opdsPassword;
+    return true;
+  }
+  return false;
+}
+
+async function handleTestOpdsConnection() {
+  if (opdsTesting.value) return;
+  opdsNotice.value = null;
+  opdsNoticeError.value = false;
+  const ok = await saveOpdsDraft(true);
+  if (!ok) {
+    opdsNotice.value = "OPDS 目录地址需以 http:// 或 https:// 开头";
+    opdsNoticeError.value = true;
+    return;
+  }
+  opdsTesting.value = true;
+  try {
+    const status = await providerStore.refreshStatus("opds");
+    if (status) {
+      opdsNotice.value = status.message;
+      opdsNoticeError.value = !status.connected;
+    }
+  } finally {
+    opdsTesting.value = false;
+  }
+}
+
+function setTtsEngine(engine: TtsEngineId) {
+  ttsNotice.value = null;
+  if (s.data.ttsEngine === engine) return;
+  void settingsStore.patch({ ttsEngine: engine });
+}
+
+async function saveTtsCustomDraft(silent = false): Promise<boolean> {
+  const nextUrl = ttsCustomUrlDraft.value.trim();
+  const nextKey = ttsCustomKeyDraft.value;
+  const nextModel = ttsCustomModelDraft.value.trim();
+  const nextVoice = ttsCustomVoiceDraft.value.trim();
+  if (
+    nextUrl === s.data.ttsCustomUrl &&
+    nextKey === s.data.ttsCustomKey &&
+    nextModel === s.data.ttsCustomModel &&
+    nextVoice === s.data.ttsCustomVoice
+  ) {
+    ttsNotice.value = null;
+    return true;
+  }
+  const saved = await settingsStore.patch(
+    {
+      ttsCustomUrl: nextUrl,
+      ttsCustomKey: nextKey,
+      ttsCustomModel: nextModel,
+      ttsCustomVoice: nextVoice,
+    },
+    silent,
+  );
+  if (saved) {
+    ttsCustomUrlDraft.value = saved.ttsCustomUrl;
+    ttsCustomKeyDraft.value = saved.ttsCustomKey;
+    ttsCustomModelDraft.value = saved.ttsCustomModel;
+    ttsCustomVoiceDraft.value = saved.ttsCustomVoice;
+    ttsNotice.value = null;
+    return true;
+  }
+  if (silent) {
+    ttsNotice.value = "自定义 TTS 接口地址需以 http:// 或 https:// 开头";
+  }
+  return false;
+}
+
+async function saveAiDraft(silent = false): Promise<boolean> {
+  const nextUrl = aiBaseUrlDraft.value.trim();
+  const nextKey = aiApiKeyDraft.value.trim();
+  const nextModel = aiModelDraft.value.trim();
+  const nextPrompt = aiSystemPromptDraft.value.trim() || DEFAULT_AI_SYSTEM_PROMPT;
+  if (
+    nextUrl === s.data.aiBaseUrl &&
+    nextKey === s.data.aiApiKey &&
+    nextModel === s.data.aiModel &&
+    nextPrompt === s.data.aiSystemPrompt
+  ) {
+    return true;
+  }
+  const saved = await settingsStore.patch(
+    {
+      aiBaseUrl: nextUrl,
+      aiApiKey: nextKey,
+      aiModel: nextModel,
+      aiSystemPrompt: nextPrompt,
+    },
+    silent,
+  );
+  if (saved) {
+    aiBaseUrlDraft.value = saved.aiBaseUrl;
+    aiApiKeyDraft.value = saved.aiApiKey;
+    aiModelDraft.value = saved.aiModel;
+    aiSystemPromptDraft.value = saved.aiSystemPrompt;
+    return true;
+  }
+  return false;
+}
+
+function applyAiPreset(preset: AiPresetOption) {
+  aiBaseUrlDraft.value = preset.baseUrl;
+  aiModelDraft.value = preset.model;
+  aiNotice.value = null;
+  aiNoticeError.value = false;
+  void saveAiDraft();
+}
+
+function resetAiSystemPrompt() {
+  aiSystemPromptDraft.value = DEFAULT_AI_SYSTEM_PROMPT;
+  void saveAiDraft();
+}
+
+async function handleTestAiConnection() {
+  if (aiTesting.value) return;
+  aiNotice.value = null;
+  aiNoticeError.value = false;
+  const ok = await saveAiDraft(true);
+  if (!ok) {
+    aiNotice.value = "AI 接口地址需以 http:// 或 https:// 开头";
+    aiNoticeError.value = true;
+    return;
+  }
+  aiTesting.value = true;
+  try {
+    const message = await testAiConnection();
+    aiNotice.value = message;
+    aiNoticeError.value = false;
+  } catch (err) {
+    aiNotice.value = formatApiError(err, "AI 接口连接测试失败");
+    aiNoticeError.value = true;
+  } finally {
+    aiTesting.value = false;
   }
 }
 
@@ -415,6 +627,9 @@ watch(
     updaterStore.clearManualNotice();
     watchNotice.value = null;
     bridgeNotice.value = null;
+    opdsNotice.value = null;
+    ttsNotice.value = null;
+    aiNotice.value = null;
     if (isOpen) {
       syncBossDraftFromStore();
       syncBridgeDraftFromStore();
@@ -424,6 +639,9 @@ watch(
       if (s.data.tomatoBridgeMode === "external") {
         void saveExternalBridgeDraft(true);
       }
+      void saveOpdsDraft(true);
+      void saveTtsCustomDraft(true);
+      void saveAiDraft(true);
     }
   },
 );
@@ -821,6 +1039,272 @@ onBeforeUnmount(() => {
           </div>
           <p v-if="bridgeNotice" class="update-notice" :class="{ 'is-error': bridgeNoticeError }">
             {{ bridgeNotice }}
+          </p>
+
+          <div class="sub-divider" />
+
+          <div class="setting-row">
+            <div class="setting-label">OPDS 电子书库</div>
+            <button
+              type="button"
+              class="btn check-update-btn"
+              :disabled="opdsTesting"
+              @click="void handleTestOpdsConnection()"
+            >
+              <RefreshCw :size="13" :stroke-width="1.6" :class="{ 'is-spinning': opdsTesting }" />
+              <span>{{ opdsTesting ? "测试中…" : "测试连接" }}</span>
+            </button>
+          </div>
+
+          <div class="field-stack">
+            <label class="field-label" for="opds-base-url">OPDS 目录地址</label>
+            <input
+              id="opds-base-url"
+              v-model="opdsUrlDraft"
+              type="text"
+              class="text-input"
+              placeholder="http://127.0.0.1:8080/opds"
+              @blur="void saveOpdsDraft()"
+              @keydown.enter.prevent="void saveOpdsDraft()"
+            />
+          </div>
+
+          <div class="field-grid-2">
+            <div class="field-stack">
+              <label class="field-label" for="opds-username">用户名（可选）</label>
+              <input
+                id="opds-username"
+                v-model="opdsUsernameDraft"
+                type="text"
+                class="text-input"
+                placeholder="公开书库可留空"
+                @blur="void saveOpdsDraft()"
+                @keydown.enter.prevent="void saveOpdsDraft()"
+              />
+            </div>
+            <div class="field-stack">
+              <label class="field-label" for="opds-password">密码（可选）</label>
+              <input
+                id="opds-password"
+                v-model="opdsPasswordDraft"
+                type="password"
+                class="text-input"
+                placeholder="加密存储，不随备份导出"
+                @blur="void saveOpdsDraft()"
+                @keydown.enter.prevent="void saveOpdsDraft()"
+              />
+            </div>
+          </div>
+
+          <p class="section-desc">
+            兼容 Calibre、Komga、Kavita 等标准 Atom OPDS 书源，优先下载 EPUB，其次 TXT。
+          </p>
+          <p v-if="opdsNotice" class="update-notice" :class="{ 'is-error': opdsNoticeError }">
+            {{ opdsNotice }}
+          </p>
+        </section>
+
+        <!-- 听书引擎 -->
+        <section class="section">
+          <h3 class="section-title">听书引擎</h3>
+
+          <div class="setting-row">
+            <div class="setting-label">默认语音引擎</div>
+            <div class="seg-group">
+              <button
+                v-for="item in TTS_ENGINES"
+                :key="item.value"
+                type="button"
+                class="seg-btn"
+                :class="{ 'is-active': s.data.ttsEngine === item.value }"
+                @click="setTtsEngine(item.value)"
+              >
+                {{ item.label }}
+              </button>
+            </div>
+          </div>
+
+          <p class="section-desc">
+            默认优先使用 Windows 本地离线语音；切换为在线或自定义引擎后，若遇断网或接口异常将自动降级回本地离线语音续读。
+          </p>
+
+          <div v-if="s.data.ttsEngine === 'edge'" class="field-stack">
+            <label class="field-label" for="tts-edge-voice">微软在线神经音色</label>
+            <select
+              id="tts-edge-voice"
+              class="text-input"
+              :value="s.data.ttsEdgeVoice"
+              @change="
+                settingsStore.patch({ ttsEdgeVoice: ($event.target as HTMLSelectElement).value })
+              "
+            >
+              <option v-for="v in DEFAULT_EDGE_VOICES" :key="v.id" :value="v.id">
+                {{ v.label }}
+              </option>
+            </select>
+          </div>
+
+          <template v-else-if="s.data.ttsEngine === 'custom'">
+            <div class="field-stack">
+              <label class="field-label" for="tts-custom-url">OpenAI 兼容接口地址</label>
+              <input
+                id="tts-custom-url"
+                v-model="ttsCustomUrlDraft"
+                type="text"
+                class="text-input"
+                placeholder="http://127.0.0.1:8880"
+                @blur="void saveTtsCustomDraft()"
+                @keydown.enter.prevent="void saveTtsCustomDraft()"
+              />
+            </div>
+            <div class="field-stack">
+              <label class="field-label" for="tts-custom-key">API Key（可选）</label>
+              <input
+                id="tts-custom-key"
+                v-model="ttsCustomKeyDraft"
+                type="password"
+                class="text-input"
+                placeholder="加密存储，不随备份导出"
+                @blur="void saveTtsCustomDraft()"
+                @keydown.enter.prevent="void saveTtsCustomDraft()"
+              />
+            </div>
+            <div class="field-grid-2">
+              <div class="field-stack">
+                <label class="field-label" for="tts-custom-model">模型名称</label>
+                <input
+                  id="tts-custom-model"
+                  v-model="ttsCustomModelDraft"
+                  type="text"
+                  class="text-input"
+                  placeholder="tts-1"
+                  @blur="void saveTtsCustomDraft()"
+                  @keydown.enter.prevent="void saveTtsCustomDraft()"
+                />
+              </div>
+              <div class="field-stack">
+                <label class="field-label" for="tts-custom-voice">音色名称</label>
+                <input
+                  id="tts-custom-voice"
+                  v-model="ttsCustomVoiceDraft"
+                  type="text"
+                  class="text-input"
+                  placeholder="alloy"
+                  @blur="void saveTtsCustomDraft()"
+                  @keydown.enter.prevent="void saveTtsCustomDraft()"
+                />
+              </div>
+            </div>
+            <p class="section-desc">
+              兼容本机 Kokoro / Fish-Speech / GPT-SoVITS 或云端接口；仅填写基础地址或 /v1 时将自动补全 /v1/audio/speech。
+            </p>
+            <p v-if="ttsNotice" class="update-notice is-error">{{ ttsNotice }}</p>
+          </template>
+        </section>
+
+        <!-- AI 阅读小助手 -->
+        <section class="section">
+          <div class="section-head-row">
+            <h3 class="section-title">AI 阅读小助手</h3>
+            <button
+              type="button"
+              class="btn check-update-btn"
+              :disabled="aiTesting"
+              @click="void handleTestAiConnection()"
+            >
+              <RefreshCw :size="13" :stroke-width="1.6" :class="{ 'is-spinning': aiTesting }" />
+              <span>{{ aiTesting ? "测试中…" : "测试连接" }}</span>
+            </button>
+          </div>
+
+          <div class="preset-row">
+            <span class="preset-label">快速填充：</span>
+            <button
+              v-for="preset in AI_PROVIDER_PRESETS"
+              :key="preset.label"
+              type="button"
+              class="preset-chip"
+              :class="{ 'is-active': aiBaseUrlDraft.trim() === preset.baseUrl }"
+              @click="applyAiPreset(preset)"
+            >
+              {{ preset.label }}
+            </button>
+          </div>
+
+          <div class="field-stack">
+            <label class="field-label" for="ai-base-url">接口地址（Base URL）</label>
+            <input
+              id="ai-base-url"
+              v-model="aiBaseUrlDraft"
+              type="text"
+              class="text-input"
+              placeholder="https://api.deepseek.com/v1"
+              @blur="void saveAiDraft()"
+              @keydown.enter.prevent="void saveAiDraft()"
+            />
+          </div>
+
+          <div class="field-grid-2">
+            <div class="field-stack">
+              <label class="field-label" for="ai-model">模型名称（Model）</label>
+              <input
+                id="ai-model"
+                v-model="aiModelDraft"
+                type="text"
+                class="text-input"
+                placeholder="deepseek-chat"
+                @blur="void saveAiDraft()"
+                @keydown.enter.prevent="void saveAiDraft()"
+              />
+            </div>
+            <div class="field-stack">
+              <label class="field-label" for="ai-api-key">API Key</label>
+              <input
+                id="ai-api-key"
+                v-model="aiApiKeyDraft"
+                type="password"
+                class="text-input"
+                placeholder="本地服务可留空"
+                @blur="void saveAiDraft()"
+                @keydown.enter.prevent="void saveAiDraft()"
+              />
+            </div>
+          </div>
+
+          <div class="collapse-row">
+            <button
+              type="button"
+              class="collapse-toggle"
+              @click="aiPromptExpanded = !aiPromptExpanded"
+            >
+              <ChevronDown v-if="aiPromptExpanded" :size="13" :stroke-width="1.6" />
+              <ChevronRight v-else :size="13" :stroke-width="1.6" />
+              <span>系统提示词（System Prompt）</span>
+            </button>
+            <button
+              v-if="aiPromptExpanded"
+              type="button"
+              class="reset-inline-btn"
+              @click="resetAiSystemPrompt"
+            >
+              恢复默认
+            </button>
+          </div>
+
+          <textarea
+            v-if="aiPromptExpanded"
+            v-model="aiSystemPromptDraft"
+            class="prompt-textarea"
+            rows="3"
+            maxlength="2000"
+            @blur="void saveAiDraft()"
+          />
+
+          <p class="section-desc">
+            支持 OpenAI 兼容的 /chat/completions 接口；API Key 使用 Windows DPAPI 加密存储，导出备份时自动清除。
+          </p>
+          <p v-if="aiNotice" class="update-notice" :class="{ 'is-error': aiNoticeError }">
+            {{ aiNotice }}
           </p>
         </section>
 
@@ -1262,4 +1746,69 @@ onBeforeUnmount(() => {
   height: 24px;
   flex-shrink: 0;
 }
+.field-grid-2 {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.section-head-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.section-head-row .section-title {
+  margin: 0;
+}
+
+.collapse-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.collapse-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12px;
+  color: var(--text-secondary);
+  padding: 2px 0;
+}
+
+.collapse-toggle:hover {
+  color: var(--text-primary);
+}
+
+.reset-inline-btn {
+  font-size: 11.5px;
+  color: var(--text-muted);
+  padding: 2px 4px;
+}
+
+.reset-inline-btn:hover {
+  color: var(--text-primary);
+}
+
+.prompt-textarea {
+  width: 100%;
+  padding: 7px 9px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-subtle);
+  background-color: var(--bg-page);
+  color: var(--text-primary);
+  font-family: var(--font-ui);
+  font-size: 12px;
+  line-height: 1.55;
+  resize: vertical;
+}
+
+.prompt-textarea:focus {
+  outline: none;
+  border-color: var(--border-strong);
+}
+
 </style>

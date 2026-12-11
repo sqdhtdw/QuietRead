@@ -1,3 +1,4 @@
+pub mod ai;
 pub mod fonts;
 pub mod mini_window;
 pub mod opacity;
@@ -6,6 +7,7 @@ pub mod shortcut;
 pub mod single_instance;
 pub mod startup_log;
 pub mod tray;
+pub mod tts;
 pub mod watcher;
 
 use crate::state::AppState;

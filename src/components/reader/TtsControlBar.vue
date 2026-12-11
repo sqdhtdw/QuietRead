@@ -1,16 +1,24 @@
 <script setup lang="ts">
 import { computed } from "vue";
 import { Pause, Play, SkipBack, SkipForward, Square, Timer } from "lucide-vue-next";
+import type { EdgeVoiceInfo } from "@/api/tts";
 import {
+  TTS_ENGINE_OPTIONS,
   TTS_RATES,
   TTS_SLEEP_OPTIONS,
   type TtsSleepMode,
   type TtsVoiceOption,
 } from "@/composables/useTts";
+import type { TtsEngineId } from "@/types";
 
 const props = defineProps<{
   visible: boolean;
   isPlaying: boolean;
+  engine: TtsEngineId;
+  edgeVoice: string;
+  edgeVoices: EdgeVoiceInfo[];
+  customVoiceLabel: string;
+  fallbackToLocal: boolean;
   rate: number;
   voiceURI: string;
   voices: TtsVoiceOption[];
@@ -24,6 +32,8 @@ const emit = defineEmits<{
   togglePlay: [];
   prev: [];
   next: [];
+  changeEngine: [engine: TtsEngineId];
+  changeEdgeVoice: [voiceId: string];
   changeRate: [rate: number];
   changeVoice: [voiceURI: string];
   changeSleep: [mode: TtsSleepMode];
@@ -52,7 +62,7 @@ const segmentLabel = computed(() =>
 
 <template>
   <Transition name="tts-bar">
-    <div v-if="visible" class="tts-bar" role="region" aria-label="离线听书控制栏">
+    <div v-if="visible" class="tts-bar" role="region" aria-label="听书控制栏">
       <div class="tts-controls">
         <button
           type="button"
@@ -98,6 +108,19 @@ const segmentLabel = computed(() =>
       </select>
 
       <select
+        class="tts-select tts-engine"
+        :value="engine"
+        title="听书引擎"
+        aria-label="听书引擎"
+        @change="emit('changeEngine', ($event.target as HTMLSelectElement).value as TtsEngineId)"
+      >
+        <option v-for="opt in TTS_ENGINE_OPTIONS" :key="opt.value" :value="opt.value">
+          {{ opt.label }}
+        </option>
+      </select>
+
+      <select
+        v-if="engine === 'local' || fallbackToLocal"
         class="tts-select tts-voice"
         :value="voiceURI"
         title="系统语音包"
@@ -105,7 +128,7 @@ const segmentLabel = computed(() =>
         @change="emit('changeVoice', ($event.target as HTMLSelectElement).value)"
       >
         <option v-if="voices.length === 0" value="">无可用语音</option>
-        <optgroup v-if="chineseVoices.length > 0" label="中文语音">
+        <optgroup v-if="chineseVoices.length > 0" label="中文 / 多语语音">
           <option v-for="v in chineseVoices" :key="v.voiceURI" :value="v.voiceURI">
             {{ v.name }}
           </option>
@@ -116,6 +139,31 @@ const segmentLabel = computed(() =>
           </option>
         </optgroup>
       </select>
+
+      <select
+        v-else-if="engine === 'edge'"
+        class="tts-select tts-voice"
+        :value="edgeVoice"
+        title="微软在线音色"
+        aria-label="微软在线音色"
+        @change="emit('changeEdgeVoice', ($event.target as HTMLSelectElement).value)"
+      >
+        <option v-for="v in edgeVoices" :key="v.id" :value="v.id">
+          {{ v.label }}
+        </option>
+      </select>
+
+      <span
+        v-else
+        class="tts-custom-chip text-ellipsis"
+        :title="`自定义接口：${customVoiceLabel}（可在系统设置中修改）`"
+      >
+        {{ customVoiceLabel }}
+      </span>
+
+      <span v-if="fallbackToLocal" class="tts-fallback-badge" title="网络语音不可用，已自动切换为本地离线语音">
+        已降级本地
+      </span>
 
       <div class="tts-sleep">
         <Timer :size="13" :stroke-width="1.6" class="tts-sleep-icon" />
@@ -215,9 +263,40 @@ const segmentLabel = computed(() =>
   font-variant-numeric: tabular-nums;
 }
 
+.tts-engine {
+  width: 82px;
+  flex-shrink: 0;
+}
+
 .tts-voice {
   width: 152px;
   max-width: 24vw;
+}
+
+.tts-custom-chip {
+  display: inline-flex;
+  align-items: center;
+  max-width: 138px;
+  height: 26px;
+  padding: 0 8px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-subtle);
+  background-color: var(--bg-page);
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+
+.tts-fallback-badge {
+  font-size: 11px;
+  color: var(--text-secondary);
+  white-space: nowrap;
+  padding: 0 5px;
+  height: 20px;
+  line-height: 18px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-subtle);
+  background-color: var(--bg-surface);
+  flex-shrink: 0;
 }
 
 .tts-sleep {

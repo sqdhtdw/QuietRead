@@ -3,8 +3,10 @@ import { computed, onBeforeUnmount, onMounted } from "vue";
 import { ArrowRight, Download, X } from "lucide-vue-next";
 import { updaterStore } from "@/stores/updater";
 import { formatFileSize } from "@/utils/format";
+import { parseReleaseNotes } from "@/utils/releaseNotes";
 
 const u = updaterStore.state;
+const noteBlocks = computed(() => parseReleaseNotes(u.body));
 
 const isBusy = computed(() => u.phase === "downloading" || u.phase === "installing");
 
@@ -85,7 +87,20 @@ onBeforeUnmount(() => {
 
         <div class="notes-block">
           <div class="notes-label">更新说明</div>
-          <div class="notes-content">{{ u.body }}</div>
+          <div class="notes-content">
+            <template v-for="(block, idx) in noteBlocks" :key="idx">
+              <div v-if="block.kind === 'heading'" class="note-heading">{{ block.text }}</div>
+              <div
+                v-else-if="block.kind === 'bullet'"
+                class="note-bullet"
+                :style="{ paddingLeft: `${12 + block.indent * 14}px` }"
+              >
+                <span class="note-dot" aria-hidden="true" />
+                <span>{{ block.text }}</span>
+              </div>
+              <p v-else class="note-paragraph">{{ block.text }}</p>
+            </template>
+          </div>
         </div>
 
         <div v-if="isBusy" class="progress-block" aria-live="polite">
@@ -244,6 +259,9 @@ onBeforeUnmount(() => {
 }
 
 .notes-content {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
   max-height: 220px;
   overflow-y: auto;
   padding: 12px 14px;
@@ -252,10 +270,40 @@ onBeforeUnmount(() => {
   background-color: var(--bg-page);
   color: var(--text-primary);
   font-size: 12.5px;
-  line-height: 1.65;
-  white-space: pre-wrap;
+  line-height: 1.6;
   word-break: break-word;
   user-select: text;
+}
+
+.note-heading {
+  margin-top: 6px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.note-heading:first-child {
+  margin-top: 0;
+}
+
+.note-bullet {
+  position: relative;
+  color: var(--text-primary);
+}
+
+.note-dot {
+  position: absolute;
+  left: 3px;
+  top: 0.62em;
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background-color: var(--text-muted);
+}
+
+.note-paragraph {
+  margin: 0;
+  color: var(--text-secondary);
 }
 
 .progress-block {
