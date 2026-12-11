@@ -1,0 +1,832 @@
+# QuietRead 技术架构与产品规格文档（SPEC）
+
+> 本文档为 **QuietRead**（Windows 桌面端极简本地小说阅读器）的设计基准与后续 Step 2～Step 6 开发的唯一准绳。凡涉及目录调整、表结构变更、Command 签名改动或依赖增删，均须先更新本文档再修改代码。
+
+---
+
+## 1. 项目定位与实测基准环境
+
+### 1.1 产品定位
+- **项目名称**：QuietRead
+- **目标平台**：Windows 10 / Windows 11（x86_64，WebView2）
+- **核心理念**：参考 **Typora** 与 **Apple Books**，打造安静、克制、高留白、低干扰的轻量级本地小说阅读器，让正文始终处于视觉绝对中心，同时兼顾大体积 TXT（数十 MB、上万章）与标准 EPUB 图文书的流畅阅读。
+- **数据原则**：完全离线、本地优先；个人书库、缓存与 SQLite 数据库仅存于本机应用数据目录，严禁上传或纳入 Git 版本控制。
+
+### 1.2 实测本地开发环境
+- **Rust**：`rustc 1.100.1 (20ddd0171 2026-11-25)` / `cargo 1.100.1 (3acc79c0c 2026-11-05)`
+- **Target**：`x86_64-pc-windows-msvc`
+- **C/C++ 工具链**：Visual Studio Build Tools 2022（MSVC `14.44.35207`，`Hostx64\x64\cl.exe`）
+- **Node.js**：`v18.20.4`（注意：前端构建工具需锁定兼容 Node 18 的 **Vite 5.x** 与 `@vitejs/plugin-vue` 5.x，不引入要求 Node 20+ 的 Vite 6/7）
+- **包管理器**：`yarn 1.22.22`（全项目统一使用 `yarn` 与 `yarn.lock`，禁止混用 `npm`/`pnpm`）
+
+---
+
+## 2. 技术栈、核心依赖与权限配置
+
+### 2.1 前端技术栈
+| 类别 | 选型 | 约束说明 |
+| --- | --- | --- |
+| 应用框架 | Vue 3 (`<script setup lang="ts">`) | 严格 TypeScript，禁止无理由 `any` |
+| 构建工具 | Vite 5.x | 兼容本机 `node v18.20.4` |
+| 状态管理 | 轻量 Composition API Stores（或 Pinia） | 优先轻量模块化 `reactive`/`ref` 或单一版本 Pinia，避免过度封装 |
+| 样式方案 | 原生 CSS + CSS Custom Properties（Token 体系） | 零运行时样式开销，主题切换仅替换根属性 `data-theme`，不引入重型 UI 组件库 |
+| 图标库 | `lucide-vue-next` | **唯一允许的图标来源**，统一细线风格（`stroke-width: 1.5`～`1.75`） |
+| Tauri JS API | `@tauri-apps/api` v2 + 对应官方插件 JS 包 | 仅通过 `src/api/` 封装层调用，组件内禁止散落裸 `invoke()` |
+
+### 2.2 Rust 后端核心 Crates（`src-tauri/Cargo.toml`）
+| Crate | 关键特性 / 用途 |
+| --- | --- |
+| `tauri` (v2) | 桌面端核心运行时，启用 `tray-icon` 特性 |
+| `tauri-build` (v2) | 构建脚本 |
+| `tauri-plugin-dialog` (v2) | 原生文件选择（导入 `.txt`/`.epub`）、规则导出保存对话框 |
+| `tauri-plugin-single-instance` (v2) | 单实例锁，拦截二次启动参数并唤醒主窗口 |
+| `tauri-plugin-global-shortcut` (v2) | 全局快捷键（老板键快速隐藏/显示主窗口） |
+| `rusqlite` | **必须启用 `bundled` 特性**，内置 SQLite 源码编译，零外部 DLL 依赖 |
+| `chardetng` | 无 BOM 中文/多语种字节流编码探测 |
+| `encoding_rs` | 流式转码（UTF-8 / GBK / GB18030 / UTF-16LE / UTF-16BE → UTF-8） |
+| `regex` | 中文章节识别、广告净化正则编译与匹配、可选正则全文检索 |
+| `zip` | 读取 EPUB 归档容器与按需提取 XHTML / 插图字节流（禁用不必要的加密/压缩特性保持轻量） |
+| `roxmltree` | 零拷贝、轻量稳定的 XML 解析（`container.xml`、`.opf`、`.ncx`、XHTML） |
+| `hanconv` | 繁简互转（`t2s` / `s2t`），在输出章节标题与正文文本时按需实时转换 |
+| `serde` / `serde_json` | IPC DTO、配置表 JSON 序列化与反序列化 |
+| `thiserror` | 统一后端错误类型定义，映射为结构化 `CommandError` |
+| `sha2` | 计算导入文件 SHA-256 哈希，用于去重与生成稳定 `book_id` |
+| `percent-encoding` | EPUB 内部 href 与自定义协议 URL 编解码 |
+| `windows-sys` | 仅启用最小 Windows API 特性：`Win32_Foundation`、`Win32_Graphics_Gdi`（枚举系统字体 `EnumFontFamiliesExW`）、`Win32_UI_WindowsAndMessaging`（整窗透明度 `SetLayeredWindowAttributes`） |
+
+### 2.3 窗口与安全配置（`src-tauri/tauri.conf.json` 要点）
+- 主窗口 `label` 固定为 `"main"`，初始配置：`decorations: false`（自定义极简无边框标题栏）、`shadow: true`（保留 Windows 原生边缘微阴影与窗口吸附）、`resizable: true`、`width: 1120`、`height: 760`、`minWidth: 680`、`minHeight: 480`、`visible: false`（待首帧主题 CSS 与窗口尺寸应用完毕后再由前端/启动钩子显示，避免启动白屏闪烁）。
+- **透明度实现说明**：Tauri 2 核心窗口能力 schema **不提供**内置 `core:window:allow-set-opacity` 权限。整窗不透明度调节（范围 `0.35`～`1.0`）统一由后端自定义 Command `set_window_opacity` 实现：当 `opacity < 0.999` 时为窗口附加 Win32 `WS_EX_LAYERED` 样式位并调用 `SetLayeredWindowAttributes`；当 `opacity >= 0.999` 时**移除 `WS_EX_LAYERED` 样式位**并通知窗口刷新，避免 100% 不透明状态下 DWM 仍有分层合成开销，同时无需启用 `transparent: true`，完整保留 Windows 10/11 原生窗口阴影与 Aero Snap 性能。
+- **安装包目标**：`bundle.targets` 锁定为 `["nsis"]`，仅生成 Windows `.exe` 安装包。
+- **文件系统隔离**：前端不引入 `tauri-plugin-fs`，所有文件读写、备份导入导出均由 Rust 后端受控完成；定位源文件 `reveal_book_in_explorer` 直接由 Rust 调用 `explorer.exe /select,<path>` 实现。
+- **CSP 策略**：严格限制 `default-src 'self'`，允许 `img-src 'self' data: http://quietread.localhost https://quietread.localhost`，允许 `style-src 'self' 'unsafe-inline'`（仅用于动态排版 CSS 变量），禁止 `unsafe-eval` 与任何远程外链资源加载。
+
+### 2.4 权限配置（`src-tauri/capabilities/default.json`）
+按最小权限原则仅绑定到 `"main"` 窗口：
+
+```json
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "QuietRead 主窗口默认权限集合（最小权限原则）",
+  "windows": ["main"],
+  "permissions": [
+    "core:default",
+    "core:event:default",
+    "core:window:allow-start-dragging",
+    "core:window:allow-minimize",
+    "core:window:allow-unminimize",
+    "core:window:allow-maximize",
+    "core:window:allow-unmaximize",
+    "core:window:allow-toggle-maximize",
+    "core:window:allow-close",
+    "core:window:allow-hide",
+    "core:window:allow-show",
+    "core:window:allow-set-focus",
+    "core:window:allow-set-title",
+    "core:window:allow-set-always-on-top",
+    "core:window:allow-set-fullscreen",
+    "core:window:allow-is-maximized",
+    "core:window:allow-is-minimized",
+    "core:window:allow-is-visible",
+    "core:window:allow-is-always-on-top",
+    "core:window:allow-is-fullscreen",
+    "dialog:allow-open",
+    "dialog:allow-save",
+    "dialog:allow-message",
+    "dialog:allow-confirm",
+    "global-shortcut:allow-register",
+    "global-shortcut:allow-unregister",
+    "global-shortcut:allow-is-registered"
+  ]
+}
+```
+
+> 注：前端不直接操作本地文件系统，因此不配置 `tauri-plugin-fs` 与 `fs:allow-*` 权限；全局快捷键虽在 capabilities 声明对应插件权限，但业务层**统一通过 Rust Command `set_boss_key` 执行解析、冲突检测、注销旧键、注册新键与落库**。
+
+---
+
+## 3. Rust 后端核心引擎设计
+
+### 3.1 应用数据目录布局
+位于 `app.path().app_data_dir()`（Windows 下通常为 `%APPDATA%\com.quietread.app\`）：
+
+```text
+com.quietread.app/
+├── quietread.db                  # SQLite 主数据库
+├── quietread.db-wal              # WAL 日志（运行时生成）
+├── quietread.db-shm              # WAL 共享内存索引（运行时生成）
+├── cache/
+│   ├── txt/
+│   │   └── {book_id}.utf8.txt    # 规范化清洗后的 UTF-8 纯文本缓存
+│   └── epub/
+│       └── {book_id}.epub        # 导入时复制的只读受控 EPUB 副本（防原文件移动/删除）
+└── covers/
+    └── {book_id}.{ext}           # 提取的 EPUB 封面图（jpg/png/webp/gif）
+```
+
+- `book_id`：取文件 SHA-256 十六进制前 24 位（全小写 `[0-9a-f]{24}`），既满足 URL / 文件名安全，又天然杜绝路径穿越。
+- 文件写入规范：所有缓存与封面均先写入 `*.tmp` 临时文件，`flush` / `sync_all` 后通过 `std::fs::rename` 原子替换目标文件；删除书籍时同步清理对应数据库记录（外键级联）、缓存文件与封面文件。
+
+### 3.2 TXT UTF-8 规范化缓存引擎
+1. **防重与元数据初提取**：
+   - 流式计算源文件 SHA-256（256 KB 分块）与字节大小；若 `books.file_hash` 已存在，返回 `already_exists = true` 与既有 `book_id`，不重复写入。
+   - 默认书名取去扩展名后的文件名；若符合常见 `《书名》作者：XXX` 或 `书名 - 作者` 格式，尝试温和拆分书名与作者（无法确认时作者留空）。
+2. **编码探测（BOM 优先 → 严格 UTF-8 → `chardetng`）**：
+   - 读取文件头与采样缓冲区（最多 128 KB）。
+   - BOM 精确识别：`EF BB BF` → `UTF-8`；`FF FE` → `UTF-16LE`；`FE FF` → `UTF-16BE`。
+   - 无 BOM 时，若采样段（剔除尾部可能被采样截断的最多 3 个不完整 UTF-8 尾字节）通过 `std::str::from_utf8`，优先判定为 `UTF-8`（若后续流式解码遇到非法 UTF-8 字节序列，则自动回退到 `chardetng` 重新从头流式解码，防止文件前部全 ASCII、后部为 GBK 的误判）。
+   - 否则使用 `chardetng::EncodingDetector::guess(None, true)`；当结果为 `GBK` 时统一提升为 `encoding_rs::GB18030`（向后完全兼容 GB2312/GBK 且覆盖生僻字）。
+   - 记录最终识别编码至 `books.source_encoding`。
+3. **流式转码与基础文本清洗**：
+   - 使用 `encoding_rs::Decoder::decode_to_string` 按 256 KB 块流式解码，按行拼接输出到 `BufWriter`，处理 50 MB～200 MB 大文件时内存保持常数级低水位。
+   - 行级规范化处理：
+     - 统一 `\r\n` / `\r` 为 `\n`。
+     - 去除 BOM（`\u{FEFF}`）、零宽空白（`\u{200B}`、`\u{200C}`、`\u{200D}`、`\u{2060}`）与除 `\n`、`\t` 外的 ASCII 控制字符。
+     - 裁剪每行行首与行尾空白字符（含全角空格 `\u{3000}`）；首行缩进完全交由前端 CSS `text-indent` 渲染。
+     - 过滤空白行，段落之间在缓存中统一以**单个 `\n`** 分隔，段落间距完全交由前端 CSS `margin-bottom` 控制。
+     - 可选断行修复（`fixLineBreaks`，默认关闭）：当开启时，针对早期按固定列宽硬换行的 TXT，若非标题行的行尾未以常见句末/闭合标点（`。！？…”’」』】》!?;:`）结尾且下一行非章节标题，自动合并为同一连续段落。
+     - 按 `priority ASC` 顺序应用所有已启用的全局净化规则（`purify_rules` 中 `scope = 'global'` 且 `is_enabled = 1`；重清洗时一并应用该书 `scope = 'book'` 的规则）；若整行被净化为空串则直接跳过。
+4. **重建缓存与重清洗策略**：
+   - 当用户修改净化规则或自定义分章正则并触发单书重解析（`reparse_book` / `apply_purify_rules_to_book`）时：
+     - 若原 `source_path` 仍存在且哈希未变，从源文件重新执行转码、清洗与分章索引（允许关闭旧规则后恢复内容）。
+     - 若原 `source_path` 不可访问，则对现有 `{book_id}.utf8.txt` 增量执行当前启用规则与分章重索引，并在返回值中向前端提示“源文件已不存在，基于现有缓存重建”。
+   - 重建索引后尽力按原章节标题或 `read_percent` 映射修复 `reading_progress.chapter_index`，避免进度归零。
+
+### 3.3 字节偏移按章索引引擎（严禁整本传前端）
+1. **逐行扫描**：
+   - 使用 `BufReader` 逐行读取已落盘的 `{book_id}.utf8.txt`（`read_line` 累加 `line.len() as i64`）。因每行由合法 UTF-8 组成且以 `\n` 结尾，记录的 `(byte_start, byte_end)` **必然精确对齐 UTF-8 字符边界**。
+2. **章节识别规则**：
+   - 标题行前置过滤：去除空白后 Unicode 字符数须满足 `1 <= chars <= 50`，排除以常见句末/对话标点开头或明显过长的正文行。
+   - 默认正则集合（优先级从高到低，若书籍设置了 `chapter_rule_override` 则优先使用用户正则）：
+     - 主章节：`^(第[零一二三四五六七八九十百千万两〇0-9]{1,9}[章回节卷部集篇幕])(?:[\s：:·、.\-—_]+.*)?$`
+     - 常见序跋/番外：`^(楔子|序|序言|序章|前言|引子|引言|内容简介|后记|尾声|终章|大结局|完本感言)(?:[\s：:·、.\-—_]+.*)?$`
+     - 番外与话数：`^(番外|外传|特别篇)(?:[\s：:·、.\-—_]+.*)?$`、`^(第[0-9]{1,6}话)(?:[\s：:·、.\-—_]+.*)?$`
+     - 英文卷章：`(?i)^(chapter|prologue|epilogue)\s+[0-9ivxlcdm]+(?:[\s：:.\-—_]+.*)?$`
+   - 序言归集：若首条匹配章节 `byte_start > 0`，将 `0..first_byte_start` 归为 `chapter_index = 0`，标题为 `"前言"`。
+   - **无章节标题兜底分段**：若全文未匹配到任何章节，按固定阈值 **3,000 个 Unicode 字符** 进行分段，始终在段落换行符 `\n` 处截断（仅当单行无换行且超过 12,000 字节的极端畸形文件时，才通过 `str::floor_char_boundary` 在合法字符边界切分），生成 `第 1 节`、`第 2 节`……。
+   - 同步累加每章 `char_count`（非空白字符数）与全书 `total_chars`。
+   - 所有章节在**单个 SQLite 事务**内批量写入 `chapters` 表。
+3. **按章切片读取**：
+   - `get_chapter_content(book_id, chapter_index)` 仅查询目标章节的 `(byte_start, byte_end)`，断言 `0 <= byte_start <= byte_end <= file_len`，通过 `File::seek` + `Read::take` 读取单章字节切片，调用 `String::from_utf8`（异常时返回结构化 `CACHE_CORRUPTED` 错误而非 `panic`）。
+   - TXT 返回结构为按 `\n` 切分后的 `paragraphs: Vec<String>`（或单章规范文本，规格定义见第 6 节；使用 `paragraphs` 可免去前端二次大字符串正则拆分，直接渲染 `<p>` 列表）。
+   - 若生效繁简模式为 `t2s` 或 `s2t`，仅在 Rust 输出 DTO 前调用 `hanconv::traditional_to_simplified` / `hanconv::simplified_to_traditional` 实时转换章节标题与段落，绝不篡改缓存文件。
+
+### 3.4 EPUB 图文解析与安全协议
+1. **结构解析（`zip` + `roxmltree`）**：
+   - 导入时将原 `.epub` 复制至 `cache/epub/{book_id}.epub`，验证可正常作为 ZIP 打开。
+   - 解析 `META-INF/container.xml`，获取 `<rootfile full-path="..."/>` 指向的 OPF 文件路径并提取基准目录 `opf_dir`。
+   - 解析 OPF：
+     - `metadata`：提取 `title`、`creator`、`description`；查找封面（优先 EPUB 3 `item[properties~="cover-image"]`，回退 EPUB 2 `meta[name="cover"]` 对应的 `manifest` 项），提取落盘至 `covers/{book_id}.{ext}`。
+     - `manifest`：映射 `id → { resolved_href, media_type, properties }`，所有相对路径均经 percent-decode 与 POSIX 路径段归一化（消除 `.` 与 `..`，越出归档根目录的路径一律拒绝）。
+     - `spine`：遍历 `itemref` 构建线性阅读章节序号 `chapter_index`（从 0 开始）。
+   - 目录（TOC）解析：
+     - 优先解析 EPUB 3 `nav` 文档中 `epub:type="toc"` 的嵌套 `<ol>/<li>/<a>`，记录目录标题、归一化 `href`、锚点 `fragment` 与层级 `level`（从 0 起算）。
+     - 回退解析 EPUB 2 NCX 文档的嵌套 `<navMap>/<navPoint>`。
+     - 与 `spine` 对齐合并：支持一个 XHTML 对应多个带 `fragment` 锚点的目录项；对于未出现在 TOC 中的 `spine` 文件，若含有效正文或插图则补入目录（标题回退 XHTML `<title>` 或 `第 N 章`）。
+2. **XHTML 正文净化与样式剥离**：
+   - 使用 `roxmltree` 解析章节 XHTML 前执行两项轻量容错预处理，兼容国内老旧转换版 EPUB：
+     - **空标签自闭合归一化**：将未闭合的 `<br>`、`<hr>`、`<img>`（含带属性但缺少结尾 `/` 的大小写变体，如 `<br class="x">`、`<img src="a.jpg">`）自动补全为 `<br />`、`<hr />`、`<img ... />`。
+     - **常见 HTML 命名实体数值化**：将 `&nbsp;`、`&mdash;`、`&ndash;`、`&hellip;`、`&ldquo;`、`&rdquo;`、`&lsquo;`、`&rsquo;`、`&middot;`、`&copy;` 等常见命名实体转换为 XML 数字字符引用，避免严格 XML 解析失败。
+   - 仅遍历 `<body>` 子树并重建干净的 HTML 片段：
+     - **标签白名单**：`p`, `div`, `section`, `article`, `h1`, `h2`, `h3`, `h4`, `h5`, `h6`, `blockquote`, `pre`, `code`, `br`, `hr`, `em`, `i`, `strong`, `b`, `u`, `s`, `sup`, `sub`, `span`, `a`, `ul`, `ol`, `li`, `figure`, `figcaption`, `img`, `table`, `thead`, `tbody`, `tfoot`, `tr`, `th`, `td`, `ruby`, `rt`, `rp`；SVG 封面/全页插图节点（`<svg>` 内的 `<image>`）统一降级提取为标准 `<img src="..." alt="" />`。
+     - **黑名单整树丢弃**：`script`, `style`, `link`, `meta`, `iframe`, `frame`, `object`, `embed`, `applet`, `form`, `input`, `button`, `audio`, `video`。
+     - **属性白名单与原书样式剥离**：彻底移除 `style`、`class`、`bgcolor`、`color`、`face`、`size`、`width`、`height`、`align` 及全部 `on*` 事件属性，确保阅读器字号、字体、行距与纸张背景 100% 接管视觉。仅保留：
+       - 所有元素可选安全 `id`（用于章节 `fragment` 锚点定位，前缀规范化为 `qr-anchor-{sanitized}` 避免与宿主页面 DOM ID 冲突）。
+       - `img`：`src`（重写为自定义协议 URL）、`alt`（HTML 转义）、追加固定 `loading="lazy" decoding="async"`。
+       - `a`：仅保留书内锚点/章节引用（转为 `data-epub-href` 属性由前端安全拦截跳转），过滤外链执行与 `javascript:`/`data:` URL。
+       - `td` / `th`：仅保留合法数字 `colspan`、`rowspan`。
+     - **文本节点处理**：广告净化正则与 `hanconv` 繁简转换**严格仅作用于文本节点**，随后进行标准 HTML 实体转义输出，避免误伤 HTML 结构或引入 XSS。
+3. **自定义安全协议 `quietread`**：
+   - 在 Rust 端通过 `Builder::register_uri_scheme_protocol("quietread", ...)` 注册。
+   - Windows WebView2 访问路由（后端返回给前端的统一格式为 `http://quietread.localhost/...`）：
+     - 插图资源：`GET http://quietread.localhost/epub/{book_id}/{encoded_inner_path}`
+     - 书籍封面：`GET http://quietread.localhost/cover/{book_id}`
+   - 安全校验红线：
+     - 严格校验 `book_id` 仅匹配 `^[0-9a-f]{24}$`。
+     - 对 `encoded_inner_path` 解码并归一化，拒绝包含 `..`、`\`、空字节 `\0` 或以 `/` 开头的路径。
+     - 仅放行图片 MIME 白名单：`image/jpeg`、`image/png`、`image/gif`、`image/webp`、`image/avif`、`image/svg+xml`；其余类型直接返回 `403 Forbidden`。
+     - 统一附带安全响应头：`X-Content-Type-Options: nosniff`、`Cache-Control: private, max-age=3600`；针对 `image/svg+xml` 额外附带 `Content-Security-Policy: default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'`，彻底阻断 SVG 内嵌脚本。
+
+### 3.5 SQLite 并发安全与迁移机制
+- 每个新建连接统一执行初始化 PRAGMA：
+  ```sql
+  PRAGMA journal_mode = WAL;
+  PRAGMA synchronous = NORMAL;
+  PRAGMA busy_timeout = 5000;
+  PRAGMA foreign_keys = ON;
+  PRAGMA temp_store = MEMORY;
+  ```
+- 连接封装（`DbManager`）：
+  - `db_path: PathBuf`
+  - `write_conn: Mutex<Connection>`：所有写操作（导入入库、进度保存、书签/标签/净化规则/配置变更）通过 `with_write` / `with_transaction` 串行化，彻底消除多线程写锁冲突。
+  - 轻量只读查询通过独立 `read_conn: Mutex<Connection>`（`SQLITE_OPEN_READ_ONLY`）执行；耗时后台任务（全文检索、后台重解析）在 `tokio::task::spawn_blocking` 内按需打开短期只读连接，充分利用 WAL 模式实现**读写并发互不阻塞**。
+- Schema 迁移：基于 `PRAGMA user_version` 在应用启动时于事务内顺序执行增量迁移（当前目标版本 `user_version = 1`），并幂等写入内置默认净化规则与默认配置。
+
+### 3.6 系统集成设计
+- **单实例与文件关联打开**：
+  - `tauri-plugin-single-instance` 作为首个插件注册。
+  - 冷启动（`std::env::args_os().skip(1)`）与二次启动回调均复用统一参数提取函数：筛选存在且后缀为 `.txt` / `.epub`（大小写不敏感）的常规文件路径。
+  - 若前端尚未完成挂载，路径暂存于受 `Mutex<Vec<String>>` 保护的 `AppState.pending_open_files`，前端初始化后主动调用 `get_pending_open_files()` 消费并触发导入/打开。
+  - 若实例已在运行，唤醒主窗口（`show` → `unminimize` → `set_focus`），并向 `"main"` 派发 `app://open-files` 事件。
+- **Windows 系统字体枚举**：
+  - 在 `spawn_blocking` 中调用 Win32 `GetDC(0)` + `EnumFontFamiliesExW`（`lfCharSet = DEFAULT_CHARSET`）遍历字体家族名 `lfFaceName`，完成后释放 DC。
+  - 过滤空名与 `@` 开头的竖排字体，利用 `BTreeSet` 去重；响应中标记推荐阅读字体（从本机**实际存在**的 `LXGW WenKai` / `霞鹜文楷`、`Source Han Serif SC` / `思源宋体`、`Source Han Sans SC` / `思源黑体`、`FangSong` / `仿宋`、`KaiTi` / `楷体`、`SimSun` / `宋体`、`Microsoft YaHei` / `微软雅黑` 等中识别）供前端置顶分组展示。
+- **系统托盘（Tray）**：
+  - 左键单击/双击托盘图标：切换显示并聚焦主窗口。
+  - 右键托盘菜单：`显示 / 隐藏`、`置顶窗口`（同步发出 `app://tray-toggle-pin` 保持前端顶栏图标状态一致）、分隔线、`退出`。
+  - 拦截主窗口 `CloseRequested` 事件：当设置 `closeBehavior == "tray"` 时调用 `api.prevent_close()` 并 `window.hide()`；为 `"exit"`（默认）时正常退出并确保托盘清理与数据库连接释放。
+- **全局老板键（Boss Key）**：
+  - 默认未启用（避免未经提示抢占用户其他软件全局热键），提供常用预设（如 `Alt+Q`、`Ctrl+Shift+H`）与自定义录入。
+  - 触发时：若主窗口当前可见且未最小化则 `hide()`；否则 `show()` → `unminimize()` → `set_focus()`。
+  - 注册失败（被系统或其他进程占用）时返回明确错误码 `SHORTCUT_CONFLICT`，不覆写旧的有效配置。
+- **数据备份与恢复**：
+  - `export_backup(dest_path)`：在持写锁期间先执行 `PRAGMA wal_checkpoint(TRUNCATE)` 将 WAL 刷回并截断，确保主库文件独立完整，再通过临时文件 + 原子重命名复制至目标路径（涵盖书架、标签、章节索引、进度、书签、净化规则与全部设置；不含体积庞大的本地书籍缓存副本，导入恢复后若缓存缺失可提示用户重新关联导入或基于同路径重解析）。
+  - `import_backup(src_path)`：先校验魔数（`SQLite format 3\0`）、以只读模式执行 `PRAGMA quick_check` 并确认 8 张核心表结构齐全；随后将当前库临时备份为 `quietread.db.bak`，安全替换主库并清除残留 `-wal`/`-shm`，重新建立 WAL 连接并运行迁移校验，任一步失败自动从 `.bak` 回滚。
+- **全文关键词检索**：
+  - 在 `tokio::task::spawn_blocking` 中执行，每次发起新检索前先将 `AppState.search_cancel: Arc<AtomicBool>` 旧令牌置为 `true` 并替换为新令牌，支持快速切换关键词或关闭面板时立即中止。
+  - `limit` 参数后端硬限制为 `1..=200`（默认 `200`），命中条数达到 `200` 立即早停并返回 `truncated: true`。
+  - 支持普通子串匹配（默认忽略 ASCII 大小写）与可选正则匹配（非法正则返回 `INVALID_REGEX`）。
+  - TXT 按 `chapters` 顺序流式读取缓存切片匹配；EPUB 按 `spine` 顺序提取纯文本节点匹配。
+  - 每条命中记录基于 `char_indices()` 向前后各安全截取约 30 个 Unicode 字符（去除换行压缩为空格）作为 `snippet`，并附上关键词在 `snippet` 内的 **Unicode 标量值（`char` / code point）起止索引** `(highlight_start, highlight_end)`；前端必须统一使用 `Array.from(snippet).slice(highlightStart, highlightEnd)` 切分并以纯文本节点渲染 `<mark>`，既避免 UTF-16 代理对偏移错位，也严禁使用 `v-html` 拼接关键词防 XSS。
+
+---
+
+## 4. 视觉与交互红线（严格执行）
+
+### 4.1 设计气质与布局原则
+- **美学基准**：Typora 的静谧克制 + Apple Books 的纸质书卷感，强调高留白、清晰排版层级与极低界面噪音。
+- **双视图架构**：
+  1. **书架视图（LibraryView）**：
+     - 顶部极简自定义标题栏（应用名、轻量搜索输入、导入按钮、窗口最小化/最大化/关闭）。
+     - 标题栏下方为单行极简标签筛选栏（`全部`、`在读`、`未读`、`已读` + 用户自定义标签胶囊，支持右键重命名/删除与 `+` 新建标签）。
+     - 主体为高留白响应式书架网格；EPUB 展示原书封面，TXT 生成素雅纯色纸质封面（仅印书名、作者与低调 `TXT` 标识，**无复杂图案或渐变**）；封面下方展示书名（最多两行）、作者/状态次要文字与一条 `2px` 极细阅读进度线。
+     - 支持右键上下文菜单（置顶/取消置顶、编辑信息、分配标签、重新解析目录、打开源文件位置、移出书架）与全窗口拖放 `.txt` / `.epub` 导入。
+  2. **阅读视图（ReaderView）**：
+     - 进入后正文为绝对中心，默认收起所有功能面板，零常驻侧栏。
+     - 顶部极简工具栏采用低干扰渐隐交互（默认隐藏或透明，鼠标移入顶部触发区或单击页面中央唤出），包含：返回书架、当前书名、目录、书签、书内搜索、排版设置、净化规则、窗口置顶、透明度快调及窗口控制按钮。
+     - 底部极细静默信息条（高 26px～28px，低对比度次要色）：左侧当前章节标题，右侧全书百分比进度。
+     - 目录（TOC）、书签、书内全文检索、排版面板、净化规则面板均以**按需唤出的轻量抽屉 / 弹出层**呈现，点击外部遮罩（透明或极淡 `rgba(0,0,0,0.12)`，无模糊）或按 `Esc` 立即关闭。
+
+### 4.2 内置纸张主题 Token
+| 主题名 | `data-theme` | 页面背景 `--bg-page` | 面板表层 `--bg-surface` | 正文主色 `--text-primary` | 次要文字 `--text-secondary` | 细分割线 `--border-subtle` | 强调色 `--accent` |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 素白 | `paper` | `#FAF9F6` | `#F2F0EA` | `#262626` | `#73706A` | `#E5E1D8` | `#5C5346` |
+| 羊皮 | `sepia` | `#F4ECD8` | `#EAE0C7` | `#3A3124` | `#7A6D5B` | `#DDD1B4` | `#7C5C36` |
+| 护眼 | `sage` | `#E7EFE6` | `#DCE6DB` | `#283329` | `#637365` | `#CDDACC` | `#426347` |
+| 墨夜 | `ink` | `#1C1D1F` | `#242629` | `#C9CDD1` | `#7E848C` | `#2F3236` | `#A39A8E` |
+
+### 4.3 禁止清单（零“AI 模板味”红线）
+- **严禁**任何紫蓝赛博渐变、彩虹流光渐变、渐变标题文字或炫彩光晕背景。
+- **严禁**霓虹发光边框（glow outline / 彩色 `box-shadow`）。
+- **严禁**重投影卡片与浮夸悬浮缩放动画（卡片与抽屉边界优先 `1px solid var(--border-subtle)`，悬浮影深不超过 `0 2px 8px rgba(0, 0, 0, 0.06)`）。
+- **严禁**花哨仪表盘、阅读统计图表（折线图、饼图、柱状图、热力图、连续打卡/成就徽章等）。
+- **严禁**常驻臃肿左侧导航栏。
+- **严禁**在任何 UI 按钮、导航、提示、弹窗或空状态中使用 Emoji 充当图标（全部使用 `lucide-vue-next`）。
+
+### 4.4 高刷流畅度红线（120Hz / 144Hz+ 零掉帧）
+- 阅读滚动容器及其内部/上方覆盖元素**严禁**使用大面积 `backdrop-filter` / `filter: blur()`、大半径 `box-shadow` 与 `background-attachment: fixed`。
+- 顶栏、底栏与侧边抽屉的显隐过渡**仅允许**动画化 `transform` 和 `opacity`，过渡时长克制在 `140ms`～`200ms`。
+- 滚动监听器必须标记 `{ passive: true }`；进度采样使用 **`requestAnimationFrame` 合并单帧读取**，持久化写入通过 **500ms 防抖** 调用 `save_reading_progress`；切章、返回书架、窗口失焦或关闭前立即 flush 未落盘进度。
+- 目录列表必须采用**轻量定高虚拟滚动**（仅渲染视口高度 + 上下各 8～10 条缓冲项），万章目录秒开且滚动顺滑。
+- 正文 DOM 仅渲染当前章节；内存侧仅缓存至多 3 章（上一章、当前章、下一章）DTO 以实现近零延迟切章。
+
+### 4.5 核心键盘快捷键（阅读视图）
+- `ArrowLeft` / `ArrowRight`：上一章 / 下一章（输入框聚焦时禁用）
+- `PageUp` / `PageDown` / `Space` / `Shift+Space`：向上/向下翻屏
+- `Ctrl+T`：切换目录抽屉
+- `Ctrl+F`：打开书内全文检索抽屉并聚焦输入框
+- `Ctrl+B`：在当前滚动位置添加书签（或打开书签提示）
+- `Ctrl+,`：切换排版外观面板
+- `F11`：切换全屏阅读
+- `Esc`：依次关闭最顶层弹窗/抽屉 → 退出全屏 → 保持阅读态
+
+---
+
+## 5. 完整项目目录结构
+
+```text
+QuietRead/
+├── .gitattributes
+├── .gitignore
+├── LICENSE
+├── README.md
+├── SPEC.md
+├── index.html
+├── package.json
+├── tsconfig.json
+├── tsconfig.node.json
+├── vite.config.ts
+├── yarn.lock
+├── src/
+│   ├── main.ts
+│   ├── App.vue
+│   ├── env.d.ts
+│   ├── assets/
+│   │   └── styles/
+│   │       ├── reset.css             # 轻量样式重置与滚动条极简美化
+│   │       ├── tokens.css            # 四套纸张主题 CSS 变量与排版 Token
+│   │       └── base.css              # 全局基础样式与合成器友好过渡工具类
+│   ├── types/
+│   │   ├── book.ts                   # BookSummary / BookDetail / Tag / ChapterMeta / ChapterContent
+│   │   ├── reader.ts                 # ReadingProgress / Bookmark / SearchMatch / SearchResult
+│   │   ├── purify.ts                 # PurifyRule / PurifyTestResult
+│   │   ├── settings.ts               # AppSettings / ThemeId / ZhConvertMode / SystemFont
+│   │   └── error.ts                  # CommandError 与 IPC 事件载荷类型
+│   ├── api/
+│   │   ├── client.ts                 # 统一 invoke 包装与错误归一化
+│   │   ├── books.ts                  # 书籍导入、列表、元信息、重解析、删除
+│   │   ├── tags.ts                   # 标签 CRUD 与书籍打标
+│   │   ├── reader.ts                 # 章节目录、正文读取、进度、书签、检索
+│   │   ├── purify.ts                 # 净化规则 CRUD、测试与重应用
+│   │   └── system.ts                 # 配置、系统字体、透明度、老板键、应用信息
+│   ├── stores/
+│   │   ├── settings.ts               # 全局设置与 CSS 变量实时同步
+│   │   ├── library.ts                # 书架列表、标签筛选、搜索、导入队列状态
+│   │   └── reader.ts                 # 当前阅读书籍、3 章 LRU 缓存、目录、进度、抽屉状态
+│   ├── composables/
+│   │   ├── useWindowControls.ts      # 窗口最大化/置顶/全屏/标题状态同步
+│   │   ├── useScrollProgress.ts      # passive + rAF + 500ms 防抖进度追踪与恢复
+│   │   ├── useVirtualList.ts         # 定高轻量虚拟滚动（服务万章目录抽屉）
+│   │   ├── useReaderShortcuts.ts     # 阅读页快捷键管理
+│   │   └── useFileDrop.ts            # Tauri 2 拖放 `.txt`/`.epub` 文件监听
+│   ├── components/
+│   │   ├── layout/
+│   │   │   ├── TitleBar.vue          # 极简自定义无边框标题栏
+│   │   │   ├── DrawerShell.vue       # 通用无模糊侧边抽屉外壳（transform/opacity）
+│   │   │   └── ToastHost.vue         # 极简轻量消息提示
+│   │   ├── library/
+│   │   │   ├── TagFilterBar.vue      # 单行极简状态与标签筛选条
+│   │   │   ├── BookCard.vue          # 书卷感单书封面与 2px 进度线
+│   │   │   ├── BookContextMenu.vue   # 右键操作菜单
+│   │   │   └── BookMetaDialog.vue    # 编辑书名/作者/分章正则/标签弹窗
+│   │   ├── reader/
+│   │   │   ├── ReaderTopBar.vue      # 顶部按需显隐阅读工具栏
+│   │   │   ├── ReaderStatusBar.vue   # 底部极细静默章节与进度条
+│   │   │   ├── ReaderCanvas.vue      # 高刷正文滚动容器（TXT 段落 & EPUB 净化 HTML）
+│   │   │   ├── TocDrawer.vue         # 虚拟滚动目录抽屉
+│   │   │   ├── BookmarkDrawer.vue    # 书签列表与备注编辑抽屉
+│   │   │   ├── SearchDrawer.vue      # 全文检索抽屉（上限 200 条与安全高亮）
+│   │   │   ├── AppearanceDrawer.vue  # 主题、系统字体、字号/行距/栏宽/缩进/繁简设置
+│   │   │   └── ImageLightbox.vue     # EPUB 插图单击放大预览层
+│   │   └── settings/
+│   │       ├── PurifyRuleDrawer.vue  # 广告净化规则管理与正则试运行面板
+│   │       └── SystemSettingsDialog.vue # 关闭行为、默认透明度、全局老板键配置
+│   └── views/
+│       ├── LibraryView.vue           # 书架主视图
+│       └── ReaderView.vue            # 阅读主视图
+└── src-tauri/
+    ├── Cargo.toml
+    ├── Cargo.lock
+    ├── build.rs
+    ├── tauri.conf.json
+    ├── capabilities/
+    │   └── default.json
+    ├── icons/                        # 应用与托盘图标
+    └── src/
+        ├── main.rs                   # Windows 子系统入口，转发 lib::run()
+        ├── lib.rs                    # 插件注册、协议挂载、托盘装配、Command 注册表
+        ├── error.rs                  # AppError 枚举与 CommandError 序列化
+        ├── state.rs                  # AppState（数据路径、DbManager、取消令牌、待打开队列）
+        ├── protocol.rs               # quietread:// 自定义协议（EPUB 插图与封面安全分发）
+        ├── db/
+        │   ├── mod.rs                # DbManager（WAL + busy_timeout + 读写连接管理）
+        │   ├── migrations.rs         # user_version 增量迁移与内置默认数据
+        │   ├── books_repo.rs         # books 表查询与变更
+        │   ├── tags_repo.rs          # tags / book_tags 查询与变更
+        │   ├── chapters_repo.rs      # chapters 批量写入与索引读取
+        │   ├── reader_repo.rs        # reading_progress / bookmarks 操作
+        │   ├── purify_repo.rs        # purify_rules 操作
+        │   └── settings_repo.rs      # app_settings 键值读写与默认值合并
+        ├── engine/
+        │   ├── mod.rs                # 统一导入/重解析/删书协调层
+        │   ├── encoding.rs           # BOM + UTF-8 校验 + chardetng/encoding_rs 探测与流式解码
+        │   ├── purifier.rs           # 文本规范化与净化正则编译/执行
+        │   ├── chapter_splitter.rs   # 中文章节正则扫描与无章 3000 字符边界切片
+        │   ├── txt.rs                # TXT 导入缓存与按字节偏移读取单章
+        │   ├── epub.rs               # EPUB OPF/NAV/NCX 解析、封面提取与按需读章
+        │   ├── html_sanitizer.rs     # roxmltree 白名单 XHTML 清洗与原书样式剥离
+        │   ├── converter.rs          # hanconv 繁简转换封装
+        │   └── search.rs             # 全文流式检索（200 条硬上限、摘要截取、取消令牌）
+        ├── system/
+        │   ├── mod.rs
+        │   ├── fonts.rs              # Windows GDI EnumFontFamiliesExW 字体枚举
+        │   ├── opacity.rs            # Windows SetLayeredWindowAttributes 整窗透明度
+        │   ├── shortcut.rs           # 全局老板键解析、注册与显示/隐藏切换
+        │   ├── single_instance.rs    # 命令行书籍路径提取与唤醒派发
+        │   └── tray.rs               # 系统托盘构建与事件处理
+        └── commands/
+            ├── mod.rs
+            ├── books.rs
+            ├── tags.rs
+            ├── reader.rs
+            ├── purify.rs
+            └── system.rs
+```
+
+---
+
+## 6. SQLite 表结构设计（Schema v1）
+
+时间字段统一采用 **UTC 毫秒 Unix 时间戳（`INTEGER`）**；布尔值采用 `INTEGER`（`0` / `1`）。
+
+```sql
+-- 1. 书籍主表
+CREATE TABLE IF NOT EXISTS books (
+    id                    TEXT PRIMARY KEY,              -- 文件 SHA-256 前 24 位小写 hex
+    title                 TEXT NOT NULL,                 -- 展示书名
+    author                TEXT NOT NULL DEFAULT '',      -- 作者
+    description           TEXT NOT NULL DEFAULT '',      -- 简介（EPUB metadata 提取或手动填写）
+    format                TEXT NOT NULL CHECK (format IN ('txt', 'epub')),
+    file_hash             TEXT NOT NULL UNIQUE,          -- 完整 SHA-256（防重复导入）
+    source_path           TEXT NOT NULL,                 -- 原始导入路径（重清洗 / 打开位置用）
+    source_encoding       TEXT NOT NULL DEFAULT 'UTF-8', -- TXT 探测原始编码；EPUB 固定 UTF-8
+    cache_path            TEXT NOT NULL,                 -- 相对 app_data_dir 的缓存路径
+    cover_path            TEXT,                          -- 相对 app_data_dir 的封面路径，可空
+    file_size             INTEGER NOT NULL DEFAULT 0,    -- 源文件字节数
+    total_chars           INTEGER NOT NULL DEFAULT 0,    -- 统计总字符数（非空白）
+    total_chapters        INTEGER NOT NULL DEFAULT 0,    -- 总章节数
+    chapter_rule_override TEXT,                          -- 单书自定义分章正则，NULL 表示使用默认规则
+    zh_convert_override   TEXT CHECK (zh_convert_override IN ('none', 't2s', 's2t')),
+    reading_status        TEXT NOT NULL DEFAULT 'unread' CHECK (reading_status IN ('unread', 'reading', 'finished')),
+    is_pinned             INTEGER NOT NULL DEFAULT 0 CHECK (is_pinned IN (0, 1)),
+    last_read_at          INTEGER,                       -- 最近阅读时间，未读为 NULL
+    added_at              INTEGER NOT NULL,
+    updated_at            INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_books_shelf_order
+    ON books (is_pinned DESC, COALESCE(last_read_at, added_at) DESC);
+CREATE INDEX IF NOT EXISTS idx_books_status
+    ON books (reading_status);
+
+-- 2. 分类标签表
+CREATE TABLE IF NOT EXISTS tags (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    name        TEXT NOT NULL UNIQUE COLLATE NOCASE,
+    sort_order  INTEGER NOT NULL DEFAULT 0,
+    created_at  INTEGER NOT NULL
+);
+
+-- 3. 书籍-标签关联表
+CREATE TABLE IF NOT EXISTS book_tags (
+    book_id     TEXT NOT NULL,
+    tag_id      INTEGER NOT NULL,
+    PRIMARY KEY (book_id, tag_id),
+    FOREIGN KEY (book_id) REFERENCES books(id) ON DELETE CASCADE,
+    FOREIGN KEY (tag_id)  REFERENCES tags(id)  ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_book_tags_tag
+    ON book_tags (tag_id);
+
+-- 4. 章节索引表（TXT 使用 byte_start/byte_end，EPUB 使用 href/fragment）
+CREATE TABLE IF NOT EXISTS chapters (
+    id             INTEGER PRIMARY KEY AUTOINCREMENT,
+    book_id        TEXT NOT NULL,
+    chapter_index  INTEGER NOT NULL,                     -- 从 0 开始连续递增
+    title          TEXT NOT NULL,
+    level          INTEGER NOT NULL DEFAULT 0,           -- 目录层级（0 为一级）
+    byte_start     INTEGER NOT NULL DEFAULT 0,           -- TXT UTF-8 缓存起始字节偏移（含）
+    byte_end       INTEGER NOT NULL DEFAULT 0,           -- TXT UTF-8 缓存结束字节偏移（不含）
+    href           TEXT,                                 -- EPUB 归一化内部章节路径
+    fragment       TEXT,                                 -- EPUB 可选锚点 ID（不含 #）
+    char_count     INTEGER NOT NULL DEFAULT 0,
+    UNIQUE (book_id, chapter_index),
+    FOREIGN KEY (book_id) REFERENCES books(id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_chapters_book_index
+    ON chapters (book_id, chapter_index);
+
+-- 5. 阅读进度表
+CREATE TABLE IF NOT EXISTS reading_progress (
+    book_id         TEXT PRIMARY KEY,
+    chapter_index   INTEGER NOT NULL DEFAULT 0,
+    scroll_ratio    REAL NOT NULL DEFAULT 0.0 CHECK (scroll_ratio >= 0.0 AND scroll_ratio <= 1.0),
+    read_percent    REAL NOT NULL DEFAULT 0.0 CHECK (read_percent >= 0.0 AND read_percent <= 1.0),
+    anchor_snippet  TEXT NOT NULL DEFAULT '',            -- 视口首行短摘录（最多 40 字符，辅助重排/重建微调定位）
+    updated_at      INTEGER NOT NULL,
+    FOREIGN KEY (book_id) REFERENCES books(id) ON DELETE CASCADE
+);
+
+-- 6. 书签表
+CREATE TABLE IF NOT EXISTS bookmarks (
+    id             INTEGER PRIMARY KEY AUTOINCREMENT,
+    book_id        TEXT NOT NULL,
+    chapter_index  INTEGER NOT NULL,
+    chapter_title  TEXT NOT NULL,
+    scroll_ratio   REAL NOT NULL CHECK (scroll_ratio >= 0.0 AND scroll_ratio <= 1.0),
+    excerpt        TEXT NOT NULL,                        -- 摘录上下文（最多 120 字符）
+    note           TEXT NOT NULL DEFAULT '',             -- 用户可选简短备注
+    created_at     INTEGER NOT NULL,
+    FOREIGN KEY (book_id) REFERENCES books(id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_bookmarks_book_order
+    ON bookmarks (book_id, chapter_index ASC, scroll_ratio ASC);
+
+-- 7. 广告净化规则表
+CREATE TABLE IF NOT EXISTS purify_rules (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    name         TEXT NOT NULL,
+    pattern      TEXT NOT NULL,                          -- 正则或普通关键词
+    replacement  TEXT NOT NULL DEFAULT '',
+    is_regex     INTEGER NOT NULL DEFAULT 1 CHECK (is_regex IN (0, 1)),
+    is_enabled   INTEGER NOT NULL DEFAULT 1 CHECK (is_enabled IN (0, 1)),
+    scope        TEXT NOT NULL DEFAULT 'global' CHECK (scope IN ('global', 'book')),
+    book_id      TEXT,                                   -- scope='book' 时必填；'global' 时为 NULL
+    priority     INTEGER NOT NULL DEFAULT 100,           -- 数值越小越先执行
+    is_builtin   INTEGER NOT NULL DEFAULT 0 CHECK (is_builtin IN (0, 1)),
+    created_at   INTEGER NOT NULL,
+    updated_at   INTEGER NOT NULL,
+    CHECK ((scope = 'global' AND book_id IS NULL) OR (scope = 'book' AND book_id IS NOT NULL)),
+    FOREIGN KEY (book_id) REFERENCES books(id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_purify_scope_book
+    ON purify_rules (scope, book_id, priority ASC);
+
+-- 8. 应用与排版配置键值表
+CREATE TABLE IF NOT EXISTS app_settings (
+    key         TEXT PRIMARY KEY,
+    value       TEXT NOT NULL,                           -- JSON 编码值
+    updated_at  INTEGER NOT NULL
+);
+```
+
+### `app_settings` 默认键集合（反序列化映射为 `AppSettings`）
+| 键名 | 类型 | 默认值 | 说明 |
+| --- | --- | --- | --- |
+| `theme` | `"paper" \| "sepia" \| "sage" \| "ink"` | `"paper"` | 阅读纸张主题 |
+| `fontFamily` | `string` | `""` | 空串表示使用默认书卷感字体栈 |
+| `fontSize` | `number` | `19` | 正文字号（px，范围 `12`～`36`） |
+| `fontWeight` | `number` | `400` | 字重（范围 `300`～`700`，步进 `100`） |
+| `lineHeight` | `number` | `1.85` | 行高倍数（范围 `1.2`～`2.8`） |
+| `paragraphSpacing` | `number` | `14` | 段落间距（px，范围 `0`～`40`） |
+| `firstLineIndent` | `number` | `2` | 首行缩进（em，`0` 表示不缩进，范围 `0`～`4`） |
+| `contentWidth` | `number` | `760` | 正文最大栏宽（px，范围 `480`～`1200`） |
+| `pagePaddingX` | `number` | `48` | 页面水平安全留白（px，范围 `16`～`120`） |
+| `zhConvert` | `"none" \| "t2s" \| "s2t"` | `"none"` | 全局默认繁简转换模式 |
+| `fixLineBreaks` | `boolean` | `false` | 导入/重清洗 TXT 时是否合并非句末硬换行 |
+| `windowOpacity` | `number` | `1.0` | 主窗口不透明度（范围 `0.35`～`1.0`） |
+| `alwaysOnTop` | `boolean` | `false` | 启动时窗口置顶偏好 |
+| `closeBehavior` | `"exit" \| "tray"` | `"exit"` | 点击关闭按钮行为 |
+| `bossKeyEnabled` | `boolean` | `false` | 是否启用全局老板键 |
+| `bossKeyShortcut` | `string` | `"Alt+Q"` | 全局老板键组合 |
+| `autoRestoreLastBook` | `boolean` | `false` | 启动时是否直接恢复上次阅读书籍 |
+| `lastBookId` | `string \| null` | `null` | 上次打开的书籍 ID |
+
+---
+
+## 7. Tauri Command 签名与事件契约
+
+### 7.1 统一错误格式
+所有 Command 返回 `Result<T, CommandError>`（IPC 字段统一使用 `camelCase` 序列化）：
+
+```rust
+#[derive(Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CommandError {
+    pub code: String,    // 如 NOT_FOUND / UNSUPPORTED_FORMAT / INVALID_REGEX / IO_ERROR / DB_ERROR / CACHE_CORRUPTED / EPUB_INVALID / SHORTCUT_CONFLICT / INVALID_ARGUMENT
+    pub message: String, // 面向用户的简洁中文错误说明
+}
+```
+
+### 7.2 核心 DTO 概要（Rust → TS 统一 `camelCase`）
+- `BookQuery { status: Option<String>, tag_id: Option<i64>, keyword: Option<String>, sort_by: Option<String> }`（`sort_by`: `"recent" | "added" | "title"`）
+- `BookSummary { id, title, author, format, cover_url, total_chars, total_chapters, reading_status, is_pinned, current_chapter_index, read_percent, tag_ids, last_read_at, added_at }`
+- `BookDetail { summary: BookSummary, description, source_path, source_encoding, file_size, chapter_rule_override, zh_convert_override, updated_at }`
+- `ImportItemResult { source_path, status: "imported" | "duplicate" | "failed", book: Option<BookSummary>, error: Option<String> }`
+- `BookMetaPatch { title: Option<String>, author: Option<String>, description: Option<String>, reading_status: Option<String>, chapter_rule_override: Option<Option<String>>, zh_convert_override: Option<Option<String>> }`
+- `ReparseResult { book: BookDetail, used_source_file: bool, notice: Option<String> }`
+- `TagItem { id, name, sort_order, book_count }`
+- `ChapterMeta { chapter_index, title, level, char_count, fragment: Option<String> }`
+- `ChapterContent { book_id, format: "txt" | "epub", chapter_index, title, total_chapters, char_count, paragraphs: Option<Vec<String>>, html: Option<String>, anchor_id: Option<String> }`
+- `ResolvedEpubTarget { chapter_index: i64, fragment: Option<String> }`
+- `ReadingProgress { book_id, chapter_index, scroll_ratio, read_percent, anchor_snippet, updated_at }`
+- `SaveProgressPayload { book_id, chapter_index, scroll_ratio, anchor_snippet: String }`
+- `BookmarkItem { id, book_id, chapter_index, chapter_title, scroll_ratio, excerpt, note, created_at }`
+- `CreateBookmarkPayload { book_id, chapter_index, scroll_ratio, excerpt, note: Option<String> }`
+- `SearchQuery { book_id, keyword, is_regex: bool, case_sensitive: bool, limit: Option<usize> }`（`limit` 硬限 `<= 200`）
+- `SearchMatch { chapter_index, chapter_title, match_index_in_chapter, snippet, highlight_start, highlight_end }`（`highlight_start` / `highlight_end` 为 Unicode 标量值索引）
+- `SearchResult { book_id, keyword, matches: Vec<SearchMatch>, truncated: bool, cancelled: bool, elapsed_ms: u64 }`
+- `PurifyRule { id, name, pattern, replacement, is_regex, is_enabled, scope, book_id, priority, is_builtin, created_at, updated_at }`
+- `PurifyRuleInput { id: Option<i64>, name, pattern, replacement, is_regex, is_enabled, scope, book_id, priority }`
+- `PurifyTestResult { output, match_count }`
+- `AppSettings` / `AppSettingsPatch`（字段与第 6 节 `app_settings` 默认键一一对应）
+- `SystemFont { family: String, recommended: bool }`
+- `AppInfo { version: String, data_dir: String, db_size_bytes: u64, cache_size_bytes: u64 }`
+- `BackupSummary { path: String, size_bytes: u64, book_count: i64, bookmark_count: i64, tag_count: i64, rule_count: i64, exported_or_restored_at: i64 }`
+
+### 7.3 全部 Tauri Command 签名列表
+
+#### A. 书籍与导入管理（`commands/books.rs`）
+```rust
+#[tauri::command]
+pub async fn import_books(app: AppHandle, state: State<'_, AppState>, paths: Vec<String>) -> Result<Vec<ImportItemResult>, CommandError>;
+
+#[tauri::command]
+pub async fn get_books(state: State<'_, AppState>, query: BookQuery) -> Result<Vec<BookSummary>, CommandError>;
+
+#[tauri::command]
+pub async fn get_book_detail(state: State<'_, AppState>, book_id: String) -> Result<BookDetail, CommandError>;
+
+#[tauri::command]
+pub async fn update_book_meta(state: State<'_, AppState>, book_id: String, patch: BookMetaPatch) -> Result<BookDetail, CommandError>;
+
+#[tauri::command]
+pub async fn toggle_book_pin(state: State<'_, AppState>, book_id: String) -> Result<bool, CommandError>;
+
+#[tauri::command]
+pub async fn delete_book(state: State<'_, AppState>, book_id: String) -> Result<(), CommandError>;
+
+#[tauri::command]
+pub async fn reparse_book(state: State<'_, AppState>, book_id: String) -> Result<ReparseResult, CommandError>;
+
+#[tauri::command]
+pub async fn get_pending_open_files(state: State<'_, AppState>) -> Result<Vec<String>, CommandError>;
+
+#[tauri::command]
+pub async fn reveal_book_in_explorer(state: State<'_, AppState>, book_id: String) -> Result<(), CommandError>;
+```
+
+#### B. 分类标签管理（`commands/tags.rs`）
+```rust
+#[tauri::command]
+pub async fn list_tags(state: State<'_, AppState>) -> Result<Vec<TagItem>, CommandError>;
+
+#[tauri::command]
+pub async fn create_tag(state: State<'_, AppState>, name: String) -> Result<TagItem, CommandError>;
+
+#[tauri::command]
+pub async fn rename_tag(state: State<'_, AppState>, tag_id: i64, name: String) -> Result<TagItem, CommandError>;
+
+#[tauri::command]
+pub async fn delete_tag(state: State<'_, AppState>, tag_id: i64) -> Result<(), CommandError>;
+
+#[tauri::command]
+pub async fn set_book_tags(state: State<'_, AppState>, book_id: String, tag_ids: Vec<i64>) -> Result<(), CommandError>;
+```
+
+#### C. 章节读取、进度、书签与检索（`commands/reader.rs`）
+```rust
+#[tauri::command]
+pub async fn get_chapters(state: State<'_, AppState>, book_id: String, zh_convert: Option<String>) -> Result<Vec<ChapterMeta>, CommandError>;
+
+#[tauri::command]
+pub async fn get_chapter_content(state: State<'_, AppState>, book_id: String, chapter_index: i64, zh_convert: Option<String>) -> Result<ChapterContent, CommandError>;
+
+#[tauri::command]
+pub async fn resolve_epub_href(state: State<'_, AppState>, book_id: String, current_chapter_index: i64, target_href: String) -> Result<Option<ResolvedEpubTarget>, CommandError>;
+
+#[tauri::command]
+pub async fn get_reading_progress(state: State<'_, AppState>, book_id: String) -> Result<ReadingProgress, CommandError>;
+
+#[tauri::command]
+pub async fn save_reading_progress(state: State<'_, AppState>, payload: SaveProgressPayload) -> Result<ReadingProgress, CommandError>;
+
+#[tauri::command]
+pub async fn list_bookmarks(state: State<'_, AppState>, book_id: String) -> Result<Vec<BookmarkItem>, CommandError>;
+
+#[tauri::command]
+pub async fn create_bookmark(state: State<'_, AppState>, payload: CreateBookmarkPayload) -> Result<BookmarkItem, CommandError>;
+
+#[tauri::command]
+pub async fn update_bookmark_note(state: State<'_, AppState>, bookmark_id: i64, note: String) -> Result<BookmarkItem, CommandError>;
+
+#[tauri::command]
+pub async fn delete_bookmark(state: State<'_, AppState>, bookmark_id: i64) -> Result<(), CommandError>;
+
+#[tauri::command]
+pub async fn search_book(state: State<'_, AppState>, query: SearchQuery) -> Result<SearchResult, CommandError>;
+
+#[tauri::command]
+pub async fn cancel_book_search(state: State<'_, AppState>) -> Result<(), CommandError>;
+```
+
+#### D. 广告净化规则（`commands/purify.rs`）
+```rust
+#[tauri::command]
+pub async fn list_purify_rules(state: State<'_, AppState>, book_id: Option<String>) -> Result<Vec<PurifyRule>, CommandError>;
+
+#[tauri::command]
+pub async fn save_purify_rule(state: State<'_, AppState>, input: PurifyRuleInput) -> Result<PurifyRule, CommandError>;
+
+#[tauri::command]
+pub async fn toggle_purify_rule(state: State<'_, AppState>, rule_id: i64, is_enabled: bool) -> Result<(), CommandError>;
+
+#[tauri::command]
+pub async fn delete_purify_rule(state: State<'_, AppState>, rule_id: i64) -> Result<(), CommandError>;
+
+#[tauri::command]
+pub async fn test_purify_rule(pattern: String, replacement: String, is_regex: bool, sample_text: String) -> Result<PurifyTestResult, CommandError>;
+
+#[tauri::command]
+pub async fn apply_purify_rules_to_book(state: State<'_, AppState>, book_id: String) -> Result<ReparseResult, CommandError>;
+```
+
+#### E. 配置与系统集成（`commands/system.rs`）
+```rust
+#[tauri::command]
+pub async fn get_app_settings(state: State<'_, AppState>) -> Result<AppSettings, CommandError>;
+
+#[tauri::command]
+pub async fn update_app_settings(app: AppHandle, state: State<'_, AppState>, patch: AppSettingsPatch) -> Result<AppSettings, CommandError>;
+
+#[tauri::command]
+pub async fn reset_reader_settings(state: State<'_, AppState>) -> Result<AppSettings, CommandError>;
+
+#[tauri::command]
+pub async fn list_system_fonts() -> Result<Vec<SystemFont>, CommandError>;
+
+#[tauri::command]
+pub async fn set_window_opacity(window: WebviewWindow, state: State<'_, AppState>, opacity: f64) -> Result<f64, CommandError>;
+
+#[tauri::command]
+pub async fn set_boss_key(app: AppHandle, state: State<'_, AppState>, enabled: bool, shortcut: String) -> Result<(), CommandError>;
+
+#[tauri::command]
+pub async fn get_app_info(state: State<'_, AppState>) -> Result<AppInfo, CommandError>;
+
+#[tauri::command]
+pub async fn export_backup(state: State<'_, AppState>, dest_path: String) -> Result<BackupSummary, CommandError>;
+
+#[tauri::command]
+pub async fn import_backup(state: State<'_, AppState>, src_path: String) -> Result<BackupSummary, CommandError>;
+```
+
+### 7.4 后端 → 前端事件约定
+| 事件名 | 载荷类型 | 触发时机 |
+| --- | --- | --- |
+| `app://open-files` | `{ paths: string[] }` | 单实例拦截到二次启动传入的 `.txt` / `.epub` 文件路径 |
+| `app://import-progress` | `{ current: number, total: number, fileName: string, stage: "hashing" \| "normalizing" \| "indexing" \| "done" }` | 批量导入或大文件解析阶段进度上报 |
+| `app://tray-toggle-pin` | `{ alwaysOnTop: boolean }` | 用户从系统托盘菜单切换窗口置顶时同步 UI 图标 |
+
+---
+
+## 8. 分阶段路线图与验收标准（Step 2 ～ Step 6）
+
+### Step 2：工程脚手架、窗口壳层、权限配置与 Rust 核心引擎
+- **交付范围**：
+  - 使用 Vite 5 + Vue 3 + TypeScript + `lucide-vue-next`（`yarn` 管理）与 Tauri 2 初始化工程结构。
+  - 配置 `src-tauri/Cargo.toml` 核心依赖、`tauri.conf.json`（无边框、CSP、初始隐藏防白屏、`bundle.targets: ["nsis"]`）与 `capabilities/default.json`（无 `tauri-plugin-fs`）。
+  - 实现最小前端壳层：CSS Reset、四套主题 `tokens.css`、基础 `TitleBar.vue`（拖拽、最小化、最大化/还原、关闭，全用 `lucide-vue-next`）与极简空状态占位页（复杂业务视图留待 Step 3～Step 6）。
+  - 实现 Rust `error.rs`、`state.rs`、`protocol.rs`（`quietread` 自定义协议）、`db/`（WAL + `busy_timeout = 5000` + `foreign_keys = ON` + `user_version = 1` 迁移 + 全部仓库 CRUD）、`engine/`（编码探测与流式解码、文本清洗/断行修复/广告正则、`hanconv` 繁简转换、中文章节正则与无章 3,000 字符兜底切片、TXT 按字节安全读章、EPUB 元数据/NAV/NCX/空标签自闭合预处理与 HTML 白名单清洗、全文检索硬限 200 条与取消令牌）、`system/`（单实例参数捕获、Windows 字体枚举、Win32 透明度含移除 `WS_EX_LAYERED` 优化、托盘、老板键）及 `commands/` 全部 Command（含 `export_backup` / `import_backup`、`reveal_book_in_explorer`）。
+- **验收标准**：
+  1. `yarn build` 与 `yarn tsc --noEmit` 零错误通过（兼容 `node v18.20.4`）。
+  2. `cargo check` 与 `cargo test` 零错误通过，单元测试覆盖：SQLite WAL/迁移/幂等/级联删除/备份恢复、UTF-8（有/无 BOM）与 GBK/GB18030/UTF-16 编码识别、中文复杂章节匹配、无章节短篇分段、广告行过滤与断行修复、单章字节切片零乱码读取、EPUB 空标签自闭合/样式剥离与路径穿越拒绝、全文检索 200 条截断与 Unicode 标量索引高亮。
+  3. 桌面窗口基础壳层配置完备，无 Emoji 与渐变/发光样式。
+
+### Step 3：TXT 核心引擎与极简书架视图
+- **交付范围**：
+  - 实现 `encoding.rs`、`purifier.rs`、`chapter_splitter.rs`、`txt.rs` 与 `engine/mod.rs`（原子写 UTF-8 缓存、SHA-256 防重、单事务批量写章索引、单章字节切片读取）。
+  - 实现 `books` 与 `tags` 全部后端 Command 与仓库层。
+  - 实现 `LibraryView.vue`、`TagFilterBar.vue`、`BookCard.vue`、`BookContextMenu.vue`、`BookMetaDialog.vue`、`ToastHost.vue`，支持文件对话框多选导入与拖拽导入（`.txt`）。
+- **验收标准**：
+  1. Rust 单元测试覆盖：UTF-8（有/无 BOM）、GBK、GB18030、UTF-16LE、UTF-16BE、前 ASCII 后 GBK 混合文件解码均无乱码；默认中文章节正则与无章节文本按 3,000 字符换行切分均不产生非法 UTF-8 字节切片或 panic；重复导入同一文件识别为 `duplicate`；删除书籍同步清理缓存文件与关联章节记录。
+  2. `cargo test`、`yarn tsc --noEmit`、`yarn build` 全部通过。
+  3. 书架实测可流畅导入多本 TXT（含 GBK 编码与大体积文本），支持按状态/标签/书名筛选、置顶、修改元数据、自定义分章正则重解析、打开源文件位置与删除。
+  4. 视觉核查：书架符合高留白纸卷感，无渐变、霓虹边框、重阴影卡片、统计图表、左侧常驻导航栏与 Emoji 图标。
+
+### Step 4：极简阅读视图、排版系统与高性能交互
+- **交付范围**：
+  - 实现 `get_chapters`、`get_chapter_content`（TXT 模式）、`get_reading_progress`、`save_reading_progress`、书签全部 Command、`list_system_fonts`、`reset_reader_settings` 与 `converter.rs`（`hanconv` 繁简实时转换）。
+  - 实现 `ReaderView.vue`、`ReaderCanvas.vue`（TXT 段落渲染 + 3 章内存预取）、`ReaderTopBar.vue`（低干扰按需显隐）、`ReaderStatusBar.vue`、`TocDrawer.vue`（定高虚拟滚动）、`BookmarkDrawer.vue`、`AppearanceDrawer.vue`。
+  - 实现 `useScrollProgress.ts`（`{ passive: true }` + `rAF` + 500ms 防抖 + 切章/失焦/关闭 flush；**恢复阅读位置时优先通过 `anchor_snippet` 匹配目标段落定位，未命中时再回退 `scroll_ratio`**）与 `useReaderShortcuts.ts` 全套快捷键。
+- **验收标准**：
+  1. IPC 仅按单章拉取正文，不存在整本传输逻辑；前后切章无明显等待，退出重进或重启应用后准确恢复上次章节与滚动比例。
+  2. 四套纸张主题（`paper` / `sepia` / `sage` / `ink`）、本机 Windows 系统字体切换、字号/字重/行高/段距/首行缩进/最大栏宽/页边距与 `none`/`t2s`/`s2t` 繁简切换实时生效且持久化（不修改原始 UTF-8 缓存）。
+  3. 虚拟滚动目录在 5,000+ 章模拟数据下打开顺滑、DOM 渲染节点数恒定在视口缓冲规模内。
+  4. 静态代码与样式检查确认阅读滚动容器及覆盖层无大面积 `backdrop-filter` / 重 `box-shadow`，高刷屏连续快速滚动平滑跟手、进度保存无卡顿。
+  5. `cargo test`、`yarn tsc --noEmit`、`yarn build` 全部通过。
+
+### Step 5：EPUB 图文解析引擎与自定义安全协议
+- **交付范围**：
+  - 实现 `epub.rs`、`html_sanitizer.rs`、`protocol.rs`（`quietread` 自定义协议分发 EPUB 插图与封面）与 `resolve_epub_href`。
+  - 扩展导入与拖拽链路支持 `.epub`，书架卡片正确显示提取的封面图。
+  - 扩展 `ReaderCanvas.vue` 安全渲染清洗后的 EPUB HTML，支持书内章节/锚点跳转与 `ImageLightbox.vue` 插图单击放大预览；确保 EPUB 模式下主题、字号、字体、行距、繁简转换与净化规则仅作用于文本并完全接管视觉。
+- **验收标准**：
+  1. Rust 单元测试覆盖：EPUB 2（NCX）与 EPUB 3（NAV）目录解析、相对路径归一化、常见 XML 实体兼容、原书内联 `style`/`class`/`<style>`/`<script>`/`on*` 事件属性彻底剥离、路径穿越（`../`、反斜杠、非法 `book_id`）返回拒绝、非图片 MIME 返回 `403`。
+  2. 繁简转换与净化规则处理 EPUB 章节后不破坏 HTML 标签与插图 URL。
+  3. 实测导入图文 EPUB：封面在书架清晰显示，正文排版完全服从阅读器当前主题与字号（墨夜模式下无刺眼白底黑字残留），插图清晰加载且支持单击预览。
+  4. `cargo test`、`yarn tsc --noEmit`、`yarn build` 全部通过。
+
+### Step 6：全文检索、净化规则管理与系统深度集成
+- **交付范围**：
+  - 实现 `search.rs`（TXT / EPUB 统一流式检索、硬上限 200 条、`char_indices` 安全上下文摘要、取消令牌）与 `SearchDrawer.vue`（纯文本拆分高亮，点击跳转目标章节并提示/定位）。
+  - 实现 `PurifyRuleDrawer.vue`（内置规则展示、自定义全局/单书规则增删改启停、正则即时测试 `test_purify_rule`、对当前书一键重建缓存 `apply_purify_rules_to_book`）。
+  - 实现 `SystemSettingsDialog.vue`，接入关闭行为、默认透明度、全局老板键配置与**数据库一键导出备份 / 导入恢复（`export_backup` / `import_backup`）**交互入口。
+  - 完成系统托盘、单实例冷/热启动、窗口透明度与老板键的前后端端到端联调。
+- **验收标准**：
+  1. 检索单元测试验证：命中超过 200 条时严格截断为 200 且 `truncated == true`；多字节中文摘要截取零 panic；非法正则返回 `INVALID_REGEX`；取消令牌能及时中止扫描。
+  2. 二次启动 QuietRead 或携带 `.txt` / `.epub` 路径参数启动时，不产生第二个进程，自动唤醒既有主窗口并触发导入/打开。
+  3. 系统托盘显示/隐藏、置顶同步、退出以及 `closeBehavior`（直接退出 / 最小化至托盘）均表现一致。
+  4. 窗口不透明度在 `0.35`～`1.0` 间平滑调节且不破坏窗口拖动/阴影；全局老板键可一键隐藏与恢复主窗口，热键冲突时给出明确提示。
+  5. 执行全量验证：`yarn tsc --noEmit`、`yarn build`、`cargo test` 与 `yarn tauri build`（或 `--no-bundle` 检查 Release 二进制编译）通过，生成可运行的 Windows 客户端并完成端到端冒烟核查。
+
+---
+
+## 9. 版本管理与交付约定
+- 所有提交严格遵循 Conventional Commits：`feat:` / `fix:` / `refactor:` / `docs:` / `chore:`。
+- 每个 Step 完成并通过对应构建、静态检查与测试验证后，先汇报改动摘要与验证状态，**经用户确认后再执行 `git add`、`git commit` 与 `git push`**。
