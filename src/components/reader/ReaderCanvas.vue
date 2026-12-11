@@ -9,6 +9,7 @@ const props = defineProps<{
   error: string | null;
   hasPrev: boolean;
   hasNext: boolean;
+  scrollbarHidden?: boolean;
 }>();
 
 const emit = defineEmits<{
@@ -18,6 +19,7 @@ const emit = defineEmits<{
   nextChapter: [];
   epubLink: [href: string];
   previewImage: [src: string];
+  centerClick: [];
   retry: [];
 }>();
 
@@ -42,6 +44,20 @@ function handleContentClick(event: MouseEvent) {
     if (href) {
       emit("epubLink", href);
     }
+    return;
+  }
+
+  if (target.closest("button, a, input, textarea, select")) {
+    return;
+  }
+
+  const selection = window.getSelection();
+  if (selection && selection.toString().trim().length > 0) {
+    return;
+  }
+
+  if (event.clientY > 48) {
+    emit("centerClick");
   }
 }
 
@@ -58,6 +74,12 @@ function pageBy(direction: 1 | -1) {
     return;
   }
   el.scrollBy({ top: direction * step, behavior: "smooth" });
+}
+
+function handleScrollBackdropClick(event: MouseEvent) {
+  if (event.target === scrollEl.value && event.clientY > 48) {
+    emit("centerClick");
+  }
 }
 
 defineExpose({
@@ -77,7 +99,12 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <main ref="scrollEl" class="reader-scroll">
+  <main
+    ref="scrollEl"
+    class="reader-scroll"
+    :class="{ 'is-scrollbar-hidden': scrollbarHidden }"
+    @click="handleScrollBackdropClick"
+  >
     <div v-if="loading && !chapter" class="reader-state">正在加载章节…</div>
 
     <div v-else-if="error && !chapter" class="reader-state">
@@ -137,14 +164,40 @@ onBeforeUnmount(() => {
   min-height: 0;
   overflow-y: auto;
   overflow-x: hidden;
+  scrollbar-gutter: stable;
   background-color: var(--bg-page);
   contain: layout style paint;
+}
+
+/* 固定 6px 占位并禁用标准 scrollbar-color（避免 Chromium/WebView2 回退 17px 原生轨道引起正文水平晃动） */
+.reader-scroll::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+  background: transparent;
+}
+
+.reader-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.reader-scroll::-webkit-scrollbar-thumb {
+  background-color: var(--scrollbar-thumb);
+  border-radius: 3px;
+}
+
+.reader-scroll::-webkit-scrollbar-thumb:hover {
+  background-color: var(--scrollbar-thumb-hover);
+}
+
+.reader-scroll.is-scrollbar-hidden::-webkit-scrollbar-thumb,
+.reader-scroll.is-scrollbar-hidden::-webkit-scrollbar-thumb:hover {
+  background-color: transparent;
 }
 
 .reader-article {
   max-width: calc(var(--reader-content-width) + var(--reader-page-padding-x) * 2);
   margin: 0 auto;
-  padding: 44px var(--reader-page-padding-x) 76px;
+  padding: calc(var(--titlebar-height) + 38px) var(--reader-page-padding-x) 84px;
   font-family: var(--reader-font-family);
   font-size: var(--reader-font-size);
   font-weight: var(--reader-font-weight);
@@ -152,6 +205,12 @@ onBeforeUnmount(() => {
   color: var(--text-primary);
   user-select: text;
   transition: opacity 120ms ease;
+}
+
+.reader-article :deep(.is-tts-speaking) {
+  background-color: var(--mark-bg);
+  color: var(--mark-text);
+  border-radius: 3px;
 }
 
 .reader-article.is-fading {

@@ -11,6 +11,7 @@ import {
   listBookmarks,
   resolveEpubHref,
   saveReadingProgress,
+  updateBookmarkNote,
 } from "@/api/reader";
 import type {
   BookDetail,
@@ -23,7 +24,7 @@ import type {
 import { settingsStore } from "./settings";
 import { toastStore } from "./toast";
 
-export type ReaderDrawer = "toc" | "search" | "appearance" | "bookmark" | null;
+export type ReaderDrawer = "toc" | "search" | "appearance" | "bookmark" | "purify" | null;
 
 export interface RestoreRequest {
   token: number;
@@ -347,6 +348,66 @@ async function addBookmarkAt(scrollRatio: number, excerpt: string) {
   }
 }
 
+async function reloadCurrentBook(): Promise<void> {
+  const bookId = state.book?.summary.id;
+  if (!bookId) return;
+  const seq = ++loadSeq;
+  clearPrefetch();
+  state.chapterLoading = true;
+  state.error = null;
+  try {
+    const [detail, progress] = await Promise.all([
+      getBookDetail(bookId),
+      getReadingProgress(bookId),
+    ]);
+    if (seq !== loadSeq || state.book?.summary.id !== bookId) return;
+    state.book = detail;
+    const zhMode = detail.zhConvertOverride ?? settingsStore.state.data.zhConvert;
+    const total = detail.summary.totalChapters;
+    const targetIdx = total > 0 ? Math.min(Math.max(0, progress.chapterIndex), total - 1) : 0;
+    const [chapters, content] = await Promise.all([
+      getChapters(bookId, zhMode),
+      total > 0 ? getChapterContent(bookId, targetIdx, zhMode) : Promise.resolve(null),
+    ]);
+    if (seq !== loadSeq || state.book?.summary.id !== bookId) return;
+    state.chapters = chapters;
+    state.chapter = content;
+    state.chapterIndex = targetIdx;
+    state.scrollRatio = progress.scrollRatio;
+    state.readPercent = computeReadPercent(targetIdx, progress.scrollRatio, total);
+    state.restoreRequest = {
+      token: ++restoreToken,
+      anchorId: null,
+      anchorSnippet: progress.anchorSnippet,
+      scrollRatio: progress.scrollRatio,
+    };
+    schedulePrefetchNext(bookId, targetIdx, total);
+  } catch (err) {
+    if (seq === loadSeq) {
+      toastStore.error(formatApiError(err, "刷新章节内容失败"));
+    }
+  } finally {
+    if (seq === loadSeq) {
+      state.chapterLoading = false;
+    }
+  }
+}
+
+async function editBookmarkNote(bookmarkId: number, note: string): Promise<boolean> {
+  try {
+    const updated = await updateBookmarkNote(bookmarkId, note);
+    const idx = state.bookmarks.findIndex((item) => item.id === bookmarkId);
+    if (idx !== -1) {
+      state.bookmarks[idx] = updated;
+    }
+    toastStore.success("书签备注已保存");
+    return true;
+  } catch (err) {
+    toastStore.error(formatApiError(err, "保存书签备注失败"));
+    return false;
+  }
+}
+
 async function removeBookmark(bookmarkId: number) {
   const book = state.book;
   if (!book) return;
@@ -395,10 +456,12 @@ export const readerStore = {
   openBook,
   goToChapter,
   reloadForZhConvert,
+  reloadCurrentBook,
   followEpubHref,
   updateLiveScroll,
   persistProgress,
   addBookmarkAt,
+  editBookmarkNote,
   removeBookmark,
   toggleDrawer,
   closeDrawer,

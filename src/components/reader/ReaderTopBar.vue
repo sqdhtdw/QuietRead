@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ArrowLeft, Bookmark, List, Pin, PinOff, Search, Type } from "lucide-vue-next";
+import { ArrowLeft, Bookmark, Filter, Headphones, List, Pin, PinOff, Search, Type } from "lucide-vue-next";
 import TitleBar from "@/components/layout/TitleBar.vue";
 import type { ReaderDrawer } from "@/stores/reader";
 
@@ -8,12 +8,14 @@ defineProps<{
   chapterTitle: string;
   activeDrawer: ReaderDrawer;
   alwaysOnTop: boolean;
+  ttsActive: boolean;
 }>();
 
 const emit = defineEmits<{
   back: [];
   toggleDrawer: [drawer: Exclude<ReaderDrawer, null>];
   togglePin: [];
+  toggleTts: [];
 }>();
 </script>
 
@@ -78,6 +80,26 @@ const emit = defineEmits<{
         @click="emit('toggleDrawer', 'appearance')"
       >
         <Type :size="15" :stroke-width="1.6" />
+      </button>
+      <button
+        type="button"
+        class="icon-btn"
+        :class="{ 'is-active': activeDrawer === 'purify' }"
+        title="广告净化规则"
+        aria-label="广告净化规则"
+        @click="emit('toggleDrawer', 'purify')"
+      >
+        <Filter :size="14" :stroke-width="1.6" />
+      </button>
+      <button
+        type="button"
+        class="icon-btn"
+        :class="{ 'is-active': ttsActive }"
+        :title="ttsActive ? '关闭听书' : '离线听书'"
+        :aria-label="ttsActive ? '关闭听书' : '离线听书'"
+        @click="emit('toggleTts')"
+      >
+        <Headphones :size="15" :stroke-width="1.6" />
       </button>
       <button
         type="button"

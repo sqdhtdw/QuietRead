@@ -1,12 +1,14 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { confirm } from "@tauri-apps/plugin-dialog";
-import { BookOpen, FolderPlus, Moon, Search, Sun, Upload, X } from "lucide-vue-next";
+import { BookOpen, FolderPlus, Moon, Search, Settings, Sun, Upload, X } from "lucide-vue-next";
 import TitleBar from "@/components/layout/TitleBar.vue";
 import BookCard from "@/components/library/BookCard.vue";
 import BookContextMenu from "@/components/library/BookContextMenu.vue";
 import BookMetaDialog from "@/components/library/BookMetaDialog.vue";
 import TagFilterBar from "@/components/library/TagFilterBar.vue";
+import PurifyRuleDrawer from "@/components/settings/PurifyRuleDrawer.vue";
+import SystemSettingsDialog from "@/components/settings/SystemSettingsDialog.vue";
 import { libraryStore } from "@/stores/library";
 import { settingsStore } from "@/stores/settings";
 import type { BookSummary, TagItem } from "@/types";
@@ -25,6 +27,8 @@ const contextMenu = ref<{ book: BookSummary | null; x: number; y: number }>({
   y: 0,
 });
 const editingBookId = ref<string | null>(null);
+const purifyTarget = ref<{ id: string; title: string } | null>(null);
+const settingsOpen = ref(false);
 
 const tagNameMap = computed(() => {
   const map = new Map<number, string>();
@@ -176,6 +180,15 @@ onBeforeUnmount(() => {
         </button>
         <button
           type="button"
+          class="icon-btn"
+          title="系统设置"
+          aria-label="系统设置"
+          @click="settingsOpen = true"
+        >
+          <Settings :size="15" :stroke-width="1.6" />
+        </button>
+        <button
+          type="button"
           class="btn import-btn"
           :disabled="lib.importing"
           @click="libraryStore.pickAndImportFiles()"
@@ -295,6 +308,12 @@ onBeforeUnmount(() => {
           void libraryStore.reparse(book);
         }
       "
+      @purify="
+        (book) => {
+          closeMenu();
+          purifyTarget = { id: book.id, title: book.title };
+        }
+      "
       @reveal="
         (book) => {
           closeMenu();
@@ -309,6 +328,20 @@ onBeforeUnmount(() => {
       :tags="lib.tags"
       @close="editingBookId = null"
       @saved="void libraryStore.refreshAll()"
+    />
+
+    <PurifyRuleDrawer
+      :open="purifyTarget !== null"
+      :book-id="purifyTarget?.id ?? null"
+      :book-title="purifyTarget?.title"
+      @close="purifyTarget = null"
+      @applied="void libraryStore.fetchBooks()"
+    />
+
+    <SystemSettingsDialog
+      :open="settingsOpen"
+      @close="settingsOpen = false"
+      @restored="void libraryStore.refreshAll()"
     />
   </div>
 </template>

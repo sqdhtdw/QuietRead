@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted } from "vue";
-import { BookOpen, FolderOpen, Pencil, Pin, PinOff, RefreshCw, Trash2 } from "lucide-vue-next";
+import { BookOpen, Filter, FolderOpen, Pencil, Pin, PinOff, RefreshCw, Trash2 } from "lucide-vue-next";
 import type { BookSummary } from "@/types";
 
 const props = defineProps<{
@@ -15,13 +15,14 @@ const emit = defineEmits<{
   togglePin: [book: BookSummary];
   edit: [book: BookSummary];
   reparse: [book: BookSummary];
+  purify: [book: BookSummary];
   reveal: [book: BookSummary];
   delete: [book: BookSummary];
 }>();
 
 const menuStyle = computed(() => {
   const menuW = 172;
-  const menuH = 220;
+  const menuH = 252;
   const left = Math.max(8, Math.min(props.x, window.innerWidth - menuW - 8));
   const top = Math.max(8, Math.min(props.y, window.innerHeight - menuH - 8));
   return { left: `${left}px`, top: `${top}px` };
@@ -61,6 +62,10 @@ onBeforeUnmount(() => {
       <button type="button" class="menu-item" role="menuitem" @click="emit('reparse', book)">
         <RefreshCw :size="14" :stroke-width="1.6" />
         <span>重新解析目录</span>
+      </button>
+      <button type="button" class="menu-item" role="menuitem" @click="emit('purify', book)">
+        <Filter :size="14" :stroke-width="1.6" />
+        <span>净化规则</span>
       </button>
       <button type="button" class="menu-item" role="menuitem" @click="emit('reveal', book)">
         <FolderOpen :size="14" :stroke-width="1.6" />
