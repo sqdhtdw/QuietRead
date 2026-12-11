@@ -26,17 +26,42 @@ pub async fn update_app_settings(
     let db = Arc::clone(&state.db);
     let pin_patch = patch.always_on_top;
     let opacity_patch = patch.window_opacity;
+    let mini_pin_patch = patch.mini_window_always_on_top;
+    let mini_opacity_patch = patch.mini_window_opacity;
+    let watch_touched = patch.watch_folder_enabled.is_some() || patch.watch_folder_path.is_some();
+    let provider_touched = patch.tomato_bridge_mode.is_some()
+        || patch.tomato_exe_path.is_some()
+        || patch.tomato_server_url.is_some()
+        || patch.tomato_password.is_some();
     let updated = tokio::task::spawn_blocking(move || settings_repo::update_app_settings(&db, &patch))
         .await
         .map_err(|e| AppError::Internal(e.to_string()).to_command_error())??;
 
     if let Some(window) = app.get_webview_window("main") {
-        if let Some(pin) = pin_patch {
-            let _ = window.set_always_on_top(pin);
+        if state.mini_window.is_active() {
+            state
+                .mini_window
+                .apply_live_preferences_if_active(&window, mini_opacity_patch, mini_pin_patch);
+        } else {
+            if let Some(pin) = pin_patch {
+                let _ = window.set_always_on_top(pin);
+            }
+            if let Some(op) = opacity_patch {
+                let _ = win_opacity::apply_window_opacity(&window, op);
+            }
         }
-        if let Some(op) = opacity_patch {
-            let _ = win_opacity::apply_window_opacity(&window, op);
-        }
+    }
+    if watch_touched {
+        let _ = state.watch_folder.reconfigure(
+            app.clone(),
+            Arc::clone(&state.db),
+            state.data_dir.clone(),
+            updated.watch_folder_enabled,
+            &updated.watch_folder_path,
+        );
+    }
+    if provider_touched {
+        state.providers.on_settings_changed(&updated);
     }
     Ok(updated)
 }
@@ -63,7 +88,14 @@ pub async fn set_window_opacity(
     state: State<'_, AppState>,
     opacity: f64,
 ) -> Result<f64, CommandError> {
-    let applied = win_opacity::apply_window_opacity(&window, opacity)?;
+    let applied = if state.mini_window.is_active() {
+        if !opacity.is_finite() {
+            return Err(AppError::InvalidArgument("透明度数值无效".to_string()).into());
+        }
+        opacity.clamp(win_opacity::MIN_OPACITY, 1.0)
+    } else {
+        win_opacity::apply_window_opacity(&window, opacity)?
+    };
     let db = Arc::clone(&state.db);
     tokio::task::spawn_blocking(move || {
         settings_repo::update_app_settings(
@@ -158,13 +190,36 @@ pub async fn import_backup(
             let _ = win_opacity::apply_window_opacity(&window, settings.window_opacity);
         }
         let _ = boss_shortcut::configure_boss_key(&app, settings.boss_key_enabled, &settings.boss_key_shortcut);
+        let _ = state.watch_folder.reconfigure(
+            app.clone(),
+            Arc::clone(&state.db),
+            state.data_dir.clone(),
+            settings.watch_folder_enabled,
+            &settings.watch_folder_path,
+        );
+        state.providers.on_settings_changed(&settings);
     }
 
     Ok(summary)
 }
 
 #[tauri::command]
+pub fn set_mini_window_mode(
+    window: WebviewWindow,
+    state: State<'_, AppState>,
+    enabled: bool,
+) -> Result<bool, CommandError> {
+    state
+        .mini_window
+        .set_mode(&window, &state.db, enabled)
+        .map_err(Into::into)
+}
+
+#[tauri::command]
 pub fn restart_app(app: AppHandle) {
+    if let Some(state) = app.try_state::<AppState>() {
+        state.shutdown_background_services();
+    }
     app.restart();
 }
 

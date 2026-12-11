@@ -3,7 +3,7 @@ import { computed, onBeforeUnmount, watch } from "vue";
 import { RotateCcw } from "lucide-vue-next";
 import DrawerShell from "@/components/layout/DrawerShell.vue";
 import { settingsStore } from "@/stores/settings";
-import type { AppSettingsPatch, ThemeId, ZhConvertMode } from "@/types";
+import type { AppSettingsPatch, DayThemeId, ReadingMode, ThemeId, ZhConvertMode } from "@/types";
 
 const props = defineProps<{
   open: boolean;
@@ -21,6 +21,20 @@ const THEMES: { id: ThemeId; label: string; bg: string; fg: string; border: stri
   { id: "sepia", label: "羊皮", bg: "#f4ecd8", fg: "#3a3124", border: "#d6c8a8" },
   { id: "sage", label: "护眼", bg: "#e7efe6", fg: "#283329", border: "#c3d2c2" },
   { id: "ink", label: "墨夜", bg: "#1c1d1f", fg: "#c9cdd1", border: "#373a40" },
+];
+
+const DAY_THEMES: { value: DayThemeId; label: string }[] = [
+  { value: "paper", label: "素白" },
+  { value: "sepia", label: "羊皮" },
+  { value: "sage", label: "护眼" },
+];
+
+const effectiveTheme = settingsStore.effectiveTheme;
+
+const READING_MODES: { value: ReadingMode; label: string }[] = [
+  { value: "scroll", label: "上下滚动" },
+  { value: "paginated-single", label: "单栏翻页" },
+  { value: "paginated-dual", label: "双栏翻页" },
 ];
 
 const ZH_MODES: { value: ZhConvertMode; label: string }[] = [
@@ -142,17 +156,62 @@ async function handleReset() {
             :key="theme.id"
             type="button"
             class="theme-swatch"
-            :class="{ 'is-active': s.data.theme === theme.id }"
+            :class="{ 'is-active': effectiveTheme === theme.id }"
             :style="{
               backgroundColor: theme.bg,
               color: theme.fg,
-              borderColor: s.data.theme === theme.id ? 'var(--accent)' : theme.border,
+              borderColor: effectiveTheme === theme.id ? 'var(--accent)' : theme.border,
             }"
-            @click="settingsStore.patch({ theme: theme.id })"
+            @click="settingsStore.selectManualTheme(theme.id)"
           >
             {{ theme.label }}
           </button>
         </div>
+        <label class="toggle-row">
+          <span class="toggle-label">跟随系统深浅色</span>
+          <input
+            type="checkbox"
+            class="toggle-check"
+            :checked="s.data.followSystemTheme"
+            @change="
+              settingsStore.patch({ followSystemTheme: ($event.target as HTMLInputElement).checked })
+            "
+          />
+        </label>
+        <div v-if="s.data.followSystemTheme" class="sub-group">
+          <span class="sub-label">日间偏好纸色</span>
+          <div class="seg-group">
+            <button
+              v-for="item in DAY_THEMES"
+              :key="item.value"
+              type="button"
+              class="seg-btn"
+              :class="{ 'is-active': s.data.dayTheme === item.value }"
+              @click="settingsStore.patch({ dayTheme: item.value })"
+            >
+              {{ item.label }}
+            </button>
+          </div>
+        </div>
+      </section>
+
+      <section class="group">
+        <div class="group-title">阅读模式</div>
+        <div class="seg-group">
+          <button
+            v-for="mode in READING_MODES"
+            :key="mode.value"
+            type="button"
+            class="seg-btn"
+            :class="{ 'is-active': s.data.readingMode === mode.value }"
+            @click="settingsStore.patch({ readingMode: mode.value })"
+          >
+            {{ mode.label }}
+          </button>
+        </div>
+        <p v-if="s.data.readingMode === 'paginated-dual'" class="mode-hint">
+          阅读区域窄于 860px 时自动平滑切为单栏
+        </p>
       </section>
 
       <section class="group">
@@ -318,6 +377,41 @@ async function handleReset() {
 .group-title {
   font-size: 12px;
   color: var(--text-secondary);
+}
+
+.mode-hint {
+  margin: 0;
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.toggle-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding-top: 4px;
+  cursor: pointer;
+}
+
+.toggle-label {
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.toggle-check {
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
+.sub-group {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.sub-label {
+  font-size: 11.5px;
+  color: var(--text-muted);
 }
 
 .range-head {

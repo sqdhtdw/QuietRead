@@ -3,21 +3,27 @@ import { getBookDetail } from "@/api/books";
 import { formatApiError } from "@/api/client";
 import {
   cancelBookSearch,
+  createBookHighlight,
   createBookmark,
+  deleteBookHighlight,
   deleteBookmark,
   getChapterContent,
   getChapters,
   getReadingProgress,
+  listBookHighlights,
   listBookmarks,
   resolveEpubHref,
   saveReadingProgress,
+  updateBookHighlight,
   updateBookmarkNote,
 } from "@/api/reader";
 import type {
   BookDetail,
+  BookHighlight,
   BookmarkItem,
   ChapterContent,
   ChapterMeta,
+  HighlightColor,
   ReadingProgress,
   ZhConvertMode,
 } from "@/types";
@@ -30,6 +36,7 @@ export interface RestoreRequest {
   token: number;
   anchorId: string | null;
   anchorSnippet: string;
+  highlightId?: string | null;
   scrollRatio: number;
 }
 
@@ -44,7 +51,9 @@ const state = reactive<{
   book: BookDetail | null;
   chapters: ChapterMeta[];
   chapter: ChapterContent | null;
+  chapterRenderSeq: number;
   bookmarks: BookmarkItem[];
+  highlights: BookHighlight[];
   chapterIndex: number;
   scrollRatio: number;
   readPercent: number;
@@ -58,7 +67,9 @@ const state = reactive<{
   book: null,
   chapters: [],
   chapter: null,
+  chapterRenderSeq: 0,
   bookmarks: [],
+  highlights: [],
   chapterIndex: 0,
   scrollRatio: 0,
   readPercent: 0,
@@ -127,16 +138,19 @@ async function openBook(bookId: string): Promise<boolean> {
     const total = detail.summary.totalChapters;
     const targetIdx = total > 0 ? Math.min(Math.max(0, progress.chapterIndex), total - 1) : 0;
 
-    const [chapters, content, bookmarks] = await Promise.all([
+    const [chapters, content, bookmarks, highlights] = await Promise.all([
       getChapters(bookId, zhMode),
       total > 0 ? getChapterContent(bookId, targetIdx, zhMode) : Promise.resolve(null),
       listBookmarks(bookId),
+      listBookHighlights(bookId),
     ]);
     if (seq !== loadSeq) return false;
 
     state.chapters = chapters;
     state.chapter = content;
+    state.chapterRenderSeq += 1;
     state.bookmarks = bookmarks;
+    state.highlights = highlights;
     state.chapterIndex = targetIdx;
     state.scrollRatio = progress.scrollRatio;
     state.readPercent =
@@ -169,7 +183,12 @@ async function openBook(bookId: string): Promise<boolean> {
 
 async function goToChapter(
   chapterIndex: number,
-  options?: { scrollRatio?: number; anchorSnippet?: string; anchorId?: string | null },
+  options?: {
+    scrollRatio?: number;
+    anchorSnippet?: string;
+    anchorId?: string | null;
+    highlightId?: string | null;
+  },
 ) {
   const book = state.book;
   if (!book) return;
@@ -180,6 +199,7 @@ async function goToChapter(
   const zhMode = effectiveZhMode();
   const targetRatio = options?.scrollRatio ?? 0;
   const targetSnippet = options?.anchorSnippet ?? "";
+  const targetHighlightId = options?.highlightId ?? null;
 
   // 同章跳转仅恢复滚动位置
   if (state.chapter && state.chapter.bookId === bookId && state.chapterIndex === targetIdx) {
@@ -189,6 +209,7 @@ async function goToChapter(
       token: ++restoreToken,
       anchorId: options?.anchorId !== undefined ? options.anchorId : null,
       anchorSnippet: targetSnippet,
+      highlightId: targetHighlightId,
       scrollRatio: targetRatio,
     };
     return;
@@ -204,6 +225,7 @@ async function goToChapter(
     const cached = prefetchedNext.content;
     prefetchedNext = null;
     state.chapter = cached;
+    state.chapterRenderSeq += 1;
     state.chapterIndex = targetIdx;
     state.scrollRatio = targetRatio;
     state.readPercent = computeReadPercent(targetIdx, targetRatio, total);
@@ -212,6 +234,7 @@ async function goToChapter(
       token: ++restoreToken,
       anchorId: options?.anchorId !== undefined ? options.anchorId : cached.anchorId,
       anchorSnippet: targetSnippet,
+      highlightId: targetHighlightId,
       scrollRatio: targetRatio,
     };
     void persistProgress(targetRatio, targetSnippet, targetIdx);
@@ -226,6 +249,7 @@ async function goToChapter(
     const content = await getChapterContent(bookId, targetIdx, zhMode);
     if (seq !== loadSeq || state.book?.summary.id !== bookId) return;
     state.chapter = content;
+    state.chapterRenderSeq += 1;
     state.chapterIndex = targetIdx;
     state.scrollRatio = targetRatio;
     state.readPercent = computeReadPercent(targetIdx, targetRatio, total);
@@ -233,6 +257,7 @@ async function goToChapter(
       token: ++restoreToken,
       anchorId: options?.anchorId !== undefined ? options.anchorId : content.anchorId,
       anchorSnippet: targetSnippet,
+      highlightId: targetHighlightId,
       scrollRatio: targetRatio,
     };
     void persistProgress(targetRatio, targetSnippet, targetIdx);
@@ -270,6 +295,7 @@ async function reloadForZhConvert() {
     if (seq !== loadSeq || state.book?.summary.id !== bookId) return;
     state.chapters = chapters;
     state.chapter = content;
+    state.chapterRenderSeq += 1;
     state.restoreRequest = {
       token: ++restoreToken,
       anchorId: null,
@@ -365,13 +391,16 @@ async function reloadCurrentBook(): Promise<void> {
     const zhMode = detail.zhConvertOverride ?? settingsStore.state.data.zhConvert;
     const total = detail.summary.totalChapters;
     const targetIdx = total > 0 ? Math.min(Math.max(0, progress.chapterIndex), total - 1) : 0;
-    const [chapters, content] = await Promise.all([
+    const [chapters, content, highlights] = await Promise.all([
       getChapters(bookId, zhMode),
       total > 0 ? getChapterContent(bookId, targetIdx, zhMode) : Promise.resolve(null),
+      listBookHighlights(bookId),
     ]);
     if (seq !== loadSeq || state.book?.summary.id !== bookId) return;
     state.chapters = chapters;
     state.chapter = content;
+    state.chapterRenderSeq += 1;
+    state.highlights = highlights;
     state.chapterIndex = targetIdx;
     state.scrollRatio = progress.scrollRatio;
     state.readPercent = computeReadPercent(targetIdx, progress.scrollRatio, total);
@@ -419,6 +448,63 @@ async function removeBookmark(bookmarkId: number) {
   }
 }
 
+async function addHighlight(input: {
+  quoteText: string;
+  prefixContext: string;
+  suffixContext: string;
+  color: HighlightColor;
+  note?: string;
+}): Promise<BookHighlight | null> {
+  const book = state.book;
+  if (!book || book.summary.totalChapters === 0) return null;
+  try {
+    const created = await createBookHighlight({
+      bookId: book.summary.id,
+      chapterIndex: state.chapterIndex,
+      quoteText: input.quoteText,
+      prefixContext: input.prefixContext,
+      suffixContext: input.suffixContext,
+      color: input.color,
+      note: input.note,
+    });
+    state.highlights = [...state.highlights, created].sort(
+      (a, b) => a.chapterIndex - b.chapterIndex || a.createdAt - b.createdAt || a.id.localeCompare(b.id),
+    );
+    return created;
+  } catch (err) {
+    toastStore.error(formatApiError(err, "添加高亮标注失败"));
+    return null;
+  }
+}
+
+async function editHighlight(
+  highlightId: string,
+  patch: { color?: HighlightColor; note?: string },
+): Promise<BookHighlight | null> {
+  try {
+    const updated = await updateBookHighlight(highlightId, patch);
+    const idx = state.highlights.findIndex((item) => item.id === highlightId);
+    if (idx !== -1) {
+      state.highlights.splice(idx, 1, updated);
+    }
+    return updated;
+  } catch (err) {
+    toastStore.error(formatApiError(err, "更新标注失败"));
+    return null;
+  }
+}
+
+async function removeHighlight(highlightId: string): Promise<boolean> {
+  try {
+    await deleteBookHighlight(highlightId);
+    state.highlights = state.highlights.filter((item) => item.id !== highlightId);
+    return true;
+  } catch (err) {
+    toastStore.error(formatApiError(err, "删除标注失败"));
+    return false;
+  }
+}
+
 function toggleDrawer(drawer: Exclude<ReaderDrawer, null>) {
   const next = state.activeDrawer === drawer ? null : drawer;
   if (state.activeDrawer === "search" && next !== "search") {
@@ -441,7 +527,9 @@ function closeBook() {
   state.book = null;
   state.chapters = [];
   state.chapter = null;
+  state.chapterRenderSeq += 1;
   state.bookmarks = [];
+  state.highlights = [];
   state.chapterIndex = 0;
   state.scrollRatio = 0;
   state.readPercent = 0;
@@ -463,6 +551,9 @@ export const readerStore = {
   addBookmarkAt,
   editBookmarkNote,
   removeBookmark,
+  addHighlight,
+  editHighlight,
+  removeHighlight,
   toggleDrawer,
   closeDrawer,
   closeBook,

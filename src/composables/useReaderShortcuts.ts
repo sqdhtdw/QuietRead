@@ -1,10 +1,15 @@
 import { onBeforeUnmount, onMounted } from "vue";
 
 interface ReaderShortcutHandlers {
-  onPrevChapter: () => void;
-  onNextChapter: () => void;
+  onArrowLeft: () => void;
+  onArrowRight: () => void;
   onPageDown: () => void;
   onPageUp: () => void;
+  onSpace: (shiftKey: boolean) => void;
+  onToggleAutoRead: () => void;
+  onToggleMiniWindow: () => void;
+  onArrowUp: () => boolean;
+  onArrowDown: () => boolean;
   onToggleToc: () => void;
   onOpenSearch: () => void;
   onToggleAppearance: () => void;
@@ -56,16 +61,29 @@ export function useReaderShortcuts(handlers: ReaderShortcutHandlers) {
       }
     }
 
+    if (event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey) {
+      if ((event.code === "KeyM" || event.key.toLowerCase() === "m") && !isEditableElement(event.target)) {
+        event.preventDefault();
+        handlers.onToggleMiniWindow();
+        return;
+      }
+    }
+
     if (event.ctrlKey || event.metaKey || event.altKey || isEditableElement(event.target)) {
       return;
     }
 
-    if (event.key === "ArrowLeft") {
+    if (event.key === "a" || event.key === "A") {
+      if (!event.shiftKey) {
+        event.preventDefault();
+        handlers.onToggleAutoRead();
+      }
+    } else if (event.key === "ArrowLeft") {
       event.preventDefault();
-      handlers.onPrevChapter();
+      handlers.onArrowLeft();
     } else if (event.key === "ArrowRight") {
       event.preventDefault();
-      handlers.onNextChapter();
+      handlers.onArrowRight();
     } else if (event.key === "PageDown") {
       event.preventDefault();
       handlers.onPageDown();
@@ -74,10 +92,14 @@ export function useReaderShortcuts(handlers: ReaderShortcutHandlers) {
       handlers.onPageUp();
     } else if (event.key === " ") {
       event.preventDefault();
-      if (event.shiftKey) {
-        handlers.onPageUp();
-      } else {
-        handlers.onPageDown();
+      handlers.onSpace(event.shiftKey);
+    } else if (event.key === "ArrowUp") {
+      if (handlers.onArrowUp()) {
+        event.preventDefault();
+      }
+    } else if (event.key === "ArrowDown") {
+      if (handlers.onArrowDown()) {
+        event.preventDefault();
       }
     }
   }

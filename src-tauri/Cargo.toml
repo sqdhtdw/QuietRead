@@ -1,6 +1,6 @@
 [package]
 name = "quietread"
-version = "1.0.1"
+version = "1.1.0"
 description = "极简安静的 Windows 本地小说阅读器"
 authors = ["sqdhtdw"]
 license = "MIT"
@@ -30,7 +30,11 @@ serde_json = "1"
 thiserror = "2"
 sha2 = "0.10"
 percent-encoding = "2"
-tokio = { version = "1", features = ["rt-multi-thread", "sync"] }
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "time"] }
+reqwest = { version = "0.13", default-features = false, features = ["json", "rustls-no-provider", "stream"] }
+rustls = { version = "0.23", default-features = false, features = ["ring"] }
+futures-util = { version = "0.3", default-features = false }
+notify = { version = "8", default-features = false }
 
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
 tauri-plugin-single-instance = "2"
@@ -39,6 +43,10 @@ tauri-plugin-single-instance = "2"
 windows-sys = { version = "0.59", features = [
     "Win32_Foundation",
     "Win32_Graphics_Gdi",
+    "Win32_Security_Cryptography",
+    "Win32_System_JobObjects",
+    "Win32_System_SystemInformation",
+    "Win32_System_Threading",
     "Win32_UI_WindowsAndMessaging",
 ] }
 

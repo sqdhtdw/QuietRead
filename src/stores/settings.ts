@@ -1,4 +1,4 @@
-import { reactive } from "vue";
+import { computed, reactive, ref } from "vue";
 import { formatApiError } from "@/api/client";
 import {
   getAppSettings,
@@ -7,7 +7,7 @@ import {
   setWindowOpacity,
   updateAppSettings,
 } from "@/api/system";
-import type { AppSettings, AppSettingsPatch, SystemFont } from "@/types";
+import type { AppSettings, AppSettingsPatch, SystemFont, ThemeId } from "@/types";
 import { toastStore } from "./toast";
 
 const DEFAULT_SETTINGS: AppSettings = {
@@ -22,6 +22,16 @@ const DEFAULT_SETTINGS: AppSettings = {
   pagePaddingX: 48,
   zhConvert: "none",
   fixLineBreaks: false,
+  readingMode: "scroll",
+  autoScrollSpeed: 48,
+  autoFlipIntervalSec: 8,
+  followSystemTheme: false,
+  dayTheme: "paper",
+  nightTheme: "ink",
+  miniWindowWidth: 420,
+  miniWindowHeight: 260,
+  miniWindowOpacity: 90,
+  miniWindowAlwaysOnTop: true,
   windowOpacity: 1.0,
   alwaysOnTop: false,
   closeBehavior: "exit",
@@ -30,7 +40,22 @@ const DEFAULT_SETTINGS: AppSettings = {
   autoRestoreLastBook: false,
   lastBookId: null,
   ignoredUpdateVersion: "",
+  watchFolderEnabled: false,
+  watchFolderPath: "",
+  tomatoBridgeMode: "managed",
+  tomatoExePath: "",
+  tomatoServerUrl: "http://127.0.0.1:18423",
+  tomatoPassword: "",
+  tomatoOutputFormat: "epub",
 };
+
+const systemPrefersDark = ref(
+  typeof window !== "undefined" && typeof window.matchMedia === "function"
+    ? window.matchMedia("(prefers-color-scheme: dark)").matches
+    : false,
+);
+let themeMediaQuery: MediaQueryList | null = null;
+let themeMediaBound = false;
 
 const state = reactive<{
   data: AppSettings;
@@ -47,7 +72,7 @@ const state = reactive<{
 });
 
 function formatFontFamily(family: string): string {
-  const trimmed = family.trim();
+  const trimmed = typeof family === "string" ? family.trim() : "";
   if (!trimmed) {
     return "var(--font-reader-default)";
   }
@@ -55,9 +80,47 @@ function formatFontFamily(family: string): string {
   return `"${escaped}", var(--font-reader-default)`;
 }
 
+function mergeDefinedSettings(target: AppSettings, incoming: Partial<AppSettings> | null | undefined) {
+  if (!incoming || typeof incoming !== "object") {
+    return;
+  }
+  const record = target as unknown as Record<string, unknown>;
+  for (const [key, value] of Object.entries(incoming)) {
+    if (value !== undefined && (value !== null || key === "lastBookId")) {
+      record[key] = value;
+    }
+  }
+}
+
+export function resolveEffectiveTheme(settings: AppSettings): ThemeId {
+  if (settings.followSystemTheme) {
+    return systemPrefersDark.value ? (settings.nightTheme || "ink") : (settings.dayTheme || "paper");
+  }
+  return settings.theme || "paper";
+}
+
+const effectiveTheme = computed<ThemeId>(() => resolveEffectiveTheme(state.data));
+
+function handleSystemThemeChange(event: MediaQueryListEvent) {
+  systemPrefersDark.value = event.matches;
+  if (state.data.followSystemTheme) {
+    applySettingsToDom(state.data);
+  }
+}
+
+function initSystemThemeListener() {
+  if (themeMediaBound || typeof window === "undefined" || typeof window.matchMedia !== "function") {
+    return;
+  }
+  themeMediaQuery = window.matchMedia("(prefers-color-scheme: dark)");
+  systemPrefersDark.value = themeMediaQuery.matches;
+  themeMediaQuery.addEventListener("change", handleSystemThemeChange);
+  themeMediaBound = true;
+}
+
 export function applySettingsToDom(settings: AppSettings) {
   const root = document.documentElement;
-  root.setAttribute("data-theme", settings.theme || "paper");
+  root.setAttribute("data-theme", resolveEffectiveTheme(settings));
   root.style.setProperty("--reader-font-family", formatFontFamily(settings.fontFamily));
   root.style.setProperty("--reader-font-size", `${settings.fontSize}px`);
   root.style.setProperty("--reader-font-weight", String(settings.fontWeight));
@@ -73,12 +136,16 @@ let lastSaved: AppSettings = { ...DEFAULT_SETTINGS };
 async function load() {
   try {
     const loaded = await getAppSettings();
-    Object.assign(state.data, loaded);
+    mergeDefinedSettings(state.data, loaded);
     lastSaved = { ...state.data };
   } catch (err) {
     toastStore.error(formatApiError(err, "读取配置失败，已使用默认外观"));
   } finally {
-    applySettingsToDom(state.data);
+    try {
+      applySettingsToDom(state.data);
+    } catch {
+      // 忽略异常配置导致的样式同步失败
+    }
     state.loaded = true;
   }
 }
@@ -146,15 +213,32 @@ async function ensureFontsLoaded() {
 
 function syncAlwaysOnTop(value: boolean) {
   state.data.alwaysOnTop = value;
+  lastSaved.alwaysOnTop = value;
+}
+
+function syncMiniWindowSize(width: number, height: number) {
+  state.data.miniWindowWidth = width;
+  state.data.miniWindowHeight = height;
+  lastSaved.miniWindowWidth = width;
+  lastSaved.miniWindowHeight = height;
+}
+
+function selectManualTheme(theme: ThemeId) {
+  return patch({ theme, followSystemTheme: false });
 }
 
 export const settingsStore = {
   state,
+  effectiveTheme,
+  systemPrefersDark,
+  initSystemThemeListener,
   load,
   preview,
   patch,
+  selectManualTheme,
   applyOpacity,
   resetReader,
   ensureFontsLoaded,
   syncAlwaysOnTop,
+  syncMiniWindowSize,
 };

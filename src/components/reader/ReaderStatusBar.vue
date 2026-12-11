@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed } from "vue";
-import { ChevronLeft, ChevronRight } from "lucide-vue-next";
+import { ChevronLeft, ChevronRight, PictureInPicture2 } from "lucide-vue-next";
 import { formatPercent } from "@/utils/format";
 
 const props = defineProps<{
@@ -9,30 +9,61 @@ const props = defineProps<{
   readPercent: number;
   hasPrev: boolean;
   hasNext: boolean;
+  paginated?: boolean;
+  pageIndex?: number;
+  totalPages?: number;
+  autoFlipActive?: boolean;
+  autoFlipPaused?: boolean;
+  autoFlipWaiting?: boolean;
+  autoFlipRemainingSec?: number;
+  autoFlipProgress?: number;
 }>();
 
 const emit = defineEmits<{
   prevChapter: [];
   nextChapter: [];
+  toggleMini: [];
 }>();
 
 const percentText = computed(() => formatPercent(props.readPercent));
 const barWidth = computed(
   () => `${(Math.min(1, Math.max(0, props.readPercent)) * 100).toFixed(2)}%`,
 );
+const pageText = computed(() => {
+  if (!props.paginated) return "";
+  const total = Math.max(1, props.totalPages ?? 1);
+  const current = Math.min(total, Math.max(1, (props.pageIndex ?? 0) + 1));
+  return `第 ${current} / ${total} 页`;
+});
 const positionText = computed(() =>
   props.totalChapters > 0 ? `${props.chapterIndex + 1} / ${props.totalChapters}` : "0 / 0",
+);
+const autoFlipText = computed(() => {
+  if (!props.paginated || !props.autoFlipActive) return "";
+  if (props.autoFlipPaused) return "自动已暂停";
+  if (props.autoFlipWaiting) return "即将翻章";
+  return `自动 ${props.autoFlipRemainingSec ?? 0}s`;
+});
+const autoFlipWidth = computed(
+  () => `${(Math.min(1, Math.max(0, props.autoFlipProgress ?? 0)) * 100).toFixed(2)}%`,
 );
 </script>
 
 <template>
   <footer class="status-bar">
+    <div
+      v-if="paginated && autoFlipActive"
+      class="auto-flip-line"
+      :style="{ width: autoFlipWidth }"
+      aria-hidden="true"
+    />
+
     <div class="status-nav">
       <button
         type="button"
         class="status-btn"
         :disabled="!hasPrev"
-        title="上一章 (←)"
+        :title="paginated ? '上一章' : '上一章 (←)'"
         @click="emit('prevChapter')"
       >
         <ChevronLeft :size="13" :stroke-width="1.6" />
@@ -42,7 +73,7 @@ const positionText = computed(() =>
         type="button"
         class="status-btn"
         :disabled="!hasNext"
-        title="下一章 (→)"
+        :title="paginated ? '下一章' : '下一章 (→)'"
         @click="emit('nextChapter')"
       >
         <span>下一章</span>
@@ -55,15 +86,33 @@ const positionText = computed(() =>
     </div>
 
     <div class="status-meta">
+      <template v-if="autoFlipText">
+        <span class="status-auto">{{ autoFlipText }}</span>
+        <span class="status-dot">·</span>
+      </template>
+      <template v-if="pageText">
+        <span>{{ pageText }}</span>
+        <span class="status-dot">·</span>
+      </template>
       <span>{{ positionText }}</span>
       <span class="status-dot">·</span>
       <span>{{ percentText }}</span>
+      <button
+        type="button"
+        class="status-btn status-mini-btn"
+        title="摸鱼小窗 (Alt+M)"
+        aria-label="进入小窗模式"
+        @click="emit('toggleMini')"
+      >
+        <PictureInPicture2 :size="12" :stroke-width="1.6" />
+      </button>
     </div>
   </footer>
 </template>
 
 <style scoped>
 .status-bar {
+  position: relative;
   display: flex;
   align-items: center;
   gap: 16px;
@@ -74,6 +123,15 @@ const positionText = computed(() =>
   color: var(--text-muted);
   font-size: 11.5px;
   flex-shrink: 0;
+}
+
+.auto-flip-line {
+  position: absolute;
+  left: 0;
+  top: -1px;
+  height: 1.5px;
+  background-color: var(--accent);
+  pointer-events: none;
 }
 
 .status-nav {
@@ -116,9 +174,20 @@ const positionText = computed(() =>
 }
 
 .status-meta {
+  display: inline-flex;
+  align-items: center;
   flex-shrink: 0;
   font-variant-numeric: tabular-nums;
   color: var(--text-secondary);
+}
+
+.status-mini-btn {
+  margin-left: 8px;
+  padding: 0 4px;
+}
+
+.status-auto {
+  color: var(--accent);
 }
 
 .status-dot {

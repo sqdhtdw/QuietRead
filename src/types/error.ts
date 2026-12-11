@@ -29,3 +29,11 @@ export interface ImportProgressEvent {
 export interface TrayPinEvent {
   alwaysOnTop: boolean;
 }
+
+export interface LibraryUpdatedEvent {
+  bookId: string;
+  title: string;
+  action: "imported" | "updated" | "up_to_date" | "batch";
+  totalChapters: number;
+  source: "watch_folder" | "watch_scan" | "provider";
+}

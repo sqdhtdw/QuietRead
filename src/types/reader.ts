@@ -33,6 +33,59 @@ export interface CreateBookmarkPayload {
   note?: string | null;
 }
 
+export interface DailyReadingStat {
+  date: string;
+  durationSeconds: number;
+  chaptersRead: number;
+}
+
+export interface ReadingStatsSummary {
+  todaySeconds: number;
+  totalSeconds: number;
+  currentStreakDays: number;
+  finishedBooksCount: number;
+  last14Days: DailyReadingStat[];
+}
+
+export type HighlightColor = "amber" | "sage" | "rose";
+
+export interface BookHighlight {
+  id: string;
+  bookId: string;
+  chapterIndex: number;
+  quoteText: string;
+  prefixContext: string;
+  suffixContext: string;
+  color: HighlightColor;
+  note: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface CreateHighlightPayload {
+  bookId: string;
+  chapterIndex: number;
+  quoteText: string;
+  prefixContext: string;
+  suffixContext: string;
+  color: HighlightColor;
+  note?: string | null;
+}
+
+export interface DailyReadingStat {
+  date: string;
+  durationSeconds: number;
+  chaptersRead: number;
+}
+
+export interface ReadingStatsSummary {
+  todaySeconds: number;
+  totalSeconds: number;
+  currentStreakDays: number;
+  finishedBooksCount: number;
+  last14Days: DailyReadingStat[];
+}
+
 export interface SearchQuery {
   bookId: string;
   keyword: string;

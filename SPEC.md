@@ -7,7 +7,7 @@
 ## 1. 项目定位与实测基准环境
 
 ### 1.1 产品定位
-- **项目名称**：QuietRead（当前版本：`1.0.1`）
+- **项目名称**：QuietRead（当前版本：`1.1.0`）
 - **目标平台**：Windows 10 / Windows 11（x86_64，WebView2）
 - **核心理念**：参考 **Typora** 与 **Apple Books**，打造安静、克制、高留白、低干扰的轻量级本地小说阅读器，让正文始终处于视觉绝对中心，同时兼顾大体积 TXT（数十 MB、上万章）与标准 EPUB 图文书的流畅阅读。
 - **数据原则**：本地优先、离线可读；个人书库、缓存与 SQLite 数据库仅存于本机应用数据目录，严禁上传或纳入 Git 版本控制（仅应用内更新按需请求 GitHub Releases 公开清单）。
@@ -52,8 +52,11 @@
 | `serde` / `serde_json` | IPC DTO、配置表 JSON 序列化与反序列化 |
 | `thiserror` | 统一后端错误类型定义，映射为结构化 `CommandError` |
 | `sha2` | 计算导入文件 SHA-256 哈希，用于去重与生成稳定 `book_id` |
-| `percent-encoding` | EPUB 内部 href 与自定义协议 URL 编解码 |
-| `windows-sys` | 仅启用最小 Windows API 特性：`Win32_Foundation`、`Win32_Graphics_Gdi`（枚举系统字体 `EnumFontFamiliesExW`）、`Win32_UI_WindowsAndMessaging`（整窗透明度 `SetLayeredWindowAttributes`） |
+| `percent-encoding` | EPUB 内部 href、自定义协议 URL 与 Provider 下载路径段编解码 |
+| `reqwest` (0.13) | 复用 `tauri-plugin-updater` 既有 `rustls` TLS 栈（`json` / `stream`），用于外部书籍来源本地 HTTP 桥接 |
+| `futures-util` (0.3) | 流式读取外部下载器成品文件响应体落盘 |
+| `notify` (8) | Windows 原生 `ReadDirectoryChangesW` 非递归目录监听（Watch Folder） |
+| `windows-sys` | 仅启用最小 Windows API 特性：`Win32_Foundation`、`Win32_Graphics_Gdi`（字体枚举）、`Win32_UI_WindowsAndMessaging`（整窗透明度）、`Win32_Security_Cryptography`（DPAPI 凭据静态加密）、`Win32_System_JobObjects` / `Win32_System_Threading`（托管子进程随宿主退出自动终止） |
 
 ### 2.3 窗口与安全配置（`src-tauri/tauri.conf.json` 要点）
 - 主窗口 `label` 固定为 `"main"`，初始配置：`decorations: false`（自定义极简无边框标题栏）、`shadow: true`（保留 Windows 原生边缘微阴影与窗口吸附）、`resizable: true`、`width: 1120`、`height: 760`、`minWidth: 680`、`minHeight: 480`、`visible: false`（待首帧主题 CSS 与窗口尺寸应用完毕后再由前端/启动钩子显示，避免启动白屏闪烁）。
@@ -223,7 +226,7 @@ com.quietread.app/
   - `db_path: PathBuf`
   - `write_conn: Mutex<Connection>`：所有写操作（导入入库、进度保存、书签/标签/净化规则/配置变更）通过 `with_write` / `with_transaction` 串行化，彻底消除多线程写锁冲突。
   - 轻量只读查询通过独立 `read_conn: Mutex<Connection>`（`SQLITE_OPEN_READ_ONLY`）执行；耗时后台任务（全文检索、后台重解析）在 `tokio::task::spawn_blocking` 内按需打开短期只读连接，充分利用 WAL 模式实现**读写并发互不阻塞**。
-- Schema 迁移：基于 `PRAGMA user_version` 在应用启动时于事务内顺序执行增量迁移（当前目标版本 `user_version = 1`），并幂等写入内置默认净化规则与默认配置。
+- Schema 迁移：基于 `PRAGMA user_version` 在应用启动与备份恢复时于事务内顺序执行增量迁移（当前目标版本 `user_version = 3`：`v2` 为 `books` 表幂等新增 `external_source_key TEXT` 列及非空部分唯一索引 `idx_books_external_source_key`；`v3` 幂等新增 `book_highlights` 表及 `(book_id, chapter_index)` 索引、`daily_reading_stats` 表，并保持 `REQUIRED_TABLES` 为核心 8 表以兼容旧备份导入升级），并幂等写入内置默认净化规则与默认配置。
 
 ### 3.6 系统集成设计
 - **单实例与文件关联打开**：
@@ -255,6 +258,10 @@ com.quietread.app/
   - 首屏显示完成约 1.5 秒后在后台静默检查更新（超时 10 秒）；离线、超时或暂无可用 Release 时静默忽略，不打扰阅读。
   - 若远端版本高于当前版本且不等于 `app_settings.ignoredUpdateVersion`，弹出极简更新提示弹窗 `UpdateDialog.vue`（纯文本展示更新说明，无渐变/重阴影/Emoji）；用户可选择「立即更新」（清空 `ignoredUpdateVersion`、展示实时下载进度与百分比、下载期锁定关闭，安装完成后调用 `restart_app` 兜底重启）、「跳过此版本」（写入 `ignoredUpdateVersion` 持久化）或「稍后再说」（仅关闭本次弹窗）。
   - 系统设置弹窗「关于与更新」区域支持手动检查更新，无视 `ignoredUpdateVersion` 限制；已是最新版本或网络异常时在行内给出温和提示。
+- **连载同书覆盖追更、监听目录与可插拔 `BookProvider` 桥接**：
+  - `import_or_update_book` 支持按 `external_source_key`（优先）或原文件路径（监听目录场景，大小写不敏感）匹配既有书籍：哈希一致返回 `up_to_date`；哈希变化时先在临时缓存完成转码/校验再原子替换（支持 `epub` ↔ `txt` 跨格式覆盖与失败回滚），保持 `book_id` 主键不变并复用章节替换与进度重映射逻辑，完整保留阅读进度、书签、标签、置顶状态、自定义元信息、排版/繁简/分章覆盖规则及既有封面。
+  - **监听文件夹（Watch Folder）**：由 `WatchFolderManager` 非递归监听用户选定目录顶层 `.txt`/`.epub` 文件的新增与修改，忽略 `.crdownload` / `.part` / `.tmp` 等临时下载后缀与隐藏文件，经 `1200ms` 防抖及两次大小/`mtime`/可读性稳定采样后自动入库或覆盖追更；支持配置变更/备份恢复后热启停及 `scan_watch_folder` 手动扫描。
+  - **可插拔 `BookProvider`（首批 `TomatoProvider`）**：严禁捆绑第三方二进制。支持 `managed`（按需绑定 `127.0.0.1:<空闲端口>`，以 `--server --data-dir <app_data>/tomato-bridge` 与同目录 `current_dir` 无黑框 `CREATE_NO_WINDOW` 启动，绑定 Win32 Job Object `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` 杜绝崩溃/强杀残留，复用前通过 `try_wait()` 检测存活并在意外退出时清理旧句柄/Job/会话后自动重启，同时在 `RunEvent::Exit`、托盘退出及 `restart_app` 时主动回收）与 `external`（连接已有 Web 服务，经 `POST /api/login` 缓存 `tomato_session` Cookie 并在 `401` 时重试一次）。发起任务前通过 `POST /api/config` 对齐单文件 `novel_format`（外部不可写时温和提示或阻断散章模式）；`ProviderManager` 维护本地 FIFO 串行队列化解上游单活跃任务 `429` 限制；轮询中自动应答 `book_name_options` / `format_options` 防阻塞；任务完成后依据服务端同源时钟 `JobInfo.created_ms - 2000ms` 对比 `/api/library` 文件 `modified_ms` 定位成品并经 `/download/*path` 流式落盘至 `<app_data>/tmp-imports/<stamp>/` 自动入库后清理。
 
 ---
 
@@ -299,14 +306,18 @@ com.quietread.app/
 - 正文 DOM 仅渲染当前章节；内存侧仅缓存至多 3 章（上一章、当前章、下一章）DTO 以实现近零延迟切章。
 
 ### 4.5 核心键盘快捷键（阅读视图）
-- `ArrowLeft` / `ArrowRight`：上一章 / 下一章（输入框聚焦时禁用）
-- `PageUp` / `PageDown` / `Space` / `Shift+Space`：向上/向下翻屏
+- `ArrowLeft` / `ArrowRight`：上下滚动模式下为上一章 / 下一章；左右翻页模式下为上一页 / 下一页（跨章自动衔接上一章末页 / 下一章第 1 页；输入框聚焦时禁用）
+- `PageUp` / `PageDown` / `Shift+Space`：向上 / 向下翻屏（翻页模式下为上一页 / 下一页）
+- `Space`：未开启自动阅读时向下翻屏/翻页；已开启自动阅读微条时一键暂停 / 继续
+- `A`：一键开启 / 暂停自动阅读（滚动模式为亚像素累加平滑滚屏，翻页模式为定时自动翻页）
+- `ArrowUp` / `ArrowDown`：仅在自动阅读激活时微调并防抖持久化数值（滚动模式 `±5 px/s`，翻页模式 `±1 s`）
 - `Ctrl+T`：切换目录抽屉
 - `Ctrl+F`：打开书内全文检索抽屉并聚焦输入框
-- `Ctrl+B`：在当前滚动位置添加书签（或打开书签提示）
-- `Ctrl+,`：切换排版外观面板
+- `Ctrl+B`：在当前位置添加书签（书签抽屉支持「书签 / 标注」双 Tab 切换管理）
+- `Ctrl+,`：切换排版外观面板（含「上下滚动 / 单栏翻页 / 双栏翻页」模式切换与「跟随系统深浅色」开关）
+- `Alt+M`：一键进入 / 退出极简「摸鱼小窗」模式（临时放宽最小尺寸至 `280×160`、双栏自动单栏、顶部悬停浮现拖拽与还原细栏，退出阅读页自动还原，小窗态关闭应用不覆写普通窗口默认配置）
 - `F11`：切换全屏阅读
-- `Esc`：依次关闭最顶层弹窗/抽屉 → 退出全屏 → 保持阅读态
+- `Esc`：依次关闭划词/批注浮层 → 最顶层弹窗/抽屉 → 退出全屏 → 保持阅读态
 
 ---
 
@@ -338,6 +349,7 @@ QuietRead/
 │   │   ├── book.ts                   # BookSummary / BookDetail / Tag / ChapterMeta / ChapterContent
 │   │   ├── reader.ts                 # ReadingProgress / Bookmark / SearchMatch / SearchResult
 │   │   ├── purify.ts                 # PurifyRule / PurifyTestResult
+│   │   ├── provider.ts               # BookProvider DTO、任务状态与监听扫描汇总类型
 │   │   ├── settings.ts               # AppSettings / ThemeId / ZhConvertMode / SystemFont
 │   │   └── error.ts                  # CommandError 与 IPC 事件载荷类型
 │   ├── api/
@@ -346,12 +358,14 @@ QuietRead/
 │   │   ├── tags.ts                   # 标签 CRUD 与书籍打标
 │   │   ├── reader.ts                 # 章节目录、正文读取、进度、书签、检索
 │   │   ├── purify.ts                 # 净化规则 CRUD、测试与重应用
+│   │   ├── provider.ts               # 监听目录扫描与外部书籍来源桥接 API 封装
 │   │   ├── system.ts                 # 配置、系统字体、透明度、老板键、应用信息、重启
 │   │   └── updater.ts                # @tauri-apps/plugin-updater 检查更新封装
 │   ├── stores/
 │   │   ├── settings.ts               # 全局设置与 CSS 变量实时同步
 │   │   ├── library.ts                # 书架列表、标签筛选、搜索、导入队列状态
 │   │   ├── reader.ts                 # 当前阅读书籍、相邻下一章单章预取缓存、目录、进度、书签、抽屉状态
+│   │   ├── provider.ts               # 外部搜书、按需详情预览与下载队列状态
 │   │   ├── updater.ts                # 自动更新检查、跳过版本与下载进度状态
 │   │   └── toast.ts                  # 极简轻量 Toast 消息队列
 │   ├── composables/
@@ -368,8 +382,9 @@ QuietRead/
 │   │   ├── library/
 │   │   │   ├── TagFilterBar.vue      # 单行极简状态与标签筛选条
 │   │   │   ├── BookCard.vue          # 书卷感单书封面与 2px 进度线
-│   │   │   ├── BookContextMenu.vue   # 右键操作菜单
-│   │   │   └── BookMetaDialog.vue    # 编辑书名/作者/分章正则/标签弹窗
+│   │   │   ├── BookContextMenu.vue   # 右键操作菜单（支持外部来源书籍「更新连载」）
+│   │   │   ├── BookMetaDialog.vue    # 编辑书名/作者/分章正则/标签弹窗
+│   │   │   └── BookSearchDialog.vue  # 极简外部搜书与串行下载队列弹窗
 │   │   ├── reader/
 │   │   │   ├── ReaderTopBar.vue      # 顶部按需显隐阅读工具栏
 │   │   │   ├── ReaderStatusBar.vue   # 底部极细静默章节与进度条
@@ -401,6 +416,9 @@ QuietRead/
         ├── error.rs                  # AppError 枚举与 CommandError 序列化
         ├── state.rs                  # AppState（数据路径、DbManager、取消令牌、待打开队列）
         ├── protocol.rs               # quietread:// 自定义协议（EPUB 插图与封面安全分发）
+        ├── provider/
+        │   ├── mod.rs                # BookProvider trait、领域模型与本地 FIFO 串行队列
+        │   └── tomato.rs             # Tomato-Novel-Downloader 本地托管与 Web 桥接实现
         ├── db/
         │   ├── mod.rs                # DbManager（WAL + busy_timeout + 读写连接管理）
         │   ├── migrations.rs         # user_version 增量迁移与内置默认数据
@@ -424,12 +442,15 @@ QuietRead/
         │   ├── mod.rs
         │   ├── fonts.rs              # Windows GDI EnumFontFamiliesExW 字体枚举
         │   ├── opacity.rs            # Windows SetLayeredWindowAttributes 整窗透明度
+        │   ├── secret.rs             # Windows DPAPI 本地敏感凭据加解密与降级处理
         │   ├── shortcut.rs           # 全局老板键解析、注册与显示/隐藏切换
         │   ├── single_instance.rs    # 命令行书籍路径提取与唤醒派发
-        │   └── tray.rs               # 系统托盘构建与事件处理
+        │   ├── tray.rs               # 系统托盘构建与事件处理
+        │   └── watcher.rs            # Watch Folder 非递归防抖目录监听与手动扫描
         └── commands/
             ├── mod.rs
             ├── books.rs
+            ├── provider.rs
             ├── tags.rs
             ├── reader.rs
             ├── purify.rs
@@ -438,7 +459,7 @@ QuietRead/
 
 ---
 
-## 6. SQLite 表结构设计（Schema v1）
+## 6. SQLite 表结构设计（Schema v3）
 
 时间字段统一采用 **UTC 毫秒 Unix 时间戳（`INTEGER`）**；布尔值采用 `INTEGER`（`0` / `1`）。
 
@@ -464,13 +485,16 @@ CREATE TABLE IF NOT EXISTS books (
     is_pinned             INTEGER NOT NULL DEFAULT 0 CHECK (is_pinned IN (0, 1)),
     last_read_at          INTEGER,                       -- 最近阅读时间，未读为 NULL
     added_at              INTEGER NOT NULL,
-    updated_at            INTEGER NOT NULL
+    updated_at            INTEGER NOT NULL,
+    external_source_key   TEXT                           -- 可选外部来源唯一键（如 tomato:<book_id>）
 );
 
 CREATE INDEX IF NOT EXISTS idx_books_shelf_order
     ON books (is_pinned DESC, COALESCE(last_read_at, added_at) DESC);
 CREATE INDEX IF NOT EXISTS idx_books_status
     ON books (reading_status);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_books_external_source_key
+    ON books (external_source_key) WHERE external_source_key IS NOT NULL;
 
 -- 2. 分类标签表
 CREATE TABLE IF NOT EXISTS tags (
@@ -565,6 +589,32 @@ CREATE TABLE IF NOT EXISTS app_settings (
     value       TEXT NOT NULL,                           -- JSON 编码值
     updated_at  INTEGER NOT NULL
 );
+
+-- 9. 划词高亮与笔记表（v3 新增）
+CREATE TABLE IF NOT EXISTS book_highlights (
+    id              TEXT PRIMARY KEY,                    -- 24 位小写十六进制哈希标识
+    book_id         TEXT NOT NULL,
+    chapter_index   INTEGER NOT NULL,
+    quote_text      TEXT NOT NULL,
+    prefix_context  TEXT NOT NULL DEFAULT '',
+    suffix_context  TEXT NOT NULL DEFAULT '',
+    color           TEXT NOT NULL DEFAULT 'amber' CHECK (color IN ('amber', 'sage', 'rose')),
+    note            TEXT NOT NULL DEFAULT '',
+    created_at      INTEGER NOT NULL,
+    updated_at      INTEGER NOT NULL,
+    FOREIGN KEY (book_id) REFERENCES books(id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_book_highlights_book_chapter
+    ON book_highlights (book_id, chapter_index);
+
+-- 10. 每日阅读统计表（v3 预建，供后续统计模块复用）
+CREATE TABLE IF NOT EXISTS daily_reading_stats (
+    stat_date         TEXT PRIMARY KEY,                  -- YYYY-MM-DD
+    duration_seconds  INTEGER NOT NULL DEFAULT 0,
+    chapters_read     INTEGER NOT NULL DEFAULT 0,
+    updated_at        INTEGER NOT NULL
+);
 ```
 
 ### `app_settings` 默认键集合（反序列化映射为 `AppSettings`）
@@ -581,6 +631,16 @@ CREATE TABLE IF NOT EXISTS app_settings (
 | `pagePaddingX` | `number` | `48` | 页面水平安全留白（px，范围 `16`～`120`） |
 | `zhConvert` | `"none" \| "t2s" \| "s2t"` | `"none"` | 全局默认繁简转换模式 |
 | `fixLineBreaks` | `boolean` | `false` | 导入/重清洗 TXT 时是否合并非句末硬换行 |
+| `readingMode` | `"scroll" \| "paginated-single" \| "paginated-dual"` | `"scroll"` | 阅读模式（恢复默认排版时重置为 `"scroll"`） |
+| `autoScrollSpeed` | `number` | `48` | 自动滚屏速度（px/s，范围 `15`～`240`） |
+| `autoFlipIntervalSec` | `number` | `8` | 翻页模式定时自动翻页间隔（秒，范围 `2`～`60`） |
+| `followSystemTheme` | `boolean` | `false` | 是否跟随 Windows 系统深浅色自动切换主题（手动点选主题色块自动关闭） |
+| `dayTheme` | `"paper" \| "sepia" \| "sage"` | `"paper"` | 跟随系统深浅色时的日间偏好纸色 |
+| `nightTheme` | `"paper" \| "sepia" \| "sage" \| "ink"` | `"ink"` | 跟随系统深浅色时的夜间主题 |
+| `miniWindowWidth` | `number` | `420` | 摸鱼小窗记忆逻辑宽度（px，范围 `280`～`900`，拖拽小窗后 400ms 防抖保存） |
+| `miniWindowHeight` | `number` | `260` | 摸鱼小窗记忆逻辑高度（px，范围 `160`～`720`，拖拽小窗后 400ms 防抖保存） |
+| `miniWindowOpacity` | `number` | `90` | 摸鱼小窗不透明度（百分比，范围 `30`～`100`） |
+| `miniWindowAlwaysOnTop` | `boolean` | `true` | 进入摸鱼小窗时是否置顶显示 |
 | `windowOpacity` | `number` | `1.0` | 主窗口不透明度（范围 `0.35`～`1.0`） |
 | `alwaysOnTop` | `boolean` | `false` | 启动时窗口置顶偏好 |
 | `closeBehavior` | `"exit" \| "tray"` | `"exit"` | 点击关闭按钮行为 |
@@ -589,6 +649,13 @@ CREATE TABLE IF NOT EXISTS app_settings (
 | `autoRestoreLastBook` | `boolean` | `false` | 启动时是否直接恢复上次阅读书籍 |
 | `lastBookId` | `string \| null` | `null` | 上次打开的书籍 ID |
 | `ignoredUpdateVersion` | `string` | `""` | 用户选择「跳过此版本」记录的远端版本号（空串表示未跳过） |
+| `watchFolderEnabled` | `boolean` | `false` | 是否启用监听文件夹自动入库与追更 |
+| `watchFolderPath` | `string` | `""` | 自动监听的本地目录路径（仅监听顶层目录） |
+| `tomatoBridgeMode` | `"managed" \| "external"` | `"managed"` | 番茄下载器桥接模式（托管按需启动 / 连接已有服务） |
+| `tomatoExePath` | `string` | `""` | 托管模式下本机 `Tomato-Novel-Downloader.exe` 路径 |
+| `tomatoServerUrl` | `string` | `"http://127.0.0.1:18423"` | 外部模式下下载器 Web 服务基础地址 |
+| `tomatoPassword` | `string` | `""` | 外部模式可选访问密码（Windows DPAPI `dpapi_hex:` 静态加密落盘，导出备份自动清除并 `VACUUM` 脱敏） |
+| `tomatoOutputFormat` | `"epub" \| "txt"` | `"epub"` | 下载前对齐的默认单文件输出格式 |
 
 ---
 
@@ -608,9 +675,9 @@ pub struct CommandError {
 
 ### 7.2 核心 DTO 概要（Rust → TS 统一 `camelCase`）
 - `BookQuery { status: Option<String>, tag_id: Option<i64>, keyword: Option<String>, sort_by: Option<String> }`（`sort_by`: `"recent" | "added" | "title"`）
-- `BookSummary { id, title, author, format, cover_url, total_chars, total_chapters, reading_status, is_pinned, current_chapter_index, read_percent, tag_ids, last_read_at, added_at }`
+- `BookSummary { id, title, author, format, cover_url, total_chars, total_chapters, reading_status, is_pinned, current_chapter_index, read_percent, tag_ids, last_read_at, added_at, external_source_key }`
 - `BookDetail { summary: BookSummary, description, source_path, source_encoding, file_size, chapter_rule_override, zh_convert_override, updated_at }`
-- `ImportItemResult { source_path, status: "imported" | "duplicate" | "failed", book: Option<BookSummary>, error: Option<String> }`
+- `ImportItemResult { source_path, status: "imported" | "updated" | "up_to_date" | "duplicate" | "failed", book: Option<BookSummary>, error: Option<String> }`
 - `BookMetaPatch { title: Option<String>, author: Option<String>, description: Option<String>, reading_status: Option<String>, chapter_rule_override: Option<Option<String>>, zh_convert_override: Option<Option<String>> }`
 - `ReparseResult { book: BookDetail, used_source_file: bool, notice: Option<String> }`
 - `TagItem { id, name, sort_order, book_count }`
@@ -638,6 +705,9 @@ pub struct CommandError {
 ```rust
 #[tauri::command]
 pub async fn import_books(app: AppHandle, state: State<'_, AppState>, paths: Vec<String>) -> Result<Vec<ImportItemResult>, CommandError>;
+
+#[tauri::command]
+pub async fn import_or_update_book(state: State<'_, AppState>, path: String, external_source_key: Option<String>, match_by_source_path: Option<bool>) -> Result<ImportItemResult, CommandError>;
 
 #[tauri::command]
 pub async fn get_books(state: State<'_, AppState>, query: BookQuery) -> Result<Vec<BookSummary>, CommandError>;
@@ -712,10 +782,28 @@ pub async fn update_bookmark_note(state: State<'_, AppState>, bookmark_id: i64, 
 pub async fn delete_bookmark(state: State<'_, AppState>, bookmark_id: i64) -> Result<(), CommandError>;
 
 #[tauri::command]
+pub async fn list_book_highlights(state: State<'_, AppState>, book_id: String) -> Result<Vec<BookHighlight>, CommandError>;
+
+#[tauri::command]
+pub async fn create_book_highlight(state: State<'_, AppState>, payload: CreateHighlightPayload) -> Result<BookHighlight, CommandError>;
+
+#[tauri::command]
+pub async fn update_book_highlight(state: State<'_, AppState>, highlight_id: String, color: Option<String>, note: Option<String>) -> Result<BookHighlight, CommandError>;
+
+#[tauri::command]
+pub async fn delete_book_highlight(state: State<'_, AppState>, highlight_id: String) -> Result<(), CommandError>;
+
+#[tauri::command]
 pub async fn search_book(state: State<'_, AppState>, query: SearchQuery) -> Result<SearchResult, CommandError>;
 
 #[tauri::command]
 pub async fn cancel_book_search(state: State<'_, AppState>) -> Result<(), CommandError>;
+
+#[tauri::command]
+pub async fn record_reading_heartbeat(state: State<'_, AppState>, delta_seconds: i64, chapters_delta: i64) -> Result<(), CommandError>;
+
+#[tauri::command]
+pub async fn get_reading_stats(state: State<'_, AppState>) -> Result<ReadingStatsSummary, CommandError>;
 ```
 
 #### D. 广告净化规则（`commands/purify.rs`）
@@ -757,6 +845,9 @@ pub async fn list_system_fonts() -> Result<Vec<SystemFont>, CommandError>;
 pub async fn set_window_opacity(window: WebviewWindow, state: State<'_, AppState>, opacity: f64) -> Result<f64, CommandError>;
 
 #[tauri::command]
+pub fn set_mini_window_mode(window: WebviewWindow, state: State<'_, AppState>, enabled: bool) -> Result<bool, CommandError>;
+
+#[tauri::command]
 pub async fn set_boss_key(app: AppHandle, state: State<'_, AppState>, enabled: bool, shortcut: String) -> Result<(), CommandError>;
 
 #[tauri::command]
@@ -772,12 +863,41 @@ pub async fn import_backup(state: State<'_, AppState>, src_path: String) -> Resu
 pub fn restart_app(app: AppHandle);
 ```
 
+#### F. 监听目录与外部书籍来源桥接（`commands/provider.rs`）
+```rust
+#[tauri::command]
+pub async fn scan_watch_folder(app: AppHandle, state: State<'_, AppState>) -> Result<WatchScanSummary, CommandError>;
+
+#[tauri::command]
+pub fn provider_list(state: State<'_, AppState>) -> Vec<ProviderInfo>;
+
+#[tauri::command]
+pub async fn provider_check_status(state: State<'_, AppState>, provider_id: Option<String>) -> Result<ProviderStatus, CommandError>;
+
+#[tauri::command]
+pub async fn provider_search_books(state: State<'_, AppState>, provider_id: Option<String>, keyword: String) -> Result<Vec<SearchBookItem>, CommandError>;
+
+#[tauri::command]
+pub async fn provider_get_book_preview(state: State<'_, AppState>, provider_id: Option<String>, book_id: String) -> Result<BookDetailPreview, CommandError>;
+
+#[tauri::command]
+pub async fn provider_start_download(app: AppHandle, state: State<'_, AppState>, provider_id: Option<String>, book_id: String, title_hint: Option<String>, author_hint: Option<String>) -> Result<DownloadJob, CommandError>;
+
+#[tauri::command]
+pub async fn provider_cancel_download(app: AppHandle, state: State<'_, AppState>, job_id: String) -> Result<(), CommandError>;
+
+#[tauri::command]
+pub fn provider_list_jobs(state: State<'_, AppState>, provider_id: Option<String>) -> Vec<DownloadJob>;
+```
+
 ### 7.4 后端 → 前端事件约定
 | 事件名 | 载荷类型 | 触发时机 |
 | --- | --- | --- |
 | `app://open-files` | `{ paths: string[] }` | 单实例拦截到二次启动传入的 `.txt` / `.epub` 文件路径 |
 | `app://import-progress` | `{ current: number, total: number, fileName: string, stage: "hashing" \| "normalizing" \| "indexing" \| "done" }` | 批量导入或大文件解析阶段进度上报 |
 | `app://tray-toggle-pin` | `{ alwaysOnTop: boolean }` | 用户从系统托盘菜单切换窗口置顶时同步 UI 图标 |
+| `app://library-updated` | `{ bookId: string, title: string, action: "imported" \| "updated" \| "up_to_date" \| "batch", totalChapters: number, source: "watch_folder" \| "watch_scan" \| "provider" }` | 监听目录或外部下载器完成入库/追更后通知刷新书架与当前阅读书籍 |
+| `app://provider-job-updated` | `DownloadJob` | 本地串行下载队列任务排队、进度变化、导入或终态更新 |
 
 ---
 

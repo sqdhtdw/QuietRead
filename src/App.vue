@@ -8,10 +8,18 @@ import ToastHost from "@/components/layout/ToastHost.vue";
 import UpdateDialog from "@/components/settings/UpdateDialog.vue";
 import { useFileDrop } from "@/composables/useFileDrop";
 import { libraryStore } from "@/stores/library";
+import { providerStore } from "@/stores/provider";
 import { readerStore } from "@/stores/reader";
 import { settingsStore } from "@/stores/settings";
+import { toastStore } from "@/stores/toast";
 import { updaterStore } from "@/stores/updater";
-import type { ImportProgressEvent, OpenFilesEvent, TrayPinEvent } from "@/types";
+import type {
+  DownloadJob,
+  ImportProgressEvent,
+  LibraryUpdatedEvent,
+  OpenFilesEvent,
+  TrayPinEvent,
+} from "@/types";
 import LibraryView from "@/views/LibraryView.vue";
 import ReaderView from "@/views/ReaderView.vue";
 
@@ -54,13 +62,39 @@ const { isDragging } = useFileDrop((paths) => {
   void handleIncomingExternalFiles(paths, false);
 });
 
-onMounted(async () => {
-  await settingsStore.load();
+const SETTINGS_SHOW_TIMEOUT_MS = 3000;
 
+async function waitForSettingsBeforeShow() {
+  let timer: number | null = null;
   try {
-    await getCurrentWindow().show();
+    await Promise.race([
+      settingsStore.load(),
+      new Promise<void>((resolve) => {
+        timer = window.setTimeout(() => {
+          timer = null;
+          resolve();
+        }, SETTINGS_SHOW_TIMEOUT_MS);
+      }),
+    ]);
   } catch {
-    // 忽略非 Tauri 环境
+    // settingsStore.load 内部已兜底；此处防止意外异常阻断窗口显示
+  } finally {
+    if (timer !== null) {
+      window.clearTimeout(timer);
+    }
+  }
+}
+
+onMounted(async () => {
+  settingsStore.initSystemThemeListener();
+  try {
+    await waitForSettingsBeforeShow();
+  } finally {
+    try {
+      await getCurrentWindow().show();
+    } catch {
+      // 忽略非 Tauri 环境
+    }
   }
 
   scheduleSilentUpdateCheck();
@@ -81,6 +115,39 @@ onMounted(async () => {
         settingsStore.syncAlwaysOnTop(event.payload.alwaysOnTop);
       }),
     );
+    unlisteners.push(
+      await listen<{ width: number; height: number }>("app://mini-window-resized", (event) => {
+        settingsStore.syncMiniWindowSize(event.payload.width, event.payload.height);
+      }),
+    );
+    unlisteners.push(
+      await listen<LibraryUpdatedEvent>("app://library-updated", (event) => {
+        const payload = event.payload;
+        void libraryStore.fetchBooks();
+        void libraryStore.refreshExternalKeys();
+        if (
+          activeView.value === "reader" &&
+          payload.bookId &&
+          readerStore.state.book?.summary.id === payload.bookId
+        ) {
+          void readerStore.reloadCurrentBook();
+        }
+        if (payload.source !== "watch_scan") {
+          if (payload.action === "imported") {
+            const prefix = payload.source === "watch_folder" ? "监听目录已自动导入" : "已下载并导入";
+            toastStore.success(`${prefix}《${payload.title}》`);
+          } else if (payload.action === "updated") {
+            toastStore.success(`《${payload.title}》已更新连载（共 ${payload.totalChapters} 章）`);
+          }
+        }
+      }),
+    );
+    unlisteners.push(
+      await listen<DownloadJob>("app://provider-job-updated", (event) => {
+        providerStore.handleJobEvent(event.payload);
+      }),
+    );
+    void providerStore.refreshJobs();
   } catch {
     // 忽略非 Tauri 环境
   }
@@ -95,9 +162,13 @@ onMounted(async () => {
     // 忽略读取待打开队列异常
   }
 
-  const { autoRestoreLastBook, lastBookId } = settingsStore.state.data;
-  if (autoRestoreLastBook && lastBookId) {
-    await openBookInReader(lastBookId);
+  try {
+    const { autoRestoreLastBook, lastBookId } = settingsStore.state.data;
+    if (autoRestoreLastBook && lastBookId) {
+      await openBookInReader(lastBookId);
+    }
+  } catch {
+    // 忽略恢复上次阅读书籍失败，保持书架可见
   }
 });
 

@@ -1,43 +1,101 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { getCurrentWindow } from "@tauri-apps/api/window";
+import { Maximize2 } from "lucide-vue-next";
+import { formatApiError } from "@/api/client";
+import { applyPurifyRulesToBook, savePurifyRule } from "@/api/purify";
+import { setMiniWindowMode } from "@/api/system";
 import AppearanceDrawer from "@/components/reader/AppearanceDrawer.vue";
+import AutoReadBar from "@/components/reader/AutoReadBar.vue";
 import BookmarkDrawer from "@/components/reader/BookmarkDrawer.vue";
 import ImageLightbox from "@/components/reader/ImageLightbox.vue";
-import ReaderCanvas from "@/components/reader/ReaderCanvas.vue";
+import ReaderCanvas, { type PageStatePayload } from "@/components/reader/ReaderCanvas.vue";
 import ReaderStatusBar from "@/components/reader/ReaderStatusBar.vue";
 import ReaderTopBar from "@/components/reader/ReaderTopBar.vue";
 import SearchDrawer from "@/components/reader/SearchDrawer.vue";
+import SelectionToolbar from "@/components/reader/SelectionToolbar.vue";
 import TocDrawer from "@/components/reader/TocDrawer.vue";
 import TtsControlBar from "@/components/reader/TtsControlBar.vue";
 import PurifyRuleDrawer from "@/components/settings/PurifyRuleDrawer.vue";
+import { useAutoRead } from "@/composables/useAutoRead";
 import { useReaderShortcuts } from "@/composables/useReaderShortcuts";
-import { useScrollProgress } from "@/composables/useScrollProgress";
+import { useReadingTracker } from "@/composables/useReadingTracker";
+import { useScrollProgress, type ScrollSnapshot } from "@/composables/useScrollProgress";
 import { useTts } from "@/composables/useTts";
 import { readerStore } from "@/stores/reader";
 import { settingsStore } from "@/stores/settings";
-import type { BookmarkItem } from "@/types";
+import { toastStore } from "@/stores/toast";
+import { updaterStore } from "@/stores/updater";
+import type { BookHighlight, BookmarkItem, HighlightColor, PurifyScope } from "@/types";
+import { escapeRegexLiteral, type SelectionAnchor } from "@/utils/highlights";
 
 const TOP_TRIGGER_HEIGHT = 48;
+const MINI_TOP_TRIGGER_HEIGHT = 30;
 const SCROLLBAR_TRIGGER_WIDTH = 22;
 const IDLE_HIDE_MS = 2000;
 const LEAVE_TOP_HIDE_MS = 320;
+const SCROLL_SPEED_STEP = 5;
+const SCROLL_SPEED_MIN = 15;
+const SCROLL_SPEED_MAX = 240;
+const FLIP_INTERVAL_MIN = 2;
+const FLIP_INTERVAL_MAX = 60;
 
 const emit = defineEmits<{
   back: [];
 }>();
 
 const r = readerStore.state;
+const s = settingsStore.state;
 const canvasRef = ref<InstanceType<typeof ReaderCanvas> | null>(null);
 const scrollContainerRef = ref<HTMLElement | null>(null);
 
+const readingMode = computed(() => s.data.readingMode);
+const isPaginated = computed(() => readingMode.value !== "scroll");
+const layoutKey = computed(
+  () =>
+    `${s.data.fontFamily}|${s.data.fontSize}|${s.data.fontWeight}|${s.data.lineHeight}|${s.data.paragraphSpacing}|${s.data.firstLineIndent}`,
+);
+const pageIndex = ref(0);
+const totalPages = ref(1);
+
 const topBarRevealed = ref(true);
 const scrollbarRevealed = ref(false);
+const miniMode = ref(false);
+const miniBarRevealed = ref(false);
+let miniToggleBusy = false;
 let pointerInTopZone = false;
+let pointerInMiniTop = false;
 let pointerInScrollbarZone = false;
 let hideTimer: number | null = null;
+let miniBarTimer: number | null = null;
 let scrollbarTimer: number | null = null;
+let pendingSyncBottomRestore = false;
+let pagePersistTimer: number | null = null;
+let autoReadPatchTimer: number | null = null;
+let pendingAutoReadPatch: { autoScrollSpeed?: number; autoFlipIntervalSec?: number } = {};
+let lastSnapshot: ScrollSnapshot = { scrollRatio: 0, anchorSnippet: "" };
 
+// 划词工具条与已有高亮浮层状态
+const selectionAnchor = ref<SelectionAnchor | null>(null);
+const activeHighlightId = ref<string | null>(null);
+const highlightRect = ref<DOMRect | null>(null);
+const toolbarSticky = ref(false);
+const hasTextSelection = ref(false);
+const purifyingSelection = ref(false);
+const searchKeyword = ref("");
+const searchTriggerToken = ref(0);
+
+const currentChapterHighlights = computed(() =>
+  r.highlights.filter((item) => item.chapterIndex === r.chapterIndex),
+);
+const activeHighlight = computed<BookHighlight | null>(() => {
+  if (!activeHighlightId.value) return null;
+  return r.highlights.find((item) => item.id === activeHighlightId.value) ?? null;
+});
+
+const overlayBlocked = computed(
+  () => r.activeDrawer !== null || r.lightboxSrc !== null || updaterStore.state.dialogOpen,
+);
 const chromePinnedOpen = computed(
   () => r.activeDrawer !== null || r.lightboxSrc !== null || !r.chapter,
 );
@@ -45,6 +103,36 @@ const isTopBarVisible = computed(() => chromePinnedOpen.value || topBarRevealed.
 const isScrollbarHidden = computed(
   () => !chromePinnedOpen.value && !topBarRevealed.value && !scrollbarRevealed.value,
 );
+const wheelSwitchDisabled = computed(() => overlayBlocked.value || !r.chapter);
+
+const totalChapters = computed(() => r.book?.summary.totalChapters ?? 0);
+const hasPrev = computed(() => r.chapterIndex > 0);
+const hasNext = computed(() => totalChapters.value > 0 && r.chapterIndex + 1 < totalChapters.value);
+const currentChapterTitle = computed(
+  () => r.chapter?.title ?? r.chapters[r.chapterIndex]?.title ?? "",
+);
+
+function clearBrowserSelection() {
+  try {
+    window.getSelection()?.removeAllRanges();
+  } catch {
+    // 忽略选区清空异常
+  }
+  hasTextSelection.value = false;
+}
+
+function dismissSelectionUi() {
+  selectionAnchor.value = null;
+  activeHighlightId.value = null;
+  highlightRect.value = null;
+  toolbarSticky.value = false;
+}
+
+function handleSelectionCleared() {
+  if (!toolbarSticky.value && !activeHighlightId.value) {
+    selectionAnchor.value = null;
+  }
+}
 
 function clearHideTimer() {
   if (hideTimer !== null) {
@@ -60,6 +148,118 @@ function clearScrollbarTimer() {
   }
 }
 
+function clearMiniBarTimer() {
+  if (miniBarTimer !== null) {
+    window.clearTimeout(miniBarTimer);
+    miniBarTimer = null;
+  }
+}
+
+function scheduleHideMiniBar(delayMs = LEAVE_TOP_HIDE_MS) {
+  clearMiniBarTimer();
+  if (pointerInMiniTop) return;
+  miniBarTimer = window.setTimeout(() => {
+    miniBarTimer = null;
+    if (!pointerInMiniTop) {
+      miniBarRevealed.value = false;
+    }
+  }, delayMs);
+}
+
+async function handleToggleMiniWindow(explicit?: boolean) {
+  if (miniToggleBusy) return;
+  const target = explicit !== undefined ? explicit : !miniMode.value;
+  if (target === miniMode.value) return;
+
+  miniToggleBusy = true;
+  captureActiveSnapshot();
+  if (target) {
+    dismissSelectionUi();
+    clearBrowserSelection();
+    readerStore.closeDrawer();
+    r.lightboxSrc = null;
+  }
+  try {
+    const applied = await setMiniWindowMode(target);
+    miniMode.value = applied;
+    pointerInMiniTop = false;
+    clearMiniBarTimer();
+    miniBarRevealed.value = false;
+  } catch (err) {
+    toastStore.error(formatApiError(err, "切换小窗模式失败"));
+  } finally {
+    miniToggleBusy = false;
+  }
+}
+
+function cancelPaginatedPersist() {
+  if (pagePersistTimer !== null) {
+    window.clearTimeout(pagePersistTimer);
+    pagePersistTimer = null;
+  }
+}
+
+function captureActiveSnapshot(): ScrollSnapshot {
+  const snap = canvasRef.value?.captureSnapshot() ?? scrollTracker.captureSnapshot();
+  lastSnapshot = snap;
+  return snap;
+}
+
+function flushActiveProgress() {
+  if (isPaginated.value) {
+    if (pagePersistTimer !== null) {
+      cancelPaginatedPersist();
+      const snap = captureActiveSnapshot();
+      void readerStore.persistProgress(snap.scrollRatio, snap.anchorSnippet);
+    }
+    return;
+  }
+  scrollTracker.flush();
+}
+
+function flushAutoReadPatch() {
+  if (autoReadPatchTimer !== null) {
+    window.clearTimeout(autoReadPatchTimer);
+    autoReadPatchTimer = null;
+  }
+  if (Object.keys(pendingAutoReadPatch).length === 0) return;
+  const patch = pendingAutoReadPatch;
+  pendingAutoReadPatch = {};
+  void settingsStore.patch(patch, true);
+}
+
+function scheduleAutoReadPatch(patch: { autoScrollSpeed?: number; autoFlipIntervalSec?: number }) {
+  Object.assign(pendingAutoReadPatch, patch);
+  if (autoReadPatchTimer !== null) {
+    window.clearTimeout(autoReadPatchTimer);
+  }
+  autoReadPatchTimer = window.setTimeout(() => {
+    flushAutoReadPatch();
+  }, 300);
+}
+
+function adjustAutoReadStep(direction: 1 | -1) {
+  if (isPaginated.value) {
+    const next = Math.min(
+      FLIP_INTERVAL_MAX,
+      Math.max(FLIP_INTERVAL_MIN, Math.round(s.data.autoFlipIntervalSec) + direction),
+    );
+    if (next === s.data.autoFlipIntervalSec) return;
+    settingsStore.preview({ autoFlipIntervalSec: next });
+    autoRead.resetFlipTimer();
+    scheduleAutoReadPatch({ autoFlipIntervalSec: next });
+    return;
+  }
+
+  const next = Math.min(
+    SCROLL_SPEED_MAX,
+    Math.max(SCROLL_SPEED_MIN, Math.round(s.data.autoScrollSpeed) + direction * SCROLL_SPEED_STEP),
+  );
+  if (next === s.data.autoScrollSpeed) return;
+  settingsStore.preview({ autoScrollSpeed: next });
+  scheduleAutoReadPatch({ autoScrollSpeed: next });
+}
+
 function scheduleHideTopBar(delayMs = IDLE_HIDE_MS) {
   clearHideTimer();
   if (chromePinnedOpen.value || pointerInTopZone) return;
@@ -72,7 +272,6 @@ function scheduleHideTopBar(delayMs = IDLE_HIDE_MS) {
 }
 
 function handlePointerMove(event: MouseEvent) {
-  if (chromePinnedOpen.value) return;
   if (
     event.clientX < 0 ||
     event.clientY < 0 ||
@@ -81,6 +280,21 @@ function handlePointerMove(event: MouseEvent) {
   ) {
     return;
   }
+
+  if (miniMode.value) {
+    const inMiniTop = event.clientY <= MINI_TOP_TRIGGER_HEIGHT;
+    if (inMiniTop) {
+      pointerInMiniTop = true;
+      clearMiniBarTimer();
+      miniBarRevealed.value = true;
+    } else if (pointerInMiniTop) {
+      pointerInMiniTop = false;
+      scheduleHideMiniBar(LEAVE_TOP_HIDE_MS);
+    }
+    return;
+  }
+
+  if (chromePinnedOpen.value) return;
 
   const inTop = event.clientY <= TOP_TRIGGER_HEIGHT;
   if (inTop) {
@@ -94,6 +308,11 @@ function handlePointerMove(event: MouseEvent) {
     scheduleHideTopBar(LEAVE_TOP_HIDE_MS);
   } else if (topBarRevealed.value) {
     scheduleHideTopBar(IDLE_HIDE_MS);
+  }
+
+  if (isPaginated.value) {
+    scrollbarRevealed.value = false;
+    return;
   }
 
   const nearRight = window.innerWidth - event.clientX <= SCROLLBAR_TRIGGER_WIDTH;
@@ -115,9 +334,12 @@ function handlePointerMove(event: MouseEvent) {
 
 function handleDocumentMouseLeave() {
   pointerInTopZone = false;
+  pointerInMiniTop = false;
   pointerInScrollbarZone = false;
   clearHideTimer();
+  clearMiniBarTimer();
   clearScrollbarTimer();
+  miniBarRevealed.value = false;
   if (!chromePinnedOpen.value) {
     topBarRevealed.value = false;
     scrollbarRevealed.value = false;
@@ -125,6 +347,16 @@ function handleDocumentMouseLeave() {
 }
 
 function handleCenterClick() {
+  if (miniMode.value) {
+    if (miniBarRevealed.value) {
+      clearMiniBarTimer();
+      miniBarRevealed.value = false;
+    } else {
+      miniBarRevealed.value = true;
+      scheduleHideMiniBar(IDLE_HIDE_MS);
+    }
+    return;
+  }
   if (chromePinnedOpen.value) return;
   if (topBarRevealed.value) {
     clearHideTimer();
@@ -162,48 +394,230 @@ const tts = useTts({
     await handleSwitchChapter(r.chapterIndex + 1, { scrollRatio: 0, anchorId: null });
     return true;
   },
+  revealElement: (el) => {
+    canvasRef.value?.revealElement(el);
+  },
+  isElementVisible: (el, container) =>
+    canvasRef.value ? canvasRef.value.isElementVisible(el, container) : true,
 });
+
+const autoRead = useAutoRead({
+  isPaginated: () => isPaginated.value,
+  getScrollContainer: () => scrollContainerRef.value,
+  getScrollSpeed: () => s.data.autoScrollSpeed,
+  getFlipIntervalSec: () => s.data.autoFlipIntervalSec,
+  canRun: () =>
+    Boolean(r.chapter) &&
+    !r.loading &&
+    !r.chapterLoading &&
+    !overlayBlocked.value &&
+    !hasTextSelection.value &&
+    !activeHighlightId.value &&
+    !toolbarSticky.value &&
+    document.visibilityState === "visible",
+  hasNextChapter: () => hasNext.value,
+  turnNextPage: () => canvasRef.value?.turnPageBy(1, false) ?? "end",
+  isAtPaginatedEnd: () => canvasRef.value?.isAtChapterEnd() ?? true,
+  advanceToNextChapter: async () => {
+    if (!hasNext.value) return false;
+    const target = r.chapterIndex + 1;
+    await handleSwitchChapter(target, { scrollRatio: 0, anchorId: null });
+    await nextTick();
+    return r.chapterIndex === target && Boolean(r.chapter);
+  },
+  onReachBookEnd: () => {
+    toastStore.info("已到达本书末尾，自动阅读已暂停");
+  },
+});
+
+const readingTracker = useReadingTracker({
+  isActive: () => Boolean(r.book && r.chapter),
+  isTtsPlaying: () => tts.isPlaying.value && !tts.isPaused.value,
+  isAutoReading: () => autoRead.active.value && !autoRead.paused.value,
+});
+
+watch(
+  () => [r.book?.summary.id ?? null, r.chapterIndex] as const,
+  ([bookId, chapterIdx], [prevBookId, prevChapterIdx]) => {
+    if (bookId && bookId === prevBookId && chapterIdx !== prevChapterIdx) {
+      readingTracker.recordChapterTurn();
+    }
+  },
+);
 
 const scrollTracker = useScrollProgress({
   containerRef: scrollContainerRef,
   debounceMs: 500,
   onLiveChange: (snap) => {
+    if (isPaginated.value) return;
+    lastSnapshot = snap;
     readerStore.updateLiveScroll(snap.scrollRatio);
   },
   onCommit: (snap) => {
+    if (isPaginated.value) return;
+    lastSnapshot = snap;
     void readerStore.persistProgress(snap.scrollRatio, snap.anchorSnippet);
   },
 });
 
-const totalChapters = computed(() => r.book?.summary.totalChapters ?? 0);
-const hasPrev = computed(() => r.chapterIndex > 0);
-const hasNext = computed(() => totalChapters.value > 0 && r.chapterIndex + 1 < totalChapters.value);
-const currentChapterTitle = computed(
-  () => r.chapter?.title ?? r.chapters[r.chapterIndex]?.title ?? "",
-);
+function handlePageChange(payload: PageStatePayload, commit: boolean) {
+  pageIndex.value = payload.pageIndex;
+  totalPages.value = payload.totalPages;
+  readerStore.updateLiveScroll(payload.scrollRatio);
+  lastSnapshot = canvasRef.value?.captureSnapshot() ?? {
+    scrollRatio: payload.scrollRatio,
+    anchorSnippet: lastSnapshot.anchorSnippet,
+  };
+  if (commit) {
+    cancelPaginatedPersist();
+    pagePersistTimer = window.setTimeout(() => {
+      pagePersistTimer = null;
+      const snap = captureActiveSnapshot();
+      void readerStore.persistProgress(snap.scrollRatio, snap.anchorSnippet);
+    }, 300);
+  }
+}
 
-watch(
-  () => r.restoreRequest?.token,
-  async () => {
-    const req = r.restoreRequest;
-    if (!req) return;
-    await nextTick();
-    window.requestAnimationFrame(() => {
-      scrollTracker.restorePosition({
+function handleUserTurnPage() {
+  if (autoRead.active.value) {
+    autoRead.resetFlipTimer();
+  }
+}
+
+async function applyRestoreRequest(
+  req: NonNullable<typeof r.restoreRequest>,
+  shouldSyncBottom: boolean,
+) {
+  const targetToken = req.token;
+  await nextTick();
+  canvasRef.value?.syncHighlights();
+  window.requestAnimationFrame(async () => {
+    if (r.restoreRequest?.token !== targetToken) return;
+    if (isPaginated.value) {
+      const snap = await canvasRef.value?.restorePaginatedPosition({
+        highlightId: req.highlightId,
         anchorId: req.anchorId,
         anchorSnippet: req.anchorSnippet,
         scrollRatio: req.scrollRatio,
+        alignEnd: shouldSyncBottom,
       });
+      if (snap && r.restoreRequest?.token === targetToken) {
+        lastSnapshot = snap;
+        if (shouldSyncBottom || req.highlightId || req.anchorSnippet) {
+          readerStore.updateLiveScroll(snap.scrollRatio);
+          void readerStore.persistProgress(snap.scrollRatio, snap.anchorSnippet);
+        }
+      }
+      return;
+    }
+
+    scrollTracker.restorePosition({
+      highlightId: req.highlightId,
+      anchorId: req.anchorId,
+      anchorSnippet: req.anchorSnippet,
+      scrollRatio: req.scrollRatio,
     });
+    if (shouldSyncBottom) {
+      const el = scrollContainerRef.value;
+      if (el) {
+        el.scrollTop = Math.max(0, el.scrollHeight - el.clientHeight);
+      }
+      const snap = scrollTracker.captureSnapshot();
+      lastSnapshot = snap;
+      readerStore.updateLiveScroll(snap.scrollRatio);
+      void readerStore.persistProgress(snap.scrollRatio, snap.anchorSnippet);
+    } else if (req.highlightId || req.anchorSnippet) {
+      const snap = scrollTracker.captureSnapshot();
+      lastSnapshot = snap;
+      readerStore.updateLiveScroll(snap.scrollRatio);
+    }
+  });
+}
+
+watch(
+  () => r.restoreRequest?.token,
+  () => {
+    const req = r.restoreRequest;
+    if (!req) return;
+    const shouldSyncBottom = pendingSyncBottomRestore && req.scrollRatio >= 1;
+    pendingSyncBottomRestore = false;
+    void applyRestoreRequest(req, shouldSyncBottom);
   },
 );
+
+watch(readingMode, async (nextMode, prevMode) => {
+  if (nextMode === prevMode) return;
+  dismissSelectionUi();
+  clearBrowserSelection();
+  cancelPaginatedPersist();
+  scrollTracker.cancelPending();
+
+  const preserved = {
+    scrollRatio: r.scrollRatio,
+    anchorSnippet: lastSnapshot.anchorSnippet,
+  };
+  const el = scrollContainerRef.value;
+  if (nextMode === "scroll" && el) {
+    el.scrollLeft = 0;
+    pageIndex.value = 0;
+    totalPages.value = 1;
+  }
+
+  await nextTick();
+  window.requestAnimationFrame(async () => {
+    if (!r.chapter) return;
+    if (nextMode !== "scroll") {
+      const snap = await canvasRef.value?.restorePaginatedPosition({
+        anchorSnippet: preserved.anchorSnippet,
+        scrollRatio: preserved.scrollRatio,
+      });
+      if (snap) {
+        lastSnapshot = snap;
+        readerStore.updateLiveScroll(snap.scrollRatio);
+      }
+    } else {
+      scrollTracker.restorePosition({
+        anchorSnippet: preserved.anchorSnippet,
+        scrollRatio: preserved.scrollRatio,
+      });
+      const snap = scrollTracker.captureSnapshot();
+      lastSnapshot = snap;
+      readerStore.updateLiveScroll(snap.scrollRatio);
+    }
+  });
+
+  if (autoRead.active.value) {
+    autoRead.resetFlipTimer();
+  }
+});
+
+// 抽屉、弹窗、划词选区或批注气泡出现时自动暂停自动阅读
+watch(
+  [overlayBlocked, hasTextSelection, () => Boolean(activeHighlightId.value), toolbarSticky],
+  ([blocked, selecting, editingHl, sticky]) => {
+    if ((blocked || selecting || editingHl || sticky) && autoRead.active.value && !autoRead.paused.value) {
+      autoRead.pause();
+    }
+  },
+);
+
+// 打开抽屉/弹窗时顺手收起划词浮层，避免叠层干扰
+watch(overlayBlocked, (blocked) => {
+  if (blocked) {
+    dismissSelectionUi();
+  }
+});
 
 // 章节内容切换或重新渲染后衔接自动连播
 watch(
   () => r.chapter,
   async (chapter) => {
+    dismissSelectionUi();
     cancelTtsResumeRaf();
-    if (!chapter) return;
+    if (!chapter) {
+      autoRead.stop();
+      return;
+    }
     if (autoSpeakNextChapter) {
       autoSpeakNextChapter = false;
       await nextTick();
@@ -223,39 +637,59 @@ function handleCanvasMounted(el: HTMLElement) {
   scrollContainerRef.value = el;
   scrollTracker.attach(el);
   if (r.restoreRequest) {
-    const req = r.restoreRequest;
-    window.requestAnimationFrame(() => {
-      scrollTracker.restorePosition({
-        anchorId: req.anchorId,
-        anchorSnippet: req.anchorSnippet,
-        scrollRatio: req.scrollRatio,
-      });
-    });
+    void applyRestoreRequest(r.restoreRequest, false);
+  } else if (isPaginated.value && r.chapter) {
+    void nextTick().then(() =>
+      canvasRef.value?.restorePaginatedPosition({ scrollRatio: r.scrollRatio }),
+    );
   }
 }
 
 function handleCanvasUnmounted(el: HTMLElement | null) {
-  scrollTracker.flush();
+  flushActiveProgress();
   scrollTracker.detach(el);
   scrollContainerRef.value = null;
 }
 
 async function handleSwitchChapter(
   index: number,
-  options?: { scrollRatio?: number; anchorSnippet?: string; anchorId?: string | null },
+  options?: {
+    scrollRatio?: number;
+    anchorSnippet?: string;
+    anchorId?: string | null;
+    highlightId?: string | null;
+    syncBottomAfterRestore?: boolean;
+  },
 ) {
+  dismissSelectionUi();
+  clearBrowserSelection();
   const wasPlaying = tts.isPlaying.value;
   if (wasPlaying && !autoSpeakNextChapter) {
     autoSpeakNextChapter = true;
     tts.stop(false);
   }
+  pendingSyncBottomRestore = Boolean(options?.syncBottomAfterRestore);
+  cancelPaginatedPersist();
   scrollTracker.cancelPending();
   await readerStore.goToChapter(index, options);
+  if (r.chapterIndex !== index) {
+    pendingSyncBottomRestore = false;
+  }
 }
 
 function handlePrevChapter() {
   if (!hasPrev.value) return;
   void handleSwitchChapter(r.chapterIndex - 1, { scrollRatio: 0, anchorId: null });
+}
+
+function handleWheelPrevChapter() {
+  if (!hasPrev.value) return;
+  void handleSwitchChapter(r.chapterIndex - 1, {
+    scrollRatio: 1,
+    anchorSnippet: "",
+    anchorId: null,
+    syncBottomAfterRestore: true,
+  });
 }
 
 function handleNextChapter() {
@@ -285,9 +719,156 @@ function handleJumpBookmark(item: BookmarkItem) {
   });
 }
 
+function handleJumpHighlight(item: BookHighlight) {
+  readerStore.closeDrawer();
+  void handleSwitchChapter(item.chapterIndex, {
+    scrollRatio: 0,
+    anchorSnippet: item.quoteText.slice(0, 40),
+    anchorId: null,
+    highlightId: item.id,
+  });
+}
+
 function handleAddBookmark() {
-  const snap = scrollTracker.captureSnapshot();
+  const snap = captureActiveSnapshot();
   void readerStore.addBookmarkAt(snap.scrollRatio, snap.anchorSnippet);
+}
+
+function handleTextSelected(anchor: SelectionAnchor) {
+  activeHighlightId.value = null;
+  highlightRect.value = null;
+  selectionAnchor.value = anchor;
+}
+
+function handleHighlightClick(payload: { id: string; rect: DOMRect }) {
+  selectionAnchor.value = null;
+  activeHighlightId.value = payload.id;
+  highlightRect.value = payload.rect;
+}
+
+async function handleCreateHighlight(color: HighlightColor) {
+  const anchor = selectionAnchor.value;
+  if (!anchor) return;
+  const fallbackRect = anchor.rect;
+  const created = await readerStore.addHighlight({
+    quoteText: anchor.quoteText,
+    prefixContext: anchor.prefixContext,
+    suffixContext: anchor.suffixContext,
+    color,
+  });
+  clearBrowserSelection();
+  selectionAnchor.value = null;
+  if (!created) return;
+
+  await nextTick();
+  canvasRef.value?.syncHighlights();
+  const marks = scrollContainerRef.value?.querySelectorAll<HTMLElement>(
+    "mark.reader-highlight[data-highlight-id]",
+  );
+  let targetRect = fallbackRect;
+  if (marks) {
+    for (let i = 0; i < marks.length; i += 1) {
+      if (marks[i].dataset.highlightId === created.id) {
+        targetRect = marks[i].getBoundingClientRect();
+        break;
+      }
+    }
+  }
+  activeHighlightId.value = created.id;
+  highlightRect.value = targetRect;
+}
+
+function handleUpdateHighlight(highlightId: string, patch: { color?: HighlightColor; note?: string }) {
+  void readerStore.editHighlight(highlightId, patch);
+}
+
+async function handleDeleteHighlight(highlightId: string) {
+  if (activeHighlightId.value === highlightId) {
+    dismissSelectionUi();
+  }
+  await readerStore.removeHighlight(highlightId);
+}
+
+async function handleQuickPurify(scope: PurifyScope) {
+  const anchor = selectionAnchor.value;
+  const bookId = r.book?.summary.id;
+  if (!anchor || !bookId || purifyingSelection.value) return;
+
+  const targetText = anchor.displayText.trim();
+  if (!targetText) return;
+  const shortLabel = targetText.replace(/\s+/g, " ").slice(0, 18);
+  const pattern = escapeRegexLiteral(targetText);
+
+  purifyingSelection.value = true;
+  try {
+    const snap = captureActiveSnapshot();
+    cancelPaginatedPersist();
+    scrollTracker.cancelPending();
+    await readerStore.persistProgress(snap.scrollRatio, snap.anchorSnippet);
+
+    await savePurifyRule({
+      name: `划词净化：${shortLabel}`,
+      pattern,
+      replacement: "",
+      isRegex: true,
+      isEnabled: true,
+      scope,
+      bookId: scope === "book" ? bookId : null,
+      priority: 100,
+    });
+    await applyPurifyRulesToBook(bookId);
+    dismissSelectionUi();
+    clearBrowserSelection();
+    await handlePurifyApplied();
+    toastStore.success(scope === "book" ? "已净化本书匹配文本" : "已添加全局净化规则并刷新");
+  } catch (err) {
+    toastStore.error(formatApiError(err, "添加净化规则失败"));
+  } finally {
+    purifyingSelection.value = false;
+  }
+}
+
+function handleSearchSelection(keyword: string) {
+  const trimmed = keyword.trim();
+  dismissSelectionUi();
+  clearBrowserSelection();
+  if (!trimmed) return;
+  searchKeyword.value = trimmed;
+  searchTriggerToken.value += 1;
+  r.activeDrawer = "search";
+}
+
+function copyTextFallback(text: string): boolean {
+  try {
+    const textarea = document.createElement("textarea");
+    textarea.value = text;
+    textarea.setAttribute("readonly", "readonly");
+    textarea.style.cssText = "position:fixed;left:-9999px;top:0;opacity:0;";
+    document.body.appendChild(textarea);
+    textarea.focus();
+    textarea.select();
+    const ok = document.execCommand("copy");
+    document.body.removeChild(textarea);
+    return ok;
+  } catch {
+    return false;
+  }
+}
+
+async function handleCopySelection(text: string) {
+  dismissSelectionUi();
+  clearBrowserSelection();
+  if (!text) return;
+  try {
+    await window.navigator.clipboard.writeText(text);
+    toastStore.success("已复制到剪贴板");
+  } catch {
+    if (copyTextFallback(text)) {
+      toastStore.success("已复制到剪贴板");
+    } else {
+      toastStore.error("复制失败");
+    }
+  }
 }
 
 async function handlePurifyApplied() {
@@ -295,19 +876,32 @@ async function handlePurifyApplied() {
   if (tts.visible.value) {
     tts.stop(false);
   }
+  cancelPaginatedPersist();
   scrollTracker.cancelPending();
   await readerStore.reloadCurrentBook();
 }
 
 function handleToggleDrawer(drawer: Parameters<typeof readerStore.toggleDrawer>[0]) {
   if (drawer === "purify" && r.activeDrawer !== "purify") {
-    scrollTracker.flush();
+    const snap = captureActiveSnapshot();
+    cancelPaginatedPersist();
+    scrollTracker.cancelPending();
+    void readerStore.persistProgress(snap.scrollRatio, snap.anchorSnippet);
   }
   readerStore.toggleDrawer(drawer);
 }
 
+function handleToggleAutoRead() {
+  if (!autoRead.active.value) {
+    dismissSelectionUi();
+    clearBrowserSelection();
+    if (overlayBlocked.value || !r.chapter) return;
+  }
+  autoRead.toggle();
+}
+
 async function handleTogglePin() {
-  const next = !settingsStore.state.data.alwaysOnTop;
+  const next = !s.data.alwaysOnTop;
   await settingsStore.patch({ alwaysOnTop: next });
 }
 
@@ -322,6 +916,11 @@ async function handleToggleFullscreen() {
 }
 
 async function handleEscape() {
+  if (selectionAnchor.value || activeHighlightId.value) {
+    dismissSelectionUi();
+    clearBrowserSelection();
+    return;
+  }
   if (r.lightboxSrc) {
     r.lightboxSrc = null;
     return;
@@ -341,24 +940,87 @@ async function handleEscape() {
 }
 
 async function handleBack() {
+  autoRead.stop();
+  flushAutoReadPatch();
+  dismissSelectionUi();
+  clearBrowserSelection();
   autoSpeakNextChapter = false;
   cancelTtsResumeRaf();
   tts.stop(true);
-  const snap = scrollTracker.captureSnapshot();
+  const snap = captureActiveSnapshot();
+  cancelPaginatedPersist();
   scrollTracker.cancelPending();
   await readerStore.persistProgress(snap.scrollRatio, snap.anchorSnippet);
+  await readingTracker.flush();
+  if (miniMode.value) {
+    try {
+      await setMiniWindowMode(false);
+    } catch {
+      // 忽略还原窗口异常，避免阻断返回书架
+    }
+    miniMode.value = false;
+  }
   emit("back");
 }
 
 function handleWindowBlur() {
-  scrollTracker.flush();
+  flushActiveProgress();
+  flushAutoReadPatch();
+}
+
+function handleVisibilityChange() {
+  if (document.visibilityState !== "visible" && autoRead.active.value && !autoRead.paused.value) {
+    autoRead.pause();
+  }
 }
 
 useReaderShortcuts({
-  onPrevChapter: handlePrevChapter,
-  onNextChapter: handleNextChapter,
-  onPageDown: () => canvasRef.value?.pageBy(1),
-  onPageUp: () => canvasRef.value?.pageBy(-1),
+  onArrowLeft: () => {
+    if (r.lightboxSrc || updaterStore.state.dialogOpen) return;
+    if (isPaginated.value) {
+      canvasRef.value?.turnPageBy(-1, true);
+    } else {
+      handlePrevChapter();
+    }
+  },
+  onArrowRight: () => {
+    if (r.lightboxSrc || updaterStore.state.dialogOpen) return;
+    if (isPaginated.value) {
+      canvasRef.value?.turnPageBy(1, true);
+    } else {
+      handleNextChapter();
+    }
+  },
+  onPageDown: () => {
+    if (r.lightboxSrc || updaterStore.state.dialogOpen) return;
+    canvasRef.value?.pageBy(1, true);
+  },
+  onPageUp: () => {
+    if (r.lightboxSrc || updaterStore.state.dialogOpen) return;
+    canvasRef.value?.pageBy(-1, true);
+  },
+  onSpace: (shiftKey) => {
+    if (r.lightboxSrc || updaterStore.state.dialogOpen) return;
+    if (autoRead.active.value && !shiftKey) {
+      autoRead.toggle();
+      return;
+    }
+    canvasRef.value?.pageBy(shiftKey ? -1 : 1, true);
+  },
+  onToggleAutoRead: handleToggleAutoRead,
+  onToggleMiniWindow: () => {
+    void handleToggleMiniWindow();
+  },
+  onArrowUp: () => {
+    if (!autoRead.active.value || overlayBlocked.value) return false;
+    adjustAutoReadStep(1);
+    return true;
+  },
+  onArrowDown: () => {
+    if (!autoRead.active.value || overlayBlocked.value) return false;
+    adjustAutoReadStep(-1);
+    return true;
+  },
   onToggleToc: () => readerStore.toggleDrawer("toc"),
   onOpenSearch: () => {
     r.activeDrawer = "search";
@@ -376,20 +1038,25 @@ useReaderShortcuts({
 onMounted(() => {
   window.addEventListener("mousemove", handlePointerMove, { passive: true });
   document.documentElement.addEventListener("mouseleave", handleDocumentMouseLeave);
+  document.addEventListener("visibilitychange", handleVisibilityChange);
   window.addEventListener("blur", handleWindowBlur);
   window.addEventListener("beforeunload", handleWindowBlur);
   scheduleHideTopBar(IDLE_HIDE_MS);
 });
 
 onBeforeUnmount(() => {
+  autoRead.stop();
+  flushAutoReadPatch();
   clearHideTimer();
+  clearMiniBarTimer();
   clearScrollbarTimer();
   cancelTtsResumeRaf();
   window.removeEventListener("mousemove", handlePointerMove);
   document.documentElement.removeEventListener("mouseleave", handleDocumentMouseLeave);
+  document.removeEventListener("visibilitychange", handleVisibilityChange);
   window.removeEventListener("blur", handleWindowBlur);
   window.removeEventListener("beforeunload", handleWindowBlur);
-  scrollTracker.flush();
+  flushActiveProgress();
 });
 </script>
 
@@ -397,36 +1064,79 @@ onBeforeUnmount(() => {
   <div class="reader-page">
     <div class="reader-top-drag-region" data-tauri-drag-region aria-hidden="true" />
 
-    <div class="reader-topbar-wrap" :class="{ 'is-hidden': !isTopBarVisible }">
+    <div
+      v-if="miniMode"
+      class="mini-topbar"
+      :class="{ 'is-hidden': !miniBarRevealed }"
+      data-tauri-drag-region
+    >
+      <span class="mini-topbar-title text-ellipsis" data-tauri-drag-region>
+        {{ currentChapterTitle || r.book?.summary.title || "QuietRead" }}
+      </span>
+      <button
+        type="button"
+        class="mini-restore-btn"
+        title="还原窗口 (Alt+M)"
+        aria-label="还原窗口"
+        @click="void handleToggleMiniWindow(false)"
+      >
+        <Maximize2 :size="11.5" :stroke-width="1.6" />
+        <span>还原</span>
+      </button>
+    </div>
+
+    <div v-else class="reader-topbar-wrap" :class="{ 'is-hidden': !isTopBarVisible }">
       <ReaderTopBar
         :book-title="r.book?.summary.title ?? 'QuietRead'"
         :chapter-title="currentChapterTitle"
         :active-drawer="r.activeDrawer"
-        :always-on-top="settingsStore.state.data.alwaysOnTop"
+        :always-on-top="s.data.alwaysOnTop"
         :tts-active="tts.visible.value"
+        :auto-read-active="autoRead.active.value"
+        :auto-read-paused="autoRead.paused.value"
         @back="handleBack"
         @toggle-drawer="handleToggleDrawer"
         @toggle-pin="handleTogglePin"
         @toggle-tts="tts.togglePanel()"
+        @toggle-auto-read="handleToggleAutoRead"
+        @toggle-mini="void handleToggleMiniWindow(true)"
       />
     </div>
 
     <ReaderCanvas
       ref="canvasRef"
       :chapter="r.chapter"
+      :chapter-render-seq="r.chapterRenderSeq"
+      :highlights="currentChapterHighlights"
       :loading="r.loading || r.chapterLoading"
       :error="r.error"
       :has-prev="hasPrev"
       :has-next="hasNext"
+      :reading-mode="readingMode"
+      :content-width="s.data.contentWidth"
+      :page-padding-x="s.data.pagePaddingX"
+      :layout-key="layoutKey"
       :scrollbar-hidden="isScrollbarHidden"
+      :top-bar-visible="isTopBarVisible"
+      :mini-mode="miniMode"
+      :wheel-switch-disabled="wheelSwitchDisabled"
       @mounted="handleCanvasMounted"
       @unmounted="handleCanvasUnmounted"
       @prev-chapter="handlePrevChapter"
       @next-chapter="handleNextChapter"
+      @wheel-prev-chapter="handleWheelPrevChapter"
+      @wheel-next-chapter="handleNextChapter"
+      @page-change="handlePageChange"
+      @user-turn-page="handleUserTurnPage"
+      @text-selected="handleTextSelected"
+      @highlight-click="handleHighlightClick"
+      @dismiss-selection-ui="dismissSelectionUi"
+      @selection-cleared="handleSelectionCleared"
+      @selection-presence-change="(present) => (hasTextSelection = present)"
       @center-click="handleCenterClick"
       @epub-link="
         (href) => {
-          scrollTracker.flush();
+          flushActiveProgress();
           void readerStore.followEpubHref(href);
         }
       "
@@ -436,6 +1146,42 @@ onBeforeUnmount(() => {
           if (r.book) void readerStore.goToChapter(r.chapterIndex, { scrollRatio: r.scrollRatio });
         }
       "
+    >
+      <template #overlay>
+        <AutoReadBar
+          :visible="autoRead.active.value"
+          :paused="autoRead.paused.value"
+          :is-paginated="isPaginated"
+          :scroll-speed="s.data.autoScrollSpeed"
+          :flip-interval-sec="s.data.autoFlipIntervalSec"
+          :flip-remaining-sec="autoRead.flipRemainingSec.value"
+          :waiting-next-chapter="autoRead.waitingNextChapter.value"
+          @toggle-pause="autoRead.toggle()"
+          @stop="autoRead.stop()"
+          @decrease="adjustAutoReadStep(-1)"
+          @increase="adjustAutoReadStep(1)"
+        />
+      </template>
+    </ReaderCanvas>
+
+    <SelectionToolbar
+      :selection="selectionAnchor"
+      :active-highlight="activeHighlight"
+      :highlight-rect="highlightRect"
+      :purifying="purifyingSelection"
+      @highlight="(color) => void handleCreateHighlight(color)"
+      @purify="(scope) => void handleQuickPurify(scope)"
+      @search="handleSearchSelection"
+      @copy="(text) => void handleCopySelection(text)"
+      @update-highlight="handleUpdateHighlight"
+      @delete-highlight="(id) => void handleDeleteHighlight(id)"
+      @close="
+        () => {
+          dismissSelectionUi();
+          clearBrowserSelection();
+        }
+      "
+      @panel-mode-change="(sticky) => (toolbarSticky = sticky)"
     />
 
     <TtsControlBar
@@ -446,11 +1192,14 @@ onBeforeUnmount(() => {
       :voices="tts.voices.value"
       :current-index="tts.currentIndex.value"
       :total-segments="tts.totalSegments.value"
+      :sleep-mode="tts.sleepMode.value"
+      :sleep-remaining-sec="tts.sleepRemainingSec.value"
       @toggle-play="tts.togglePlayPause()"
       @prev="tts.prevSegment()"
       @next="tts.nextSegment()"
       @change-rate="tts.setRate"
       @change-voice="tts.setVoice"
+      @change-sleep="tts.setSleepTimer"
       @stop="
         () => {
           autoSpeakNextChapter = false;
@@ -460,13 +1209,23 @@ onBeforeUnmount(() => {
     />
 
     <ReaderStatusBar
+      v-if="!miniMode"
       :chapter-index="r.chapterIndex"
       :total-chapters="totalChapters"
       :read-percent="r.readPercent"
       :has-prev="hasPrev"
       :has-next="hasNext"
+      :paginated="isPaginated"
+      :page-index="pageIndex"
+      :total-pages="totalPages"
+      :auto-flip-active="autoRead.active.value"
+      :auto-flip-paused="autoRead.paused.value"
+      :auto-flip-waiting="autoRead.waitingNextChapter.value"
+      :auto-flip-remaining-sec="autoRead.flipRemainingSec.value"
+      :auto-flip-progress="autoRead.flipProgress.value"
       @prev-chapter="handlePrevChapter"
       @next-chapter="handleNextChapter"
+      @toggle-mini="void handleToggleMiniWindow(true)"
     />
 
     <TocDrawer
@@ -480,16 +1239,23 @@ onBeforeUnmount(() => {
     <BookmarkDrawer
       :open="r.activeDrawer === 'bookmark'"
       :bookmarks="r.bookmarks"
+      :highlights="r.highlights"
+      :chapters="r.chapters"
       @close="readerStore.closeDrawer()"
       @add="handleAddBookmark"
       @jump="handleJumpBookmark"
       @update-note="(id, note) => void readerStore.editBookmarkNote(id, note)"
       @remove="readerStore.removeBookmark"
+      @jump-highlight="handleJumpHighlight"
+      @update-highlight-note="(id, note) => handleUpdateHighlight(id, { note })"
+      @remove-highlight="(id) => void handleDeleteHighlight(id)"
     />
 
     <SearchDrawer
       :open="r.activeDrawer === 'search'"
       :book-id="r.book?.summary.id ?? null"
+      :initial-keyword="searchKeyword"
+      :search-trigger-token="searchTriggerToken"
       @close="readerStore.closeDrawer()"
       @jump="handleJumpSearch"
     />
@@ -552,5 +1318,57 @@ onBeforeUnmount(() => {
   opacity: 0;
   transform: translateY(-100%);
   pointer-events: none;
+}
+
+.mini-topbar {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 28px;
+  z-index: 35;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 0 6px 0 10px;
+  border-bottom: 1px solid var(--border-subtle);
+  background-color: var(--bg-elevated);
+  color: var(--text-secondary);
+  font-size: 11.5px;
+  user-select: none;
+  opacity: 1;
+  transform: translateY(0);
+  transition: opacity 150ms ease, transform 150ms ease;
+}
+
+.mini-topbar.is-hidden {
+  opacity: 0;
+  transform: translateY(-100%);
+  pointer-events: none;
+}
+
+.mini-topbar-title {
+  flex: 1;
+  min-width: 0;
+}
+
+.mini-restore-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 20px;
+  padding: 0 7px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 3px;
+  background-color: var(--bg-page);
+  color: var(--text-primary);
+  font-size: 11px;
+  flex-shrink: 0;
+}
+
+.mini-restore-btn:hover {
+  background-color: var(--bg-hover);
+  border-color: var(--border-strong);
 }
 </style>

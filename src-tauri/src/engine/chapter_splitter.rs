@@ -118,16 +118,6 @@ fn count_non_whitespace_chars(s: &str) -> i64 {
     s.chars().filter(|c| !c.is_whitespace()).count() as i64
 }
 
-fn floor_char_boundary(s: &str, mut index: usize) -> usize {
-    if index >= s.len() {
-        return s.len();
-    }
-    while index > 0 && !s.is_char_boundary(index) {
-        index -= 1;
-    }
-    index
-}
-
 /// 流式扫描规范化 UTF-8 缓存文件，生成严格对齐字符边界的字节偏移章节索引
 pub fn scan_utf8_file_chapters(
     cache_path: &Path,
@@ -237,15 +227,16 @@ fn build_fallback_sections(cache_path: &Path) -> AppResult<Vec<NewChapter>> {
             let mut local = 0usize;
             while local < line.len() {
                 let target = (local + MAX_SINGLE_LINE_BYTES).min(line.len());
-                let mut end = floor_char_boundary(&line, target);
-                if end == local {
-                    end = line[local..]
-                        .chars()
-                        .next()
+                let mut end = line.floor_char_boundary(target);
+                if end <= local {
+                    end = line
+                        .get(local..)
+                        .and_then(|s| s.chars().next())
                         .map(|c| local + c.len_utf8())
                         .unwrap_or(line.len());
                 }
-                let piece_chars = count_non_whitespace_chars(&line[local..end]);
+                let piece = line.get(local..end).unwrap_or("");
+                let piece_chars = count_non_whitespace_chars(piece);
                 sections.push(make_fallback_section(
                     sec_idx,
                     offset + local as i64,

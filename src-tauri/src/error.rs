@@ -35,6 +35,18 @@ pub enum AppError {
     #[error("{0}")]
     BackupInvalid(String),
 
+    #[error("{0}")]
+    ProviderUnavailable(String),
+
+    #[error("{0}")]
+    ProviderAuthFailed(String),
+
+    #[error("{0}")]
+    ProviderRateLimited(String),
+
+    #[error("{0}")]
+    ProviderError(String),
+
     #[error("文件读写失败：{0}")]
     Io(#[from] std::io::Error),
 
@@ -62,6 +74,10 @@ impl AppError {
             AppError::EpubInvalid(_) => "EPUB_INVALID",
             AppError::ShortcutConflict(_) => "SHORTCUT_CONFLICT",
             AppError::BackupInvalid(_) => "BACKUP_INVALID",
+            AppError::ProviderUnavailable(_) => "PROVIDER_UNAVAILABLE",
+            AppError::ProviderAuthFailed(_) => "PROVIDER_AUTH_FAILED",
+            AppError::ProviderRateLimited(_) => "PROVIDER_RATE_LIMITED",
+            AppError::ProviderError(_) => "PROVIDER_ERROR",
             AppError::Io(_) => "IO_ERROR",
             AppError::Db(_) => "DB_ERROR",
             AppError::Serde(_) => "SERDE_ERROR",

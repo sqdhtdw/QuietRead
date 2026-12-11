@@ -49,6 +49,33 @@ pub async fn import_books(
 }
 
 #[tauri::command]
+pub async fn import_or_update_book(
+    state: State<'_, AppState>,
+    path: String,
+    external_source_key: Option<String>,
+    match_by_source_path: Option<bool>,
+) -> Result<ImportItemResult, CommandError> {
+    let db = Arc::clone(&state.db);
+    let data_dir = state.data_dir.clone();
+    let match_path = match_by_source_path.unwrap_or(false);
+    tokio::task::spawn_blocking(move || {
+        engine::import_or_update_book(
+            &db,
+            &data_dir,
+            &path,
+            engine::ImportOrUpdateOptions {
+                external_source_key: external_source_key.as_deref(),
+                match_by_source_path: match_path,
+                source_path_override: None,
+            },
+            |_| {},
+        )
+    })
+    .await
+    .map_err(|e| AppError::Internal(format!("导入或更新任务执行异常：{e}")).to_command_error())
+}
+
+#[tauri::command]
 pub async fn get_books(
     state: State<'_, AppState>,
     query: BookQuery,

@@ -36,24 +36,32 @@ pub fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
                     let next = !window.is_always_on_top().unwrap_or(false);
                     if window.set_always_on_top(next).is_ok() {
                         let state = app_handle.state::<AppState>();
-                        let _ = settings_repo::update_app_settings(
-                            &state.db,
-                            &AppSettingsPatch {
+                        let patch = if state.mini_window.is_active() {
+                            AppSettingsPatch {
+                                mini_window_always_on_top: Some(next),
+                                ..Default::default()
+                            }
+                        } else {
+                            AppSettingsPatch {
                                 always_on_top: Some(next),
                                 ..Default::default()
-                            },
-                        );
-                        let _ = app_handle.emit_to(
-                            "main",
-                            "app://tray-toggle-pin",
-                            TrayPinEvent {
-                                always_on_top: next,
-                            },
-                        );
+                            }
+                        };
+                        let _ = settings_repo::update_app_settings(&state.db, &patch);
+                        if !state.mini_window.is_active() {
+                            let _ = app_handle.emit_to(
+                                "main",
+                                "app://tray-toggle-pin",
+                                TrayPinEvent {
+                                    always_on_top: next,
+                                },
+                            );
+                        }
                     }
                 }
             }
             MENU_QUIT => {
+                app_handle.state::<AppState>().shutdown_background_services();
                 app_handle.exit(0);
             }
             _ => {}

@@ -272,7 +272,9 @@ where
     while i < bytes.len() {
         let b = bytes[i];
         if b == b'\n' || b == b'\r' {
-            pending_line.push_str(&chunk[start..i]);
+            if let Some(seg) = chunk.get(start..i) {
+                pending_line.push_str(seg);
+            }
             on_line(pending_line)?;
             pending_line.clear();
             if b == b'\r' && i + 1 < bytes.len() && bytes[i + 1] == b'\n' {
@@ -285,8 +287,10 @@ where
             i += 1;
         }
     }
-    if start < chunk.len() {
-        pending_line.push_str(&chunk[start..]);
+    if let Some(tail) = chunk.get(start..) {
+        if !tail.is_empty() {
+            pending_line.push_str(tail);
+        }
     }
     Ok(())
 }

@@ -1,7 +1,10 @@
 import type { ZhConvertMode } from "./book";
+import type { TomatoBridgeMode, TomatoOutputFormat } from "./provider";
 
 export type ThemeId = "paper" | "sepia" | "sage" | "ink";
+export type DayThemeId = "paper" | "sepia" | "sage";
 export type CloseBehavior = "exit" | "tray";
+export type ReadingMode = "scroll" | "paginated-single" | "paginated-dual";
 
 export interface AppSettings {
   theme: ThemeId;
@@ -15,6 +18,16 @@ export interface AppSettings {
   pagePaddingX: number;
   zhConvert: ZhConvertMode;
   fixLineBreaks: boolean;
+  readingMode: ReadingMode;
+  autoScrollSpeed: number;
+  autoFlipIntervalSec: number;
+  followSystemTheme: boolean;
+  dayTheme: DayThemeId;
+  nightTheme: ThemeId;
+  miniWindowWidth: number;
+  miniWindowHeight: number;
+  miniWindowOpacity: number;
+  miniWindowAlwaysOnTop: boolean;
   windowOpacity: number;
   alwaysOnTop: boolean;
   closeBehavior: CloseBehavior;
@@ -23,6 +36,13 @@ export interface AppSettings {
   autoRestoreLastBook: boolean;
   lastBookId: string | null;
   ignoredUpdateVersion: string;
+  watchFolderEnabled: boolean;
+  watchFolderPath: string;
+  tomatoBridgeMode: TomatoBridgeMode;
+  tomatoExePath: string;
+  tomatoServerUrl: string;
+  tomatoPassword: string;
+  tomatoOutputFormat: TomatoOutputFormat;
 }
 
 export interface AppSettingsPatch {
@@ -37,6 +57,16 @@ export interface AppSettingsPatch {
   pagePaddingX?: number;
   zhConvert?: ZhConvertMode;
   fixLineBreaks?: boolean;
+  readingMode?: ReadingMode;
+  autoScrollSpeed?: number;
+  autoFlipIntervalSec?: number;
+  followSystemTheme?: boolean;
+  dayTheme?: DayThemeId;
+  nightTheme?: ThemeId;
+  miniWindowWidth?: number;
+  miniWindowHeight?: number;
+  miniWindowOpacity?: number;
+  miniWindowAlwaysOnTop?: boolean;
   windowOpacity?: number;
   alwaysOnTop?: boolean;
   closeBehavior?: CloseBehavior;
@@ -45,6 +75,13 @@ export interface AppSettingsPatch {
   autoRestoreLastBook?: boolean;
   lastBookId?: string | null;
   ignoredUpdateVersion?: string;
+  watchFolderEnabled?: boolean;
+  watchFolderPath?: string;
+  tomatoBridgeMode?: TomatoBridgeMode;
+  tomatoExePath?: string;
+  tomatoServerUrl?: string;
+  tomatoPassword?: string;
+  tomatoOutputFormat?: TomatoOutputFormat;
 }
 
 export interface SystemFont {

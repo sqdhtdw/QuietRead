@@ -42,6 +42,7 @@ const state = reactive<{
   keyword: string;
   sortBy: BookSortBy;
   viewMode: LibraryViewMode;
+  externalSourceKeys: Record<string, string>;
 }>({
   books: [],
   tags: [],
@@ -53,7 +54,31 @@ const state = reactive<{
   keyword: "",
   sortBy: "recent",
   viewMode: readStoredViewMode(),
+  externalSourceKeys: {},
 });
+
+function syncExternalKeysFromList(list: BookSummary[]) {
+  const next: Record<string, string> = {};
+  for (const book of list) {
+    if (book.externalSourceKey) {
+      next[book.externalSourceKey] = book.id;
+    }
+  }
+  state.externalSourceKeys = next;
+}
+
+function hasExternalSourceKey(key: string): boolean {
+  return Boolean(state.externalSourceKeys[key]);
+}
+
+async function refreshExternalKeys() {
+  try {
+    const allBooks = await getBooks({ status: "all", tagId: null, keyword: "", sortBy: "recent" });
+    syncExternalKeysFromList(allBooks);
+  } catch {
+    // 忽略索引同步异常
+  }
+}
 
 let querySeq = 0;
 
@@ -82,6 +107,11 @@ async function fetchBooks() {
     });
     if (seq === querySeq) {
       state.books = list;
+      const isUnfiltered =
+        state.statusFilter === "all" && state.tagIdFilter === null && state.keyword.trim() === "";
+      if (isUnfiltered) {
+        syncExternalKeysFromList(list);
+      }
     }
   } catch (err) {
     if (seq === querySeq) {
@@ -275,6 +305,8 @@ async function assignTags(bookId: string, tagIds: number[]) {
 
 export const libraryStore = {
   state,
+  hasExternalSourceKey,
+  refreshExternalKeys,
   setViewMode,
   setImportProgress,
   fetchBooks,

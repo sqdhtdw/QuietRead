@@ -1,4 +1,5 @@
 pub mod books;
+pub mod provider;
 pub mod purify;
 pub mod reader;
 pub mod system;

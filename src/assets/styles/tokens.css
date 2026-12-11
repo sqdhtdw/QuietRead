@@ -34,6 +34,13 @@
   --danger: #9f3a38;
   --mark-bg: #ebe0c2;
   --mark-text: #262626;
+  /* 低饱和纸感划词高亮色 */
+  --hl-amber: rgba(217, 179, 98, 0.34);
+  --hl-amber-line: #bfa05a;
+  --hl-sage: rgba(132, 169, 138, 0.32);
+  --hl-sage-line: #6f9576;
+  --hl-rose: rgba(203, 141, 141, 0.30);
+  --hl-rose-line: #b27272;
   --backdrop-dim: rgba(24, 22, 19, 0.18);
   --scrollbar-thumb: rgba(115, 112, 106, 0.22);
   --scrollbar-thumb-hover: rgba(115, 112, 106, 0.42);
@@ -66,6 +73,12 @@
   --danger: #9c3832;
   --mark-bg: #dfcca0;
   --mark-text: #2f261b;
+  --hl-amber: rgba(206, 165, 82, 0.36);
+  --hl-amber-line: #a9863f;
+  --hl-sage: rgba(120, 158, 124, 0.32);
+  --hl-sage-line: #618565;
+  --hl-rose: rgba(194, 130, 124, 0.32);
+  --hl-rose-line: #a4645e;
   --backdrop-dim: rgba(42, 33, 21, 0.2);
   --scrollbar-thumb: rgba(122, 109, 91, 0.25);
   --scrollbar-thumb-hover: rgba(122, 109, 91, 0.44);
@@ -97,6 +110,12 @@
   --danger: #9b3d3b;
   --mark-bg: #c9ddc8;
   --mark-text: #1f2a20;
+  --hl-amber: rgba(204, 174, 102, 0.34);
+  --hl-amber-line: #a68b47;
+  --hl-sage: rgba(108, 154, 117, 0.32);
+  --hl-sage-line: #54825d;
+  --hl-rose: rgba(193, 138, 138, 0.30);
+  --hl-rose-line: #a26969;
   --backdrop-dim: rgba(24, 34, 25, 0.2);
   --scrollbar-thumb: rgba(99, 115, 101, 0.25);
   --scrollbar-thumb-hover: rgba(99, 115, 101, 0.44);
@@ -128,6 +147,12 @@
   --danger: #c86462;
   --mark-bg: #4a4336;
   --mark-text: #ece7de;
+  --hl-amber: rgba(176, 144, 78, 0.32);
+  --hl-amber-line: #b49352;
+  --hl-sage: rgba(96, 138, 105, 0.32);
+  --hl-sage-line: #73a07c;
+  --hl-rose: rgba(168, 106, 106, 0.32);
+  --hl-rose-line: #b87b7b;
   --backdrop-dim: rgba(0, 0, 0, 0.46);
   --scrollbar-thumb: rgba(131, 137, 145, 0.24);
   --scrollbar-thumb-hover: rgba(131, 137, 145, 0.44);

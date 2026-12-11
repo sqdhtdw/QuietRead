@@ -27,6 +27,10 @@ export function setWindowOpacity(opacity: number): Promise<number> {
   return invokeApi<number>("set_window_opacity", { opacity });
 }
 
+export function setMiniWindowMode(enabled: boolean): Promise<boolean> {
+  return invokeApi<boolean>("set_mini_window_mode", { enabled });
+}
+
 export function setBossKey(enabled: boolean, shortcut: string): Promise<void> {
   return invokeApi<void>("set_boss_key", { enabled, shortcut });
 }

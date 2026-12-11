@@ -1,10 +1,14 @@
 import { invokeApi } from "./client";
 import type {
+  BookHighlight,
   BookmarkItem,
   ChapterContent,
   ChapterMeta,
   CreateBookmarkPayload,
+  CreateHighlightPayload,
+  HighlightColor,
   ReadingProgress,
+  ReadingStatsSummary,
   ResolvedEpubTarget,
   SaveProgressPayload,
   SearchQuery,
@@ -67,6 +71,29 @@ export function deleteBookmark(bookmarkId: number): Promise<void> {
   return invokeApi<void>("delete_bookmark", { bookmarkId });
 }
 
+export function listBookHighlights(bookId: string): Promise<BookHighlight[]> {
+  return invokeApi<BookHighlight[]>("list_book_highlights", { bookId });
+}
+
+export function createBookHighlight(payload: CreateHighlightPayload): Promise<BookHighlight> {
+  return invokeApi<BookHighlight>("create_book_highlight", { payload });
+}
+
+export function updateBookHighlight(
+  highlightId: string,
+  patch: { color?: HighlightColor; note?: string },
+): Promise<BookHighlight> {
+  return invokeApi<BookHighlight>("update_book_highlight", {
+    highlightId,
+    color: patch.color ?? null,
+    note: patch.note ?? null,
+  });
+}
+
+export function deleteBookHighlight(highlightId: string): Promise<void> {
+  return invokeApi<void>("delete_book_highlight", { highlightId });
+}
+
 export function searchBook(query: SearchQuery): Promise<SearchResult> {
   return invokeApi<SearchResult>("search_book", {
     query: {
@@ -81,4 +108,15 @@ export function searchBook(query: SearchQuery): Promise<SearchResult> {
 
 export function cancelBookSearch(): Promise<void> {
   return invokeApi<void>("cancel_book_search");
+}
+
+export function recordReadingHeartbeat(
+  deltaSeconds: number,
+  chaptersDelta: number,
+): Promise<void> {
+  return invokeApi<void>("record_reading_heartbeat", { deltaSeconds, chaptersDelta });
+}
+
+export function getReadingStats(): Promise<ReadingStatsSummary> {
+  return invokeApi<ReadingStatsSummary>("get_reading_stats");
 }

@@ -12,6 +12,18 @@ export function importBooks(paths: string[]): Promise<ImportItemResult[]> {
   return invokeApi<ImportItemResult[]>("import_books", { paths });
 }
 
+export function importOrUpdateBook(params: {
+  path: string;
+  externalSourceKey?: string | null;
+  matchBySourcePath?: boolean;
+}): Promise<ImportItemResult> {
+  return invokeApi<ImportItemResult>("import_or_update_book", {
+    path: params.path,
+    externalSourceKey: params.externalSourceKey ?? null,
+    matchBySourcePath: params.matchBySourcePath ?? false,
+  });
+}
+
 export function getBooks(query: BookQuery = {}): Promise<BookSummary[]> {
   return invokeApi<BookSummary[]>("get_books", {
     query: {

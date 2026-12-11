@@ -1,7 +1,12 @@
 <script setup lang="ts">
 import { computed } from "vue";
-import { Pause, Play, SkipBack, SkipForward, Square } from "lucide-vue-next";
-import { TTS_RATES, type TtsVoiceOption } from "@/composables/useTts";
+import { Pause, Play, SkipBack, SkipForward, Square, Timer } from "lucide-vue-next";
+import {
+  TTS_RATES,
+  TTS_SLEEP_OPTIONS,
+  type TtsSleepMode,
+  type TtsVoiceOption,
+} from "@/composables/useTts";
 
 const props = defineProps<{
   visible: boolean;
@@ -11,6 +16,8 @@ const props = defineProps<{
   voices: TtsVoiceOption[];
   currentIndex: number;
   totalSegments: number;
+  sleepMode: TtsSleepMode;
+  sleepRemainingSec: number;
 }>();
 
 const emit = defineEmits<{
@@ -19,8 +26,22 @@ const emit = defineEmits<{
   next: [];
   changeRate: [rate: number];
   changeVoice: [voiceURI: string];
+  changeSleep: [mode: TtsSleepMode];
   stop: [];
 }>();
+
+function formatCountdown(totalSec: number): string {
+  const safe = Math.max(0, Math.floor(totalSec));
+  const mins = Math.floor(safe / 60);
+  const secs = safe % 60;
+  return `${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
+}
+
+const sleepBadge = computed(() => {
+  if (props.sleepMode === "off") return "";
+  if (props.sleepMode === "chapter") return "本章后停";
+  return formatCountdown(props.sleepRemainingSec);
+});
 
 const chineseVoices = computed(() => props.voices.filter((v) => v.isChinese));
 const otherVoices = computed(() => props.voices.filter((v) => !v.isChinese));
@@ -95,6 +116,22 @@ const segmentLabel = computed(() =>
           </option>
         </optgroup>
       </select>
+
+      <div class="tts-sleep">
+        <Timer :size="13" :stroke-width="1.6" class="tts-sleep-icon" />
+        <select
+          class="tts-select tts-sleep-select"
+          :value="sleepMode"
+          title="睡眠定时"
+          aria-label="听书睡眠定时"
+          @change="emit('changeSleep', ($event.target as HTMLSelectElement).value as TtsSleepMode)"
+        >
+          <option v-for="opt in TTS_SLEEP_OPTIONS" :key="opt.value" :value="opt.value">
+            {{ opt.label }}
+          </option>
+        </select>
+        <span v-if="sleepBadge" class="tts-sleep-badge">{{ sleepBadge }}</span>
+      </div>
 
       <span class="tts-progress">{{ segmentLabel }}</span>
 
@@ -179,8 +216,31 @@ const segmentLabel = computed(() =>
 }
 
 .tts-voice {
-  width: 168px;
-  max-width: 32vw;
+  width: 152px;
+  max-width: 24vw;
+}
+
+.tts-sleep {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+}
+
+.tts-sleep-icon {
+  color: var(--text-muted);
+  flex-shrink: 0;
+}
+
+.tts-sleep-select {
+  width: 106px;
+}
+
+.tts-sleep-badge {
+  font-size: 11.5px;
+  color: var(--accent);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 
 .tts-progress {

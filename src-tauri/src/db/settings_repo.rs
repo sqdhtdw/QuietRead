@@ -1,6 +1,7 @@
 use crate::db::DbManager;
 use crate::error::{AppError, AppResult};
 use crate::models::{now_millis, AppSettings, AppSettingsPatch};
+use crate::system::secret;
 use rusqlite::{params, Connection};
 use std::collections::HashMap;
 
@@ -40,6 +41,51 @@ pub fn get_app_settings_with_conn(conn: &Connection) -> AppResult<AppSettings> {
         page_padding_x: parse_key(&map, "pagePaddingX", d.page_padding_x).clamp(16.0, 120.0),
         zh_convert: parse_key(&map, "zhConvert", d.zh_convert),
         fix_line_breaks: parse_key(&map, "fixLineBreaks", d.fix_line_breaks),
+        reading_mode: {
+            let mode = parse_key(&map, "readingMode", d.reading_mode.clone());
+            if is_valid_reading_mode(&mode) {
+                mode
+            } else {
+                d.reading_mode
+            }
+        },
+        auto_scroll_speed: {
+            let speed = parse_key(&map, "autoScrollSpeed", d.auto_scroll_speed);
+            if speed.is_finite() {
+                speed.clamp(15.0, 240.0)
+            } else {
+                d.auto_scroll_speed
+            }
+        },
+        auto_flip_interval_sec: parse_key(&map, "autoFlipIntervalSec", d.auto_flip_interval_sec)
+            .clamp(2, 60),
+        follow_system_theme: parse_key(&map, "followSystemTheme", d.follow_system_theme),
+        day_theme: {
+            let t = parse_key(&map, "dayTheme", d.day_theme.clone());
+            if is_valid_day_theme(&t) {
+                t
+            } else {
+                d.day_theme
+            }
+        },
+        night_theme: {
+            let t = parse_key(&map, "nightTheme", d.night_theme.clone());
+            if is_valid_theme(&t) {
+                t
+            } else {
+                d.night_theme
+            }
+        },
+        mini_window_width: parse_key(&map, "miniWindowWidth", d.mini_window_width).clamp(280, 900),
+        mini_window_height: parse_key(&map, "miniWindowHeight", d.mini_window_height)
+            .clamp(160, 720),
+        mini_window_opacity: parse_key(&map, "miniWindowOpacity", d.mini_window_opacity)
+            .clamp(30, 100),
+        mini_window_always_on_top: parse_key(
+            &map,
+            "miniWindowAlwaysOnTop",
+            d.mini_window_always_on_top,
+        ),
         window_opacity: parse_key(&map, "windowOpacity", d.window_opacity).clamp(0.35, 1.0),
         always_on_top: parse_key(&map, "alwaysOnTop", d.always_on_top),
         close_behavior: parse_key(&map, "closeBehavior", d.close_behavior),
@@ -48,6 +94,17 @@ pub fn get_app_settings_with_conn(conn: &Connection) -> AppResult<AppSettings> {
         auto_restore_last_book: parse_key(&map, "autoRestoreLastBook", d.auto_restore_last_book),
         last_book_id: parse_key(&map, "lastBookId", d.last_book_id),
         ignored_update_version: parse_key(&map, "ignoredUpdateVersion", d.ignored_update_version),
+        watch_folder_enabled: parse_key(&map, "watchFolderEnabled", d.watch_folder_enabled),
+        watch_folder_path: parse_key(&map, "watchFolderPath", d.watch_folder_path),
+        tomato_bridge_mode: parse_key(&map, "tomatoBridgeMode", d.tomato_bridge_mode),
+        tomato_exe_path: parse_key(&map, "tomatoExePath", d.tomato_exe_path),
+        tomato_server_url: parse_key(&map, "tomatoServerUrl", d.tomato_server_url),
+        tomato_password: secret::decrypt_secret(&parse_key(
+            &map,
+            "tomatoPassword",
+            d.tomato_password,
+        )),
+        tomato_output_format: parse_key(&map, "tomatoOutputFormat", d.tomato_output_format),
     })
 }
 
@@ -69,8 +126,22 @@ fn upsert_json<T: serde::Serialize>(
 
 pub fn update_app_settings(db: &DbManager, patch: &AppSettingsPatch) -> AppResult<AppSettings> {
     if let Some(theme) = patch.theme.as_deref() {
-        if !matches!(theme, "paper" | "sepia" | "sage" | "ink") {
+        if !is_valid_theme(theme) {
             return Err(AppError::InvalidArgument(format!("不支持的主题：{theme}")));
+        }
+    }
+    if let Some(day_theme) = patch.day_theme.as_deref() {
+        if !is_valid_day_theme(day_theme) {
+            return Err(AppError::InvalidArgument(format!(
+                "不支持的日间主题：{day_theme}"
+            )));
+        }
+    }
+    if let Some(night_theme) = patch.night_theme.as_deref() {
+        if !is_valid_theme(night_theme) {
+            return Err(AppError::InvalidArgument(format!(
+                "不支持的夜间主题：{night_theme}"
+            )));
         }
     }
     if let Some(zh) = patch.zh_convert.as_deref() {
@@ -78,9 +149,40 @@ pub fn update_app_settings(db: &DbManager, patch: &AppSettingsPatch) -> AppResul
             return Err(AppError::InvalidArgument(format!("无效的繁简模式：{zh}")));
         }
     }
+    if let Some(mode) = patch.reading_mode.as_deref() {
+        if !is_valid_reading_mode(mode) {
+            return Err(AppError::InvalidArgument(format!("无效的阅读模式：{mode}")));
+        }
+    }
+    if let Some(speed) = patch.auto_scroll_speed {
+        if !speed.is_finite() {
+            return Err(AppError::InvalidArgument("自动滚屏速度无效".to_string()));
+        }
+    }
     if let Some(cb) = patch.close_behavior.as_deref() {
         if !matches!(cb, "exit" | "tray") {
             return Err(AppError::InvalidArgument(format!("无效的关闭行为：{cb}")));
+        }
+    }
+    if let Some(mode) = patch.tomato_bridge_mode.as_deref() {
+        if !matches!(mode, "managed" | "external") {
+            return Err(AppError::InvalidArgument(format!("无效的桥接模式：{mode}")));
+        }
+    }
+    if let Some(fmt) = patch.tomato_output_format.as_deref() {
+        if !matches!(fmt, "epub" | "txt") {
+            return Err(AppError::InvalidArgument(format!("无效的下载格式：{fmt}")));
+        }
+    }
+    if let Some(url) = patch.tomato_server_url.as_deref() {
+        let trimmed = url.trim();
+        if !trimmed.is_empty()
+            && !trimmed.starts_with("http://")
+            && !trimmed.starts_with("https://")
+        {
+            return Err(AppError::InvalidArgument(
+                "服务地址需以 http:// 或 https:// 开头".to_string(),
+            ));
         }
     }
 
@@ -119,6 +221,36 @@ pub fn update_app_settings(db: &DbManager, patch: &AppSettingsPatch) -> AppResul
         if let Some(v) = patch.fix_line_breaks {
             upsert_json(tx, "fixLineBreaks", &v, now)?;
         }
+        if let Some(v) = &patch.reading_mode {
+            upsert_json(tx, "readingMode", v, now)?;
+        }
+        if let Some(v) = patch.auto_scroll_speed {
+            upsert_json(tx, "autoScrollSpeed", &v.clamp(15.0, 240.0), now)?;
+        }
+        if let Some(v) = patch.auto_flip_interval_sec {
+            upsert_json(tx, "autoFlipIntervalSec", &v.clamp(2, 60), now)?;
+        }
+        if let Some(v) = patch.follow_system_theme {
+            upsert_json(tx, "followSystemTheme", &v, now)?;
+        }
+        if let Some(v) = &patch.day_theme {
+            upsert_json(tx, "dayTheme", v, now)?;
+        }
+        if let Some(v) = &patch.night_theme {
+            upsert_json(tx, "nightTheme", v, now)?;
+        }
+        if let Some(v) = patch.mini_window_width {
+            upsert_json(tx, "miniWindowWidth", &v.clamp(280, 900), now)?;
+        }
+        if let Some(v) = patch.mini_window_height {
+            upsert_json(tx, "miniWindowHeight", &v.clamp(160, 720), now)?;
+        }
+        if let Some(v) = patch.mini_window_opacity {
+            upsert_json(tx, "miniWindowOpacity", &v.clamp(30, 100), now)?;
+        }
+        if let Some(v) = patch.mini_window_always_on_top {
+            upsert_json(tx, "miniWindowAlwaysOnTop", &v, now)?;
+        }
         if let Some(v) = patch.window_opacity {
             upsert_json(tx, "windowOpacity", &v.clamp(0.35, 1.0), now)?;
         }
@@ -143,6 +275,34 @@ pub fn update_app_settings(db: &DbManager, patch: &AppSettingsPatch) -> AppResul
         if let Some(v) = &patch.ignored_update_version {
             upsert_json(tx, "ignoredUpdateVersion", &v.trim(), now)?;
         }
+        if let Some(v) = patch.watch_folder_enabled {
+            upsert_json(tx, "watchFolderEnabled", &v, now)?;
+        }
+        if let Some(v) = &patch.watch_folder_path {
+            upsert_json(tx, "watchFolderPath", &v.trim(), now)?;
+        }
+        if let Some(v) = &patch.tomato_bridge_mode {
+            upsert_json(tx, "tomatoBridgeMode", v, now)?;
+        }
+        if let Some(v) = &patch.tomato_exe_path {
+            upsert_json(tx, "tomatoExePath", &v.trim(), now)?;
+        }
+        if let Some(v) = &patch.tomato_server_url {
+            let trimmed = v.trim().trim_end_matches('/');
+            let normalized = if trimmed.is_empty() {
+                "http://127.0.0.1:18423"
+            } else {
+                trimmed
+            };
+            upsert_json(tx, "tomatoServerUrl", &normalized, now)?;
+        }
+        if let Some(v) = &patch.tomato_password {
+            let protected = secret::encrypt_secret(v)?;
+            upsert_json(tx, "tomatoPassword", &protected, now)?;
+        }
+        if let Some(v) = &patch.tomato_output_format {
+            upsert_json(tx, "tomatoOutputFormat", v, now)?;
+        }
         get_app_settings_with_conn(tx)
     })
 }
@@ -160,7 +320,21 @@ pub fn reset_reader_settings(db: &DbManager) -> AppResult<AppSettings> {
         content_width: Some(d.content_width),
         page_padding_x: Some(d.page_padding_x),
         zh_convert: Some(d.zh_convert),
+        reading_mode: Some(d.reading_mode),
+        follow_system_theme: Some(false),
         ..Default::default()
     };
     update_app_settings(db, &patch)
+}
+
+fn is_valid_theme(theme: &str) -> bool {
+    matches!(theme, "paper" | "sepia" | "sage" | "ink")
+}
+
+fn is_valid_day_theme(theme: &str) -> bool {
+    matches!(theme, "paper" | "sepia" | "sage")
+}
+
+fn is_valid_reading_mode(mode: &str) -> bool {
+    matches!(mode, "scroll" | "paginated-single" | "paginated-dual")
 }

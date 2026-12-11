@@ -9,6 +9,8 @@ import type { SearchMatch } from "@/types";
 const props = defineProps<{
   open: boolean;
   bookId: string | null;
+  initialKeyword?: string;
+  searchTriggerToken?: number;
 }>();
 
 const emit = defineEmits<{
@@ -35,6 +37,19 @@ watch(
       inputRef.value?.focus();
       inputRef.value?.select();
     }
+  },
+);
+
+watch(
+  () => props.searchTriggerToken,
+  async (token) => {
+    if (!token) return;
+    const kw = (props.initialKeyword ?? "").trim();
+    if (!kw) return;
+    keyword.value = kw;
+    isRegex.value = false;
+    await nextTick();
+    void runSearch();
   },
 );
 

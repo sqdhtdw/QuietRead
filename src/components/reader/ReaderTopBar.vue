@@ -1,5 +1,18 @@
 <script setup lang="ts">
-import { ArrowLeft, Bookmark, Filter, Headphones, List, Pin, PinOff, Search, Type } from "lucide-vue-next";
+import {
+  ArrowLeft,
+  Bookmark,
+  Filter,
+  Headphones,
+  List,
+  Pause,
+  PictureInPicture2,
+  Pin,
+  PinOff,
+  Play,
+  Search,
+  Type,
+} from "lucide-vue-next";
 import TitleBar from "@/components/layout/TitleBar.vue";
 import type { ReaderDrawer } from "@/stores/reader";
 
@@ -9,6 +22,8 @@ defineProps<{
   activeDrawer: ReaderDrawer;
   alwaysOnTop: boolean;
   ttsActive: boolean;
+  autoReadActive: boolean;
+  autoReadPaused: boolean;
 }>();
 
 const emit = defineEmits<{
@@ -16,6 +31,8 @@ const emit = defineEmits<{
   toggleDrawer: [drawer: Exclude<ReaderDrawer, null>];
   togglePin: [];
   toggleTts: [];
+  toggleAutoRead: [];
+  toggleMini: [];
 }>();
 </script>
 
@@ -94,12 +111,32 @@ const emit = defineEmits<{
       <button
         type="button"
         class="icon-btn"
+        :class="{ 'is-active': autoReadActive }"
+        :title="autoReadActive ? (autoReadPaused ? '继续自动阅读 (A)' : '暂停自动阅读 (A)') : '自动阅读 (A)'"
+        aria-label="自动阅读"
+        @click="emit('toggleAutoRead')"
+      >
+        <Pause v-if="autoReadActive && !autoReadPaused" :size="14" :stroke-width="1.6" />
+        <Play v-else :size="14" :stroke-width="1.6" />
+      </button>
+      <button
+        type="button"
+        class="icon-btn"
         :class="{ 'is-active': ttsActive }"
         :title="ttsActive ? '关闭听书' : '离线听书'"
         :aria-label="ttsActive ? '关闭听书' : '离线听书'"
         @click="emit('toggleTts')"
       >
         <Headphones :size="15" :stroke-width="1.6" />
+      </button>
+      <button
+        type="button"
+        class="icon-btn"
+        title="摸鱼小窗 (Alt+M)"
+        aria-label="摸鱼小窗"
+        @click="emit('toggleMini')"
+      >
+        <PictureInPicture2 :size="14" :stroke-width="1.6" />
       </button>
       <button
         type="button"

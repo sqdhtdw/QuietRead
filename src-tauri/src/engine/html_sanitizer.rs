@@ -118,6 +118,21 @@ pub fn preprocess_xhtml(raw: &str) -> String {
     replace_html_entities(&closed)
 }
 
+fn find_bytes(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    if needle.is_empty() {
+        return Some(0);
+    }
+    haystack.windows(needle.len()).position(|w| w == needle)
+}
+
+fn push_safe_slice(out: &mut String, input: &str, start: usize, end: usize) {
+    let clamped_end = input.floor_char_boundary(end.min(input.len()));
+    let clamped_start = input.floor_char_boundary(start.min(clamped_end));
+    if let Some(seg) = input.get(clamped_start..clamped_end) {
+        out.push_str(seg);
+    }
+}
+
 /// 将元素标签内的 `xlink:href=` 属性名统一替换为 `href=`，兼容缺少 `xmlns:xlink` 声明的老旧 EPUB（跳过正文、注释、CDATA 与属性值内部）
 fn normalize_xlink_href(input: &str) -> String {
     if !input.as_bytes().windows(11).any(|w| w.eq_ignore_ascii_case(b"xlink:href=")) {
@@ -135,25 +150,23 @@ fn normalize_xlink_href(input: &str) -> String {
                 .position(|&b| b == b'<')
                 .map(|p| i + p)
                 .unwrap_or(len);
-            out.push_str(&input[i..next]);
+            push_safe_slice(&mut out, input, i, next);
             i = next;
             continue;
         }
-        if input[i..].starts_with("<!--") {
-            let end = input[i + 4..]
-                .find("-->")
+        if bytes[i..].starts_with(b"<!--") {
+            let end = find_bytes(&bytes[i + 4..], b"-->")
                 .map(|p| i + 4 + p + 3)
                 .unwrap_or(len);
-            out.push_str(&input[i..end]);
+            push_safe_slice(&mut out, input, i, end);
             i = end;
             continue;
         }
-        if input[i..].starts_with("<![CDATA[") {
-            let end = input[i + 9..]
-                .find("]]>")
+        if bytes[i..].starts_with(b"<![CDATA[") {
+            let end = find_bytes(&bytes[i + 9..], b"]]>")
                 .map(|p| i + 9 + p + 3)
                 .unwrap_or(len);
-            out.push_str(&input[i..end]);
+            push_safe_slice(&mut out, input, i, end);
             i = end;
             continue;
         }
@@ -164,7 +177,9 @@ fn normalize_xlink_href(input: &str) -> String {
         while i < len {
             let b = bytes[i];
             if let Some(q) = quote {
-                let ch = input[i..].chars().next().unwrap();
+                let Some(ch) = input.get(i..).and_then(|s| s.chars().next()) else {
+                    break;
+                };
                 out.push(ch);
                 i += ch.len_utf8();
                 if b == q {
@@ -192,7 +207,9 @@ fn normalize_xlink_href(input: &str) -> String {
                 i += 11;
                 continue;
             }
-            let ch = input[i..].chars().next().unwrap();
+            let Some(ch) = input.get(i..).and_then(|s| s.chars().next()) else {
+                break;
+            };
             out.push(ch);
             i += ch.len_utf8();
         }
@@ -203,45 +220,65 @@ fn normalize_xlink_href(input: &str) -> String {
 
 fn strip_doctype(input: &str) -> String {
     let bytes = input.as_bytes();
-    let mut out = String::with_capacity(input.len());
+    let len = bytes.len();
+    let mut out = String::with_capacity(len);
     let mut i = 0usize;
     let mut copy_from = 0usize;
 
-    while i + 9 <= bytes.len() {
-        if bytes[i] == b'<' && bytes[i + 1] == b'!' && input[i..].len() >= 9 {
-            let head = &input[i..i + 9];
-            if head.eq_ignore_ascii_case("<!doctype") {
-                out.push_str(&input[copy_from..i]);
-                i += 9;
-                let mut bracket_depth = 0usize;
-                let mut quote: Option<u8> = None;
-                while i < bytes.len() {
-                    let b = bytes[i];
-                    if let Some(q) = quote {
-                        if b == q {
-                            quote = None;
-                        }
-                    } else {
-                        match b {
-                            b'"' | b'\'' => quote = Some(b),
-                            b'[' => bracket_depth += 1,
-                            b']' => bracket_depth = bracket_depth.saturating_sub(1),
-                            b'>' if bracket_depth == 0 => {
-                                i += 1;
-                                break;
-                            }
-                            _ => {}
-                        }
+    while i < len {
+        if bytes[i] != b'<' {
+            let next = bytes[i..]
+                .iter()
+                .position(|&b| b == b'<')
+                .map(|p| i + p)
+                .unwrap_or(len);
+            i = next;
+            continue;
+        }
+        // 跳过 HTML 注释与 CDATA，防止误删其中文本，也避免在注释中文边界做定长 &str 切片
+        if bytes[i..].starts_with(b"<!--") {
+            i = find_bytes(&bytes[i + 4..], b"-->")
+                .map(|p| i + 4 + p + 3)
+                .unwrap_or(len);
+            continue;
+        }
+        if bytes[i..].starts_with(b"<![CDATA[") {
+            i = find_bytes(&bytes[i + 9..], b"]]>")
+                .map(|p| i + 9 + p + 3)
+                .unwrap_or(len);
+            continue;
+        }
+        if i + 9 <= len && bytes[i..i + 9].eq_ignore_ascii_case(b"<!doctype") {
+            push_safe_slice(&mut out, input, copy_from, i);
+            i += 9;
+            let mut bracket_depth = 0usize;
+            let mut quote: Option<u8> = None;
+            while i < len {
+                let b = bytes[i];
+                if let Some(q) = quote {
+                    if b == q {
+                        quote = None;
                     }
-                    i += 1;
+                } else {
+                    match b {
+                        b'"' | b'\'' => quote = Some(b),
+                        b'[' => bracket_depth += 1,
+                        b']' => bracket_depth = bracket_depth.saturating_sub(1),
+                        b'>' if bracket_depth == 0 => {
+                            i += 1;
+                            break;
+                        }
+                        _ => {}
+                    }
                 }
-                copy_from = i;
-                continue;
+                i += 1;
             }
+            copy_from = i;
+            continue;
         }
         i += 1;
     }
-    out.push_str(&input[copy_from..]);
+    push_safe_slice(&mut out, input, copy_from, len);
     out
 }
 
@@ -259,26 +296,24 @@ fn self_close_void_tags(input: &str) -> String {
                 .position(|&b| b == b'<')
                 .map(|p| i + p)
                 .unwrap_or(len);
-            out.push_str(&input[i..next]);
+            push_safe_slice(&mut out, input, i, next);
             i = next;
             continue;
         }
 
-        if input[i..].starts_with("<!--") {
-            let end = input[i + 4..]
-                .find("-->")
+        if bytes[i..].starts_with(b"<!--") {
+            let end = find_bytes(&bytes[i + 4..], b"-->")
                 .map(|p| i + 4 + p + 3)
                 .unwrap_or(len);
-            out.push_str(&input[i..end]);
+            push_safe_slice(&mut out, input, i, end);
             i = end;
             continue;
         }
-        if input[i..].starts_with("<![CDATA[") {
-            let end = input[i + 9..]
-                .find("]]>")
+        if bytes[i..].starts_with(b"<![CDATA[") {
+            let end = find_bytes(&bytes[i + 9..], b"]]>")
                 .map(|p| i + 9 + p + 3)
                 .unwrap_or(len);
-            out.push_str(&input[i..end]);
+            push_safe_slice(&mut out, input, i, end);
             i = end;
             continue;
         }
@@ -301,22 +336,24 @@ fn self_close_void_tags(input: &str) -> String {
         }
 
         if j >= len {
-            out.push_str(&input[i..]);
+            push_safe_slice(&mut out, input, i, len);
             break;
         }
 
-        let inner = &input[i + 1..j];
+        let Some(inner) = input.get(i + 1..j) else {
+            push_safe_slice(&mut out, input, i, j + 1);
+            i = j + 1;
+            continue;
+        };
         let trimmed = inner.trim();
-        let is_closing = trimmed.starts_with('/');
-        let name_slice = if is_closing {
-            trimmed[1..].trim_start()
-        } else {
-            trimmed
+        let (is_closing, name_slice) = match trimmed.strip_prefix('/') {
+            Some(rest) => (true, rest.trim_start()),
+            None => (false, trimmed),
         };
         let name_end = name_slice
             .find(|c: char| !c.is_ascii_alphanumeric())
             .unwrap_or(name_slice.len());
-        let tag_name = &name_slice[..name_end];
+        let tag_name = name_slice.get(..name_end).unwrap_or("");
 
         let is_target_void = tag_name.eq_ignore_ascii_case("br")
             || tag_name.eq_ignore_ascii_case("hr")
@@ -337,7 +374,7 @@ fn self_close_void_tags(input: &str) -> String {
             }
         }
 
-        out.push_str(&input[i..=j]);
+        push_safe_slice(&mut out, input, i, j + 1);
         i = j + 1;
     }
 
@@ -371,10 +408,7 @@ pub fn sanitize_anchor_id(raw: &str) -> String {
 }
 
 pub fn epub_parent_dir(path: &str) -> &str {
-    match path.rfind('/') {
-        Some(idx) => &path[..idx],
-        None => "",
-    }
+    path.rsplit_once('/').map(|(dir, _)| dir).unwrap_or("")
 }
 
 /// 归一化 EPUB 归档内相对路径；检测到路径穿越、反斜杠或空字节时返回 None

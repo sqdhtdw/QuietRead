@@ -2,7 +2,7 @@ use crate::error::AppResult;
 use crate::models::now_millis;
 use rusqlite::{params, Connection};
 
-pub const CURRENT_SCHEMA_VERSION: i32 = 1;
+pub const CURRENT_SCHEMA_VERSION: i32 = 3;
 
 pub const REQUIRED_TABLES: &[&str] = &[
     "books",
@@ -177,9 +177,61 @@ pub fn run_migrations(conn: &mut Connection) -> AppResult<()> {
             }
         }
 
+        tx.pragma_update(None, "user_version", 1)?;
+    }
+
+    if version < 2 {
+        if !column_exists(&tx, "books", "external_source_key")? {
+            tx.execute_batch("ALTER TABLE books ADD COLUMN external_source_key TEXT;")?;
+        }
+        tx.execute_batch(
+            "CREATE UNIQUE INDEX IF NOT EXISTS idx_books_external_source_key
+             ON books (external_source_key)
+             WHERE external_source_key IS NOT NULL;",
+        )?;
+        tx.pragma_update(None, "user_version", 2)?;
+    }
+
+    if version < 3 {
+        tx.execute_batch(
+            "CREATE TABLE IF NOT EXISTS book_highlights (
+                 id              TEXT PRIMARY KEY,
+                 book_id         TEXT NOT NULL,
+                 chapter_index   INTEGER NOT NULL,
+                 quote_text      TEXT NOT NULL,
+                 prefix_context  TEXT NOT NULL DEFAULT '',
+                 suffix_context  TEXT NOT NULL DEFAULT '',
+                 color           TEXT NOT NULL DEFAULT 'amber' CHECK (color IN ('amber', 'sage', 'rose')),
+                 note            TEXT NOT NULL DEFAULT '',
+                 created_at      INTEGER NOT NULL,
+                 updated_at      INTEGER NOT NULL,
+                 FOREIGN KEY (book_id) REFERENCES books(id) ON DELETE CASCADE
+             );
+
+             CREATE INDEX IF NOT EXISTS idx_book_highlights_book_chapter
+                 ON book_highlights (book_id, chapter_index);
+
+             CREATE TABLE IF NOT EXISTS daily_reading_stats (
+                 stat_date         TEXT PRIMARY KEY,
+                 duration_seconds  INTEGER NOT NULL DEFAULT 0,
+                 chapters_read     INTEGER NOT NULL DEFAULT 0,
+                 updated_at        INTEGER NOT NULL
+             );",
+        )?;
         tx.pragma_update(None, "user_version", CURRENT_SCHEMA_VERSION)?;
     }
 
     tx.commit()?;
     Ok(())
+}
+
+fn column_exists(conn: &Connection, table: &str, column: &str) -> AppResult<bool> {
+    let mut stmt = conn.prepare(&format!("PRAGMA table_info({table});"))?;
+    let rows = stmt.query_map([], |row| row.get::<_, String>(1))?;
+    for name in rows {
+        if name?.eq_ignore_ascii_case(column) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }

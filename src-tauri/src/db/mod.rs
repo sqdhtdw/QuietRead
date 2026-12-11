@@ -8,6 +8,7 @@ pub mod tags_repo;
 
 use crate::error::{AppError, AppResult};
 use crate::models::{now_millis, BackupSummary};
+use crate::system::startup_log;
 use rusqlite::{Connection, OpenFlags, Transaction};
 use std::collections::HashSet;
 use std::fs::{self, File};
@@ -46,9 +47,15 @@ impl DbManager {
             | OpenFlags::SQLITE_OPEN_CREATE
             | OpenFlags::SQLITE_OPEN_NO_MUTEX;
         let conn = Connection::open_with_flags(path, flags)?;
+        if let Err(err) = conn.execute_batch("PRAGMA journal_mode = WAL;") {
+            startup_log::log_warn(
+                "db.journal_mode",
+                &format!("启用 SQLite WAL 模式失败，已回退 DELETE 模式：{err}"),
+            );
+            conn.execute_batch("PRAGMA journal_mode = DELETE;")?;
+        }
         conn.execute_batch(
-            "PRAGMA journal_mode = WAL;
-             PRAGMA synchronous = NORMAL;
+            "PRAGMA synchronous = NORMAL;
              PRAGMA busy_timeout = 5000;
              PRAGMA foreign_keys = ON;
              PRAGMA temp_store = MEMORY;",
@@ -160,6 +167,12 @@ impl DbManager {
         if let Err(err) = fs::copy(&self.db_path, &tmp_path) {
             let _ = fs::remove_file(&tmp_path);
             return Err(err.into());
+        }
+        if let Err(err) = sanitize_backup_file(&tmp_path) {
+            let _ = fs::remove_file(&tmp_path);
+            let _ = fs::remove_file(sidecar_path(&tmp_path, "-wal"));
+            let _ = fs::remove_file(sidecar_path(&tmp_path, "-shm"));
+            return Err(err);
         }
         replace_file(&tmp_path, dest_path)?;
 
@@ -309,6 +322,23 @@ fn collect_backup_summary(
         rule_count,
         exported_or_restored_at: now_millis(),
     })
+}
+
+fn sanitize_backup_file(path: &Path) -> AppResult<()> {
+    {
+        let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+        let conn = Connection::open_with_flags(path, flags)?;
+        // 移除外部下载器凭据并通过 VACUUM 重写空闲页，杜绝原始字节残留
+        conn.execute_batch(
+            "PRAGMA journal_mode = DELETE;
+             DELETE FROM app_settings WHERE key = 'tomatoPassword';
+             VACUUM;",
+        )?;
+    }
+    let _ = fs::remove_file(sidecar_path(path, "-wal"));
+    let _ = fs::remove_file(sidecar_path(path, "-shm"));
+    let _ = fs::remove_file(sidecar_path(path, "-journal"));
+    Ok(())
 }
 
 fn sidecar_path(base: &Path, suffix: &str) -> PathBuf {

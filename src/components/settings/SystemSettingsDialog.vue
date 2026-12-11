@@ -1,16 +1,30 @@
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { confirm, open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
-import { Copy, Download, RefreshCw, Upload, X } from "lucide-vue-next";
+import { Copy, Download, FolderOpen, RefreshCw, Upload, X } from "lucide-vue-next";
 import { formatApiError } from "@/api/client";
+import { scanWatchFolder } from "@/api/provider";
 import { exportBackup, getAppInfo, importBackup, setBossKey } from "@/api/system";
+import { providerStore } from "@/stores/provider";
 import { settingsStore } from "@/stores/settings";
 import { toastStore } from "@/stores/toast";
 import { updaterStore } from "@/stores/updater";
-import { ApiError, type AppInfo, type CloseBehavior } from "@/types";
+import {
+  ApiError,
+  type AppInfo,
+  type CloseBehavior,
+  type DayThemeId,
+  type TomatoBridgeMode,
+  type TomatoOutputFormat,
+} from "@/types";
 import { formatFileSize } from "@/utils/format";
 
 const BOSS_KEY_PRESETS = ["Alt+Q", "Ctrl+Shift+H"] as const;
+const DAY_THEMES: { value: DayThemeId; label: string }[] = [
+  { value: "paper", label: "素白" },
+  { value: "sepia", label: "羊皮" },
+  { value: "sage", label: "护眼" },
+];
 
 const props = defineProps<{
   open: boolean;
@@ -33,6 +47,16 @@ const bossSaving = ref(false);
 const bossError = ref<string | null>(null);
 
 const backupBusy = ref(false);
+const scanBusy = ref(false);
+const watchNotice = ref<string | null>(null);
+const watchNoticeError = ref(false);
+
+const serverUrlDraft = ref("http://127.0.0.1:18423");
+const passwordDraft = ref("");
+const bridgeTesting = ref(false);
+const bridgeNotice = ref<string | null>(null);
+const bridgeNoticeError = ref(false);
+
 let opacityTimer: number | null = null;
 let pendingOpacity: number | null = null;
 
@@ -59,6 +83,132 @@ function syncBossDraftFromStore() {
   bossEnabled.value = s.data.bossKeyEnabled;
   bossShortcut.value = s.data.bossKeyShortcut || "Alt+Q";
   bossError.value = null;
+}
+
+function syncBridgeDraftFromStore() {
+  serverUrlDraft.value = s.data.tomatoServerUrl || "http://127.0.0.1:18423";
+  passwordDraft.value = s.data.tomatoPassword || "";
+}
+
+async function pickWatchFolder() {
+  try {
+    const selected = await openDialog({
+      title: "选择自动监听文件夹",
+      multiple: false,
+      directory: true,
+    });
+    if (!selected || Array.isArray(selected)) return;
+    watchNotice.value = null;
+    await settingsStore.patch({ watchFolderPath: selected });
+  } catch (err) {
+    toastStore.error(formatApiError(err, "选择文件夹失败"));
+  }
+}
+
+function clearWatchFolder() {
+  watchNotice.value = null;
+  void settingsStore.patch({ watchFolderPath: "", watchFolderEnabled: false });
+}
+
+async function handleScanWatchFolder() {
+  if (scanBusy.value) return;
+  scanBusy.value = true;
+  watchNotice.value = null;
+  watchNoticeError.value = false;
+  try {
+    const res = await scanWatchFolder();
+    const parts = [`扫描 ${res.scanned} 个文件`];
+    if (res.imported > 0) parts.push(`新增 ${res.imported} 本`);
+    if (res.updated > 0) parts.push(`更新 ${res.updated} 本`);
+    if (res.skipped > 0) parts.push(`跳过 ${res.skipped} 本`);
+    if (res.failed > 0) parts.push(`失败 ${res.failed} 本`);
+    watchNotice.value = parts.join("，");
+    watchNoticeError.value = res.failed > 0;
+  } catch (err) {
+    watchNotice.value = formatApiError(err, "扫描监听目录失败");
+    watchNoticeError.value = true;
+  } finally {
+    scanBusy.value = false;
+  }
+}
+
+function setBridgeMode(mode: TomatoBridgeMode) {
+  if (s.data.tomatoBridgeMode === mode) return;
+  bridgeNotice.value = null;
+  bridgeNoticeError.value = false;
+  void settingsStore.patch({ tomatoBridgeMode: mode });
+}
+
+function setOutputFormat(format: TomatoOutputFormat) {
+  if (s.data.tomatoOutputFormat === format) return;
+  void settingsStore.patch({ tomatoOutputFormat: format });
+}
+
+async function pickTomatoExe() {
+  try {
+    const selected = await openDialog({
+      title: "选择 Tomato-Novel-Downloader 可执行文件",
+      multiple: false,
+      directory: false,
+      filters: [{ name: "可执行文件", extensions: ["exe"] }],
+    });
+    if (!selected || Array.isArray(selected)) return;
+    bridgeNotice.value = null;
+    bridgeNoticeError.value = false;
+    await settingsStore.patch({ tomatoExePath: selected });
+  } catch (err) {
+    toastStore.error(formatApiError(err, "选择可执行文件失败"));
+  }
+}
+
+function clearTomatoExe() {
+  bridgeNotice.value = null;
+  bridgeNoticeError.value = false;
+  void settingsStore.patch({ tomatoExePath: "" });
+}
+
+async function saveExternalBridgeDraft(silent = false): Promise<boolean> {
+  const nextUrl = (serverUrlDraft.value.trim().replace(/\/+$/, "") || "http://127.0.0.1:18423");
+  const nextPwd = passwordDraft.value;
+  if (nextUrl === s.data.tomatoServerUrl && nextPwd === s.data.tomatoPassword) {
+    return true;
+  }
+  const saved = await settingsStore.patch(
+    {
+      tomatoServerUrl: nextUrl,
+      tomatoPassword: nextPwd,
+    },
+    silent,
+  );
+  if (saved) {
+    syncBridgeDraftFromStore();
+    return true;
+  }
+  return false;
+}
+
+async function handleTestBridgeConnection() {
+  if (bridgeTesting.value) return;
+  bridgeNotice.value = null;
+  bridgeNoticeError.value = false;
+  if (s.data.tomatoBridgeMode === "external") {
+    const ok = await saveExternalBridgeDraft(true);
+    if (!ok) {
+      bridgeNotice.value = "服务地址需以 http:// 或 https:// 开头";
+      bridgeNoticeError.value = true;
+      return;
+    }
+  }
+  bridgeTesting.value = true;
+  try {
+    const status = await providerStore.refreshStatus("tomato");
+    if (status) {
+      bridgeNotice.value = status.message;
+      bridgeNoticeError.value = !status.connected;
+    }
+  } finally {
+    bridgeTesting.value = false;
+  }
 }
 
 function flushOpacity(explicit?: number) {
@@ -229,6 +379,7 @@ async function handleImportBackup() {
     const summary = await importBackup(selected);
     await settingsStore.load();
     syncBossDraftFromStore();
+    syncBridgeDraftFromStore();
     await loadInfo();
     emit("restored");
     toastStore.success(
@@ -262,11 +413,17 @@ watch(
   () => props.open,
   (isOpen) => {
     updaterStore.clearManualNotice();
+    watchNotice.value = null;
+    bridgeNotice.value = null;
     if (isOpen) {
       syncBossDraftFromStore();
+      syncBridgeDraftFromStore();
       void loadInfo();
     } else {
       flushOpacity();
+      if (s.data.tomatoBridgeMode === "external") {
+        void saveExternalBridgeDraft(true);
+      }
     }
   },
 );
@@ -366,6 +523,78 @@ onBeforeUnmount(() => {
               @change="flushOpacity(Number(($event.target as HTMLInputElement).value))"
             />
           </div>
+
+          <label class="setting-row is-clickable">
+            <span class="setting-label">跟随 Windows 深浅色自动切换主题</span>
+            <input
+              type="checkbox"
+              class="setting-check"
+              :checked="s.data.followSystemTheme"
+              @change="
+                settingsStore.patch({
+                  followSystemTheme: ($event.target as HTMLInputElement).checked,
+                })
+              "
+            />
+          </label>
+
+          <div v-if="s.data.followSystemTheme" class="setting-row">
+            <div class="setting-label">日间偏好纸色</div>
+            <div class="seg-group">
+              <button
+                v-for="item in DAY_THEMES"
+                :key="item.value"
+                type="button"
+                class="seg-btn"
+                :class="{ 'is-active': s.data.dayTheme === item.value }"
+                @click="settingsStore.patch({ dayTheme: item.value })"
+              >
+                {{ item.label }}
+              </button>
+            </div>
+          </div>
+
+          <label class="setting-row is-clickable">
+            <span class="setting-label">摸鱼小窗（Alt+M）默认置顶</span>
+            <input
+              type="checkbox"
+              class="setting-check"
+              :checked="s.data.miniWindowAlwaysOnTop"
+              @change="
+                settingsStore.patch({
+                  miniWindowAlwaysOnTop: ($event.target as HTMLInputElement).checked,
+                })
+              "
+            />
+          </label>
+
+          <div class="setting-stack">
+            <div class="setting-row">
+              <span class="setting-label">摸鱼小窗不透明度</span>
+              <span class="setting-value">{{ s.data.miniWindowOpacity }}%</span>
+            </div>
+            <input
+              type="range"
+              class="setting-range"
+              min="30"
+              max="100"
+              step="5"
+              :value="s.data.miniWindowOpacity"
+              @input="
+                settingsStore.preview({
+                  miniWindowOpacity: Number(($event.target as HTMLInputElement).value),
+                })
+              "
+              @change="
+                settingsStore.patch({
+                  miniWindowOpacity: Number(($event.target as HTMLInputElement).value),
+                })
+              "
+            />
+            <span class="setting-sub">
+              已记住小窗尺寸：{{ s.data.miniWindowWidth }} × {{ s.data.miniWindowHeight }} px（拖拽小窗边缘自动保存）
+            </span>
+          </div>
         </section>
 
         <!-- 全局老板键 -->
@@ -420,6 +649,179 @@ onBeforeUnmount(() => {
           </div>
 
           <p v-if="bossError" class="boss-error">{{ bossError }}</p>
+        </section>
+
+        <!-- 搜书与监听目录 -->
+        <section class="section">
+          <h3 class="section-title">搜书与监听目录</h3>
+
+          <label class="setting-row is-clickable">
+            <span class="setting-label">自动监听文件夹（仅顶层目录）</span>
+            <input
+              type="checkbox"
+              class="setting-check"
+              :checked="s.data.watchFolderEnabled"
+              @change="
+                settingsStore.patch({ watchFolderEnabled: ($event.target as HTMLInputElement).checked })
+              "
+            />
+          </label>
+
+          <div class="path-picker-row">
+            <div class="info-path-box path-grow">
+              <span
+                class="info-path text-ellipsis"
+                :class="{ 'is-placeholder': !s.data.watchFolderPath }"
+                :title="s.data.watchFolderPath || '未选择文件夹'"
+              >
+                {{ s.data.watchFolderPath || "未选择监听文件夹" }}
+              </span>
+              <button
+                v-if="s.data.watchFolderPath"
+                type="button"
+                class="icon-btn copy-btn"
+                title="清空路径"
+                aria-label="清空监听文件夹路径"
+                @click="clearWatchFolder"
+              >
+                <X :size="12" :stroke-width="1.6" />
+              </button>
+            </div>
+            <button type="button" class="btn compact-btn" @click="void pickWatchFolder()">
+              <FolderOpen :size="13" :stroke-width="1.6" />
+              <span>选择</span>
+            </button>
+            <button
+              type="button"
+              class="btn compact-btn"
+              :disabled="scanBusy || !s.data.watchFolderPath"
+              @click="void handleScanWatchFolder()"
+            >
+              <RefreshCw :size="13" :stroke-width="1.6" :class="{ 'is-spinning': scanBusy }" />
+              <span>{{ scanBusy ? "扫描中…" : "立即扫描" }}</span>
+            </button>
+          </div>
+          <p v-if="watchNotice" class="update-notice" :class="{ 'is-error': watchNoticeError }">
+            {{ watchNotice }}
+          </p>
+
+          <div class="sub-divider" />
+
+          <div class="setting-row">
+            <div class="setting-label">番茄下载器桥接</div>
+            <div class="seg-group">
+              <button
+                type="button"
+                class="seg-btn"
+                :class="{ 'is-active': s.data.tomatoBridgeMode === 'managed' }"
+                @click="setBridgeMode('managed')"
+              >
+                托管本地程序
+              </button>
+              <button
+                type="button"
+                class="seg-btn"
+                :class="{ 'is-active': s.data.tomatoBridgeMode === 'external' }"
+                @click="setBridgeMode('external')"
+              >
+                连接已有服务
+              </button>
+            </div>
+          </div>
+
+          <template v-if="s.data.tomatoBridgeMode === 'managed'">
+            <div class="path-picker-row">
+              <div class="info-path-box path-grow">
+                <span
+                  class="info-path text-ellipsis"
+                  :class="{ 'is-placeholder': !s.data.tomatoExePath }"
+                  :title="s.data.tomatoExePath || '未选择可执行文件'"
+                >
+                  {{ s.data.tomatoExePath || "未选择 Tomato-Novel-Downloader.exe" }}
+                </span>
+                <button
+                  v-if="s.data.tomatoExePath"
+                  type="button"
+                  class="icon-btn copy-btn"
+                  title="清空路径"
+                  aria-label="清空下载器路径"
+                  @click="clearTomatoExe"
+                >
+                  <X :size="12" :stroke-width="1.6" />
+                </button>
+              </div>
+              <button type="button" class="btn compact-btn" @click="void pickTomatoExe()">
+                <FolderOpen :size="13" :stroke-width="1.6" />
+                <span>选择</span>
+              </button>
+            </div>
+            <p class="section-desc">
+              仅在搜书、下载或追更时于后台静默按需启动，QuietRead 退出时自动停止。
+            </p>
+          </template>
+
+          <template v-else>
+            <div class="field-stack">
+              <label class="field-label" for="tomato-server-url">Web 服务地址</label>
+              <input
+                id="tomato-server-url"
+                v-model="serverUrlDraft"
+                type="text"
+                class="text-input"
+                placeholder="http://127.0.0.1:18423"
+                @blur="void saveExternalBridgeDraft()"
+                @keydown.enter.prevent="void saveExternalBridgeDraft()"
+              />
+            </div>
+            <div class="field-stack">
+              <label class="field-label" for="tomato-server-password">访问密码（可选）</label>
+              <input
+                id="tomato-server-password"
+                v-model="passwordDraft"
+                type="password"
+                class="text-input"
+                placeholder="未开启密码锁可留空"
+                @blur="void saveExternalBridgeDraft()"
+                @keydown.enter.prevent="void saveExternalBridgeDraft()"
+              />
+            </div>
+          </template>
+
+          <div class="setting-row">
+            <div class="setting-label">默认下载格式</div>
+            <div class="bridge-footer-controls">
+              <div class="seg-group">
+                <button
+                  type="button"
+                  class="seg-btn"
+                  :class="{ 'is-active': s.data.tomatoOutputFormat === 'epub' }"
+                  @click="setOutputFormat('epub')"
+                >
+                  EPUB
+                </button>
+                <button
+                  type="button"
+                  class="seg-btn"
+                  :class="{ 'is-active': s.data.tomatoOutputFormat === 'txt' }"
+                  @click="setOutputFormat('txt')"
+                >
+                  TXT
+                </button>
+              </div>
+              <button
+                type="button"
+                class="btn check-update-btn"
+                :disabled="bridgeTesting"
+                @click="void handleTestBridgeConnection()"
+              >
+                <RefreshCw :size="13" :stroke-width="1.6" :class="{ 'is-spinning': bridgeTesting }" />
+                <span>{{ bridgeTesting ? "测试中…" : "测试连接" }}</span>
+              </button>
+            </div>
+          </div>
+          <p v-if="bridgeNotice" class="update-notice" :class="{ 'is-error': bridgeNoticeError }">
+            {{ bridgeNotice }}
+          </p>
         </section>
 
         <!-- 数据备份与恢复 -->
@@ -704,6 +1106,70 @@ onBeforeUnmount(() => {
   display: flex;
   align-items: center;
   gap: 10px;
+}
+
+.path-picker-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.path-grow {
+  flex: 1;
+  min-width: 0;
+  height: 30px;
+}
+
+.info-path.is-placeholder {
+  font-family: var(--font-ui);
+  color: var(--text-muted);
+  user-select: none;
+}
+
+.compact-btn {
+  height: 30px;
+  padding: 0 10px;
+  font-size: 12px;
+  flex-shrink: 0;
+}
+
+.sub-divider {
+  height: 1px;
+  margin: 4px 0;
+  background-color: var(--border-subtle);
+}
+
+.field-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.field-label {
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.text-input {
+  width: 100%;
+  height: 30px;
+  padding: 0 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-subtle);
+  background-color: var(--bg-page);
+  color: var(--text-primary);
+  font-size: 12.5px;
+}
+
+.text-input:focus {
+  border-color: var(--border-strong);
+  background-color: var(--bg-elevated);
+}
+
+.bridge-footer-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
 }
 
 .info-list {

@@ -789,3 +789,1633 @@ fn full_text_search_limit_200_unicode_scalar_indices_and_cancel() {
     .unwrap_err();
     assert_eq!(err.code(), "INVALID_REGEX");
 }
+
+#[test]
+fn db_v1_to_v2_migration_adds_external_source_key() {
+    use crate::db::migrations::{run_migrations, CURRENT_SCHEMA_VERSION};
+    use rusqlite::{params, Connection};
+
+    let dir = tempfile::tempdir().unwrap();
+    let db_path = dir.path().join("legacy_v1.db");
+    let mut conn = Connection::open(&db_path).unwrap();
+    // 构造不含 external_source_key 列的 v1 极简 books 表
+    conn.execute_batch(
+        "CREATE TABLE books (
+            id TEXT PRIMARY KEY,
+            title TEXT NOT NULL,
+            file_hash TEXT NOT NULL UNIQUE
+        );
+        INSERT INTO books (id, title, file_hash) VALUES ('000000000000000000000001', '旧书', 'hash1');
+        PRAGMA user_version = 1;",
+    )
+    .unwrap();
+
+    run_migrations(&mut conn).unwrap();
+    // 再次执行应保持幂等
+    run_migrations(&mut conn).unwrap();
+
+    let version: i32 = conn
+        .query_row("PRAGMA user_version;", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(version, CURRENT_SCHEMA_VERSION);
+
+    let key: Option<String> = conn
+        .query_row(
+            "SELECT external_source_key FROM books WHERE id = '000000000000000000000001';",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(key, None);
+
+    // 多条 NULL 外部键允许共存
+    conn.execute(
+        "INSERT INTO books (id, title, file_hash, external_source_key) VALUES (?1, ?2, ?3, NULL);",
+        params!["000000000000000000000002", "本地书", "hash2"],
+    )
+    .unwrap();
+    // 相同非空外部键受部分唯一索引约束
+    conn.execute(
+        "UPDATE books SET external_source_key = 'tomato:1001' WHERE id = '000000000000000000000001';",
+        [],
+    )
+    .unwrap();
+    let dup = conn.execute(
+        "UPDATE books SET external_source_key = 'tomato:1001' WHERE id = '000000000000000000000002';",
+        [],
+    );
+    assert!(dup.is_err());
+}
+
+#[test]
+fn import_or_update_book_preserves_progress_bookmarks_tags_pin_and_cover() {
+    use crate::engine::ImportOrUpdateOptions;
+
+    let (dir, db) = setup_temp_env();
+    let sample_v1 = dir.path().join("serial_v1.txt");
+    fs::write(
+        &sample_v1,
+        "第一章 初入江湖\n少年背剑出门。\n第二章 风起青萍\n客栈听闻异事。\n",
+    )
+    .unwrap();
+
+    let imported = engine::import_or_update_book(
+        &db,
+        dir.path(),
+        sample_v1.to_str().unwrap(),
+        ImportOrUpdateOptions {
+            external_source_key: Some("tomato:7318247498772674083"),
+            match_by_source_path: false,
+            source_path_override: Some(""),
+        },
+        |_| {},
+    );
+    assert_eq!(imported.status, "imported");
+    let book = imported.book.unwrap();
+    assert_eq!(
+        book.external_source_key.as_deref(),
+        Some("tomato:7318247498772674083")
+    );
+    assert_eq!(book.total_chapters, 2);
+
+    // 写入阅读进度、书签、标签、置顶、自定义书名与自定义封面
+    reader_repo::save_reading_progress(
+        &db,
+        &SaveProgressPayload {
+            book_id: book.id.clone(),
+            chapter_index: 1,
+            scroll_ratio: 0.45,
+            anchor_snippet: "客栈听闻异事。".to_string(),
+        },
+    )
+    .unwrap();
+    reader_repo::create_bookmark(
+        &db,
+        &CreateBookmarkPayload {
+            book_id: book.id.clone(),
+            chapter_index: 1,
+            scroll_ratio: 0.45,
+            excerpt: "客栈听闻异事。".to_string(),
+            note: Some("伏笔".to_string()),
+        },
+    )
+    .unwrap();
+    let tag = tags_repo::create_tag(&db, "追更").unwrap();
+    tags_repo::set_book_tags(&db, &book.id, &[tag.id]).unwrap();
+    books_repo::toggle_book_pin(&db, &book.id).unwrap();
+    books_repo::update_book_meta(
+        &db,
+        &book.id,
+        &BookMetaPatch {
+            title: Some("我的自定义书名".to_string()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+
+    let covers_dir = dir.path().join("covers");
+    fs::create_dir_all(&covers_dir).unwrap();
+    let custom_cover_rel = format!("covers/{}.jpg", book.id);
+    fs::write(dir.path().join(&custom_cover_rel), b"custom-cover-bytes").unwrap();
+    db.with_write(|conn| {
+        conn.execute(
+            "UPDATE books SET cover_path = ?1 WHERE id = ?2;",
+            rusqlite::params![custom_cover_rel, book.id],
+        )?;
+        Ok(())
+    })
+    .unwrap();
+
+    // 哈希未变时直接返回 up_to_date
+    let same = engine::import_or_update_book(
+        &db,
+        dir.path(),
+        sample_v1.to_str().unwrap(),
+        ImportOrUpdateOptions {
+            external_source_key: Some("tomato:7318247498772674083"),
+            match_by_source_path: false,
+            source_path_override: Some(""),
+        },
+        |_| {},
+    );
+    assert_eq!(same.status, "up_to_date");
+
+    // 写入追加章节的新版本并按 external_source_key 覆盖更新
+    let sample_v2 = dir.path().join("serial_v2.txt");
+    fs::write(
+        &sample_v2,
+        "第一章 初入江湖\n少年背剑出门。\n第二章 风起青萍\n客栈听闻异事。\n第三章 夜雨刀声\n长街决战。\n第四章 黎明将至\n重整行装。\n",
+    )
+    .unwrap();
+    let updated = engine::import_or_update_book(
+        &db,
+        dir.path(),
+        sample_v2.to_str().unwrap(),
+        ImportOrUpdateOptions {
+            external_source_key: Some("tomato:7318247498772674083"),
+            match_by_source_path: false,
+            source_path_override: Some(""),
+        },
+        |_| {},
+    );
+    assert_eq!(updated.status, "updated");
+    let updated_book = updated.book.unwrap();
+    assert_eq!(updated_book.id, book.id);
+    assert_eq!(updated_book.total_chapters, 4);
+    assert_eq!(updated_book.title, "我的自定义书名");
+    assert!(updated_book.is_pinned);
+    assert_eq!(updated_book.tag_ids, vec![tag.id]);
+    assert!(updated_book.cover_url.is_some());
+
+    let progress = reader_repo::get_reading_progress(&db, &book.id).unwrap();
+    assert_eq!(progress.chapter_index, 1);
+    assert!((progress.scroll_ratio - 0.45).abs() < 1e-6);
+    assert_eq!(progress.anchor_snippet, "客栈听闻异事。");
+
+    let bookmarks = reader_repo::list_bookmarks(&db, &book.id).unwrap();
+    assert_eq!(bookmarks.len(), 1);
+    assert_eq!(bookmarks[0].note, "伏笔");
+    assert_eq!(
+        fs::read(dir.path().join(format!("covers/{}.jpg", book.id))).unwrap(),
+        b"custom-cover-bytes"
+    );
+
+    // 监听目录场景：按同源文件路径覆盖追更
+    let watched_file = dir.path().join("watched_novel.txt");
+    fs::write(&watched_file, "第一章 起\n内容一。\n").unwrap();
+    let first = engine::import_or_update_book(
+        &db,
+        dir.path(),
+        watched_file.to_str().unwrap(),
+        ImportOrUpdateOptions {
+            external_source_key: None,
+            match_by_source_path: true,
+            source_path_override: None,
+        },
+        |_| {},
+    );
+    assert_eq!(first.status, "imported");
+    let first_id = first.book.unwrap().id;
+
+    fs::write(&watched_file, "第一章 起\n内容一。\n第二章 承\n内容二。\n").unwrap();
+    let second = engine::import_or_update_book(
+        &db,
+        dir.path(),
+        watched_file.to_str().unwrap(),
+        ImportOrUpdateOptions {
+            external_source_key: None,
+            match_by_source_path: true,
+            source_path_override: None,
+        },
+        |_| {},
+    );
+    assert_eq!(second.status, "updated");
+    let second_book = second.book.unwrap();
+    assert_eq!(second_book.id, first_id);
+    assert_eq!(second_book.total_chapters, 2);
+}
+
+#[test]
+fn tomato_provider_deserialization_and_same_clock_selection() {
+    use crate::provider::tomato::{
+        parse_job_snapshot, parse_preview_response, parse_search_response,
+        select_best_library_file, RemoteLibraryRow,
+    };
+    use crate::provider::RemoteJobState;
+    use serde_json::json;
+
+    // 缺少 official-api feature 应返回可读错误
+    let tmp_provider_dir = tempfile::tempdir().unwrap();
+    let _provider = crate::provider::tomato::TomatoProvider::new(tmp_provider_dir.path().to_path_buf());
+    let no_api = json!({ "items": [], "error": "search requires `official-api` feature" });
+    let err = parse_search_response(&no_api).unwrap_err();
+    assert!(err.to_string().contains("official-api"));
+
+    // 数字 book_id、缺失顶层 title 与松散 raw 字段应容错解析
+    let search_json = json!({
+        "items": [
+            {
+                "book_id": 7318247498772674083u64,
+                "title": null,
+                "author": "佚名",
+                "raw": {
+                    "book_name": "山河志",
+                    "abstract": "一段悠远的故事。",
+                    "word_number": 1250000,
+                    "creation_status": "1",
+                    "category": "历史"
+                }
+            },
+            {
+                "book_id": "",
+                "title": "无效项"
+            }
+        ]
+    });
+    let items = parse_search_response(&search_json).unwrap();
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].external_source_key, "tomato:7318247498772674083");
+    assert_eq!(items[0].title, "山河志");
+    assert_eq!(items[0].status_text.as_deref(), Some("连载中"));
+    assert_eq!(items[0].word_count_text.as_deref(), Some("125.0 万字"));
+    assert_eq!(items[0].category.as_deref(), Some("历史"));
+    assert_eq!(items[0].summary.as_deref(), Some("一段悠远的故事。"));
+
+    // 预览缺省字段回退
+    let (preview, cover_rel) = parse_preview_response(
+        &json!({
+            "book_name": "山河志",
+            "original_book_name": "山河志",
+            "chapter_count": 320,
+            "finished": false,
+            "cover_url": "/api/preview-cover/0123456789abcdef0123456789abcdef01234567"
+        }),
+        "7318247498772674083",
+    );
+    assert_eq!(preview.book_id, "7318247498772674083");
+    assert_eq!(preview.original_title, None);
+    assert_eq!(preview.chapter_count, 320);
+    assert_eq!(preview.finished, Some(false));
+    assert!(cover_rel.is_some());
+
+    // 任务快照解析（含 PascalCase save_phase、进度百分比与交互候选项）
+    let jobs_json = json!({
+        "items": [
+            {
+                "id": 9,
+                "book_id": "123",
+                "title": "山河志",
+                "state": "running",
+                "created_ms": 1_700_000_010_000u64,
+                "progress": {
+                    "group_done": 2,
+                    "group_total": 4,
+                    "saved_chapters": 50,
+                    "chapter_total": 200,
+                    "save_phase": "TextSave"
+                },
+                "book_name_options": [{ "label": "主名", "value": "山河志" }],
+                "format_options": [{ "label": "EPUB", "value": "epub" }]
+            }
+        ]
+    });
+    let snap = parse_job_snapshot(&jobs_json, 9);
+    assert_eq!(snap.state, RemoteJobState::Running);
+    assert_eq!(snap.percent, 25);
+    assert_eq!(snap.created_ms, 1_700_000_010_000u64);
+    assert_eq!(snap.book_name_options, vec!["山河志"]);
+    assert_eq!(snap.format_options, vec!["epub"]);
+    assert_eq!(parse_job_snapshot(&jobs_json, 999).state, RemoteJobState::Missing);
+
+    // 同源时钟匹配：模拟服务端时钟落后本地数小时，依然严格依据 created_ms - 2000 选出正确成品
+    let remote_created = 1_600_000_010_000u64;
+    let rows = vec![
+        RemoteLibraryRow {
+            kind: "file".to_string(),
+            name: "无关旧书.epub".to_string(),
+            rel_path: "无关旧书.epub".to_string(),
+            ext: "epub".to_string(),
+            size: 1024,
+            modified_ms: Some(1_600_000_000_000),
+        },
+        RemoteLibraryRow {
+            kind: "file".to_string(),
+            name: "山河志.txt".to_string(),
+            rel_path: "山河志.txt".to_string(),
+            ext: "txt".to_string(),
+            size: 2048,
+            modified_ms: Some(1_600_000_012_000),
+        },
+        RemoteLibraryRow {
+            kind: "file".to_string(),
+            name: "山河志.epub".to_string(),
+            rel_path: "山河志.epub".to_string(),
+            ext: "epub".to_string(),
+            size: 4096,
+            modified_ms: Some(1_600_000_011_500),
+        },
+    ];
+    let hints = vec!["山河志".to_string()];
+    let picked = select_best_library_file(&rows, "123", &hints, "epub", remote_created).unwrap();
+    assert_eq!(picked.name, "山河志.epub");
+
+    // 无新鲜文件且书名不匹配时不应误选无关旧书
+    let unrelated = vec![rows[0].clone()];
+    assert!(select_best_library_file(&unrelated, "123", &hints, "epub", remote_created).is_none());
+}
+
+#[test]
+fn watch_folder_candidate_filter_ignores_temp_files() {
+    use crate::system::watcher::is_candidate_book_path;
+    use std::path::Path;
+
+    assert!(is_candidate_book_path(Path::new("C:/books/novel.epub")));
+    assert!(is_candidate_book_path(Path::new("C:/books/novel.TXT")));
+    assert!(!is_candidate_book_path(Path::new("C:/books/novel.epub.crdownload")));
+    assert!(!is_candidate_book_path(Path::new("C:/books/novel.txt.part")));
+    assert!(!is_candidate_book_path(Path::new("C:/books/novel.tmp")));
+    assert!(!is_candidate_book_path(Path::new("C:/books/.hidden.epub")));
+    assert!(!is_candidate_book_path(Path::new("C:/books/~lock.txt")));
+    assert!(!is_candidate_book_path(Path::new("C:/books/readme.pdf")));
+}
+
+#[test]
+fn dpapi_secret_encrypt_decrypt_roundtrip_and_fallback() {
+    use crate::system::secret::{decrypt_secret, encrypt_secret, is_encrypted_secret};
+
+    // 空串保持原样
+    assert_eq!(encrypt_secret("").unwrap(), "");
+    assert_eq!(decrypt_secret(""), "");
+
+    // 合法密码往返（Windows 下必须带 dpapi_hex: 前缀且不含明文）
+    let raw = "QuietRead#Secret_2026!中文";
+    let encrypted = encrypt_secret(raw).unwrap();
+    #[cfg(windows)]
+    {
+        assert!(is_encrypted_secret(&encrypted));
+        assert!(!encrypted.contains(raw));
+    }
+    assert_eq!(decrypt_secret(&encrypted), raw);
+
+    // 历史明文兼容直接读取
+    assert_eq!(decrypt_secret("legacy-plain-pass"), "legacy-plain-pass");
+
+    // 损坏密文与非法十六进制均安全降级为空串
+    assert_eq!(decrypt_secret("dpapi_hex:not-valid-hex"), "");
+    assert_eq!(decrypt_secret("dpapi_hex:abc"), "");
+    assert_eq!(decrypt_secret("dpapi_hex:deadbeef01020304"), "");
+    assert_eq!(decrypt_secret("dpapi_hex:"), "");
+}
+
+#[test]
+fn export_backup_strips_tomato_password_without_affecting_live_db() {
+    use crate::system::secret::is_encrypted_secret;
+    use rusqlite::{Connection, OptionalExtension};
+
+    let (dir, db) = setup_temp_env();
+    let secret_value = "SuperSecretTomatoPwd_9527";
+    settings_repo::update_app_settings(
+        &db,
+        &AppSettingsPatch {
+            theme: Some("sage".to_string()),
+            tomato_password: Some(secret_value.to_string()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+
+    // 原库内存读取应还原明文，底层 SQLite 存储值在 Windows 下应为 DPAPI 密文
+    assert_eq!(
+        settings_repo::get_app_settings(&db).unwrap().tomato_password,
+        secret_value
+    );
+    let stored_raw: String = db
+        .with_read(|conn| {
+            let val = conn.query_row(
+                "SELECT value FROM app_settings WHERE key = 'tomatoPassword';",
+                [],
+                |row| row.get(0),
+            )?;
+            Ok(val)
+        })
+        .unwrap();
+    let stored_decoded: String = serde_json::from_str(&stored_raw).unwrap();
+    #[cfg(windows)]
+    {
+        assert!(is_encrypted_secret(&stored_decoded));
+        assert!(!stored_raw.contains(secret_value));
+    }
+
+    // 导出备份：备份表中不应存在 tomatoPassword 键，且文件原始字节不含明文或原密文
+    let backup_path = dir.path().join("sanitized-backup.db");
+    db.export_backup(&backup_path).unwrap();
+
+    let backup_conn = Connection::open(&backup_path).unwrap();
+    let backup_entry: Option<String> = backup_conn
+        .query_row(
+            "SELECT value FROM app_settings WHERE key = 'tomatoPassword';",
+            [],
+            |row| row.get(0),
+        )
+        .optional()
+        .unwrap();
+    assert!(backup_entry.is_none());
+    drop(backup_conn);
+
+    let raw_bytes = fs::read(&backup_path).unwrap();
+    assert!(!raw_bytes.windows(secret_value.len()).any(|w| w == secret_value.as_bytes()));
+    assert!(!raw_bytes.windows(b"tomatoPassword".len()).any(|w| w == b"tomatoPassword"));
+    assert!(!raw_bytes.windows(b"dpapi_hex:".len()).any(|w| w == b"dpapi_hex:"));
+
+    // 原库读取不受影响
+    assert_eq!(
+        settings_repo::get_app_settings(&db).unwrap().tomato_password,
+        secret_value
+    );
+
+    // 恢复不含密码的脱敏备份应正常通过且密码安全为空串
+    db.import_backup(&backup_path).unwrap();
+    let restored = settings_repo::get_app_settings(&db).unwrap();
+    assert_eq!(restored.theme, "sage");
+    assert_eq!(restored.tomato_password, "");
+}
+
+#[test]
+fn windows_kill_on_close_job_create_and_drop() {
+    use crate::provider::tomato::KillOnCloseJob;
+
+    let job = KillOnCloseJob::create().expect("创建 KillOnCloseJob 失败");
+    drop(job);
+}
+
+#[test]
+fn epub_preprocess_handles_multibyte_chinese_inside_comment_and_declaration() {
+    use crate::engine::html_sanitizer::preprocess_xhtml;
+
+    // 精准覆盖原 strip_doctype 中 i + 9 落入多字节中文 '以'（3 字节）内部的全部字节相位
+    for pad in 0..=6 {
+        let prefix = "a".repeat(pad);
+        let samples = [
+            format!("<!DOCTYPE html><html><body>{prefix}<!-- 章节以测试 --><p>正文</p></body></html>"),
+            format!("<html><body>{prefix}<!--以下为正文说明--><br><p>内容</p></body></html>"),
+            format!("<html><body>{prefix}<!以非标准声明><p>内容</p></body></html>"),
+            format!("<html><body>{prefix}<!-- <!DOCTYPE html> 以保留注释 --><p>内容</p></body></html>"),
+            format!("<html><body>{prefix}<![CDATA[以<!DOCTYPE html>保留]]><p>内容</p></body></html>"),
+            format!(
+                "<html><body>{prefix}<!-- 章节以 --><svg><image xlink:href=\"../images/以.png\" /></svg></body></html>"
+            ),
+        ];
+        for html in &samples {
+            let processed = preprocess_xhtml(html);
+            assert!(processed.contains("内容") || processed.contains("正文") || processed.contains("href="));
+        }
+        let with_doctype = preprocess_xhtml(&samples[0]);
+        assert!(!with_doctype.contains("<!DOCTYPE"));
+        assert!(with_doctype.contains("<!-- 章节以测试 -->"));
+        let comment_doctype = preprocess_xhtml(&samples[3]);
+        assert!(comment_doctype.contains("<!-- <!DOCTYPE html> 以保留注释 -->"));
+        let cdata_doctype = preprocess_xhtml(&samples[4]);
+        assert!(cdata_doctype.contains("<![CDATA[以<!DOCTYPE html>保留]]>"));
+    }
+}
+
+#[test]
+fn txt_long_single_line_multibyte_fallback_and_title_inference() {
+    use crate::engine::txt::{infer_title_and_author, read_txt_chapter_paragraphs};
+    use crate::engine::converter::ZhConvertMode;
+    use std::path::Path;
+
+    let (title, author) = infer_title_and_author(Path::new("C:/books/《以梦为马》作者：林清.txt"));
+    assert_eq!(title, "以梦为马");
+    assert_eq!(author, "林清");
+
+    let (dir, db) = setup_temp_env();
+    // 构造超过 12,000 字节且无换行的纯多字节中文 '以' 文本（1 字符 = 3 字节，确保触发 floor_char_boundary 对齐）
+    let long_line = format!("a{}", "以".repeat(5_000));
+    let txt_path = dir.path().join("long_multibyte.txt");
+    fs::write(&txt_path, &long_line).unwrap();
+
+    let imported = engine::import_single_book(&db, dir.path(), txt_path.to_str().unwrap(), |_| {});
+    assert_eq!(imported.status, "imported");
+    let book = imported.book.unwrap();
+    assert!(book.total_chapters >= 2);
+
+    let record = books_repo::get_book_record(&db, &book.id).unwrap();
+    let cache_abs = dir.path().join(&record.cache_path);
+    let mut rebuilt = String::new();
+    for idx in 0..book.total_chapters {
+        let ch = chapters_repo::get_chapter_record(&db, &book.id, idx).unwrap();
+        let paras = read_txt_chapter_paragraphs(
+            &cache_abs,
+            &ch.title,
+            ch.byte_start,
+            ch.byte_end,
+            ZhConvertMode::None,
+        )
+        .unwrap();
+        for p in paras {
+            rebuilt.push_str(&p);
+        }
+    }
+    assert_eq!(rebuilt, long_line);
+}
+
+#[test]
+fn watch_folder_scan_isolates_corrupt_file_and_imports_multibyte_epub() {
+    use crate::system::watcher::scan_directory_files;
+    use zip::write::SimpleFileOptions;
+    use zip::ZipWriter;
+
+    let (dir, db) = setup_temp_env();
+    let watch_dir = dir.path().join("watch");
+    fs::create_dir_all(&watch_dir).unwrap();
+
+    // 1. 含多字节中文注释边界（精确在 1100 字节处触发原 i + 9 落入 '以' 内部）的有效 EPUB
+    let epub_path = watch_dir.join("comment_boundary.epub");
+    let file = File::create(&epub_path).unwrap();
+    let mut zip = ZipWriter::new(file);
+    let opts = SimpleFileOptions::default();
+    zip.start_file("META-INF/container.xml", opts).unwrap();
+    zip.write_all(
+        br#"<?xml version="1.0" encoding="UTF-8"?>
+<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
+  <rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles>
+</container>"#,
+    )
+    .unwrap();
+    zip.start_file("OEBPS/content.opf", opts).unwrap();
+    zip.write_all(
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<package version="2.0" xmlns="http://www.idpf.org/2007/opf">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:title>边界测试书</dc:title>
+    <dc:creator>测试作者</dc:creator>
+  </metadata>
+  <manifest>
+    <item id="ch1" href="ch1.xhtml" media-type="application/xhtml+xml"/>
+  </manifest>
+  <spine><itemref idref="ch1"/></spine>
+</package>"#
+            .as_bytes(),
+    )
+    .unwrap();
+    let filler = "x".repeat(980);
+    let ch_xhtml = format!(
+        "<!DOCTYPE html><html xmlns=\"http://www.w3.org/1999/xhtml\"><head><title>第一章</title></head><body><p>{filler}</p><!-- 章以测试边界 --><p>正文内容正常导入。</p></body></html>"
+    );
+    zip.start_file("OEBPS/ch1.xhtml", opts).unwrap();
+    zip.write_all(ch_xhtml.as_bytes()).unwrap();
+    zip.finish().unwrap();
+
+    // 2. 有效中文 TXT
+    fs::write(
+        watch_dir.join("valid_novel.txt"),
+        "第一章 山风\n林间清风徐来。\n",
+    )
+    .unwrap();
+
+    // 3. 损坏 EPUB（应隔离计入 failed，不中断其余文件）
+    fs::write(watch_dir.join("broken.epub"), b"not a valid zip archive").unwrap();
+
+    // 4. 临时下载后缀（应完全忽略）
+    fs::write(watch_dir.join("downloading.epub.crdownload"), b"partial").unwrap();
+
+    let (summary, event) = scan_directory_files(&db, dir.path(), watch_dir.to_str().unwrap()).unwrap();
+    assert_eq!(summary.scanned, 3);
+    assert_eq!(summary.imported, 2);
+    assert_eq!(summary.updated, 0);
+    assert_eq!(summary.skipped, 0);
+    assert_eq!(summary.failed, 1);
+    assert!(event.is_some());
+    assert_eq!(books_repo::get_books(&db, &BookQuery::default()).unwrap().len(), 2);
+}
+
+#[test]
+fn startup_log_creates_parent_sanitizes_newlines_and_rotates() {
+    use crate::system::startup_log::append_log_to_path;
+
+    let dir = TempDir::new().expect("create temp dir");
+    let log_path = dir.path().join("logs").join("startup.log");
+
+    append_log_to_path(&log_path, "ERROR", "setup.open_db", "line1\r\nline2", 1024);
+    append_log_to_path(&log_path, "WARN", "setup.tray", "tray unavailable", 1024);
+
+    let content = fs::read_to_string(&log_path).expect("read startup log");
+    let lines: Vec<&str> = content.lines().collect();
+    assert_eq!(lines.len(), 2);
+    assert!(lines[0].contains("[ERROR] [setup.open_db] line1  line2"));
+    assert!(lines[0].starts_with("[20") && lines[0].contains("Z] [ERROR]"));
+    assert!(lines[1].contains("[WARN] [setup.tray] tray unavailable"));
+
+    // 触发超过上限的简单轮转，确认旧日志归档到 startup.log.1 且新日志写入当前文件
+    append_log_to_path(&log_path, "ERROR", "panic", "after rotate", 16);
+    let rotated = dir.path().join("logs").join("startup.log.1");
+    assert!(rotated.is_file());
+    let fresh = fs::read_to_string(&log_path).expect("read rotated current log");
+    assert!(fresh.contains("[ERROR] [panic] after rotate"));
+    assert!(!fresh.contains("setup.tray"));
+}
+
+#[test]
+fn db_v2_to_v3_migration_creates_highlights_and_daily_stats_tables() {
+    use crate::db::migrations::{run_migrations, CURRENT_SCHEMA_VERSION};
+    use rusqlite::Connection;
+
+    let mut conn = Connection::open_in_memory().expect("open in-memory db");
+    conn.execute_batch(
+        "CREATE TABLE books (
+            id TEXT PRIMARY KEY,
+            title TEXT NOT NULL,
+            external_source_key TEXT
+        );
+        PRAGMA user_version = 2;",
+    )
+    .expect("seed v2 schema");
+
+    run_migrations(&mut conn).expect("migrate v2 to v3");
+    run_migrations(&mut conn).expect("migration v3 should be idempotent");
+
+    let version: i32 = conn
+        .query_row("PRAGMA user_version;", [], |row| row.get(0))
+        .expect("read user_version");
+    assert_eq!(version, CURRENT_SCHEMA_VERSION);
+    assert_eq!(version, 3);
+
+    let tables: HashSet<String> = conn
+        .prepare("SELECT name FROM sqlite_master WHERE type = 'table';")
+        .unwrap()
+        .query_map([], |row| row.get::<_, String>(0))
+        .unwrap()
+        .filter_map(Result::ok)
+        .collect();
+    assert!(tables.contains("book_highlights"));
+    assert!(tables.contains("daily_reading_stats"));
+
+    let index_count: i64 = conn
+        .query_row(
+            "SELECT COUNT(1) FROM sqlite_master WHERE type = 'index' AND name = 'idx_book_highlights_book_chapter';",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(index_count, 1);
+
+    // 验证 daily_reading_stats 写入约束
+    conn.execute(
+        "INSERT INTO daily_reading_stats (stat_date, duration_seconds, chapters_read, updated_at)
+         VALUES ('2026-12-11', 600, 3, 1700000000000);",
+        [],
+    )
+    .expect("insert daily reading stats");
+}
+
+#[test]
+fn book_highlights_crud_and_cascade_on_book_delete() {
+    use crate::models::CreateHighlightPayload;
+
+    let (dir, db) = setup_temp_env();
+    let sample_path = dir.path().join("hl_book.txt");
+    fs::write(
+        &sample_path,
+        "第一章 夜雨\n窗外细雨绵绵，灯光柔和地洒在旧书页上。\n\n第二章 晨光\n清晨微风吹散薄雾。\n",
+    )
+    .expect("write sample txt");
+
+    let imported =
+        engine::import_single_book(&db, dir.path(), sample_path.to_str().unwrap(), |_| {});
+    let book_id = imported.book.expect("book summary").id;
+
+    // 校验空摘录与非法颜色被拒绝
+    assert!(reader_repo::create_book_highlight(
+        &db,
+        &CreateHighlightPayload {
+            book_id: book_id.clone(),
+            chapter_index: 0,
+            quote_text: "   ".to_string(),
+            prefix_context: String::new(),
+            suffix_context: String::new(),
+            color: "amber".to_string(),
+            note: None,
+        },
+    )
+    .is_err());
+    assert!(reader_repo::create_book_highlight(
+        &db,
+        &CreateHighlightPayload {
+            book_id: book_id.clone(),
+            chapter_index: 0,
+            quote_text: "细雨绵绵".to_string(),
+            prefix_context: "窗外".to_string(),
+            suffix_context: "，灯光".to_string(),
+            color: "purple".to_string(),
+            note: None,
+        },
+    )
+    .is_err());
+
+    // 创建两条高亮
+    let h1 = reader_repo::create_book_highlight(
+        &db,
+        &CreateHighlightPayload {
+            book_id: book_id.clone(),
+            chapter_index: 0,
+            quote_text: "细雨绵绵".to_string(),
+            prefix_context: "窗外".to_string(),
+            suffix_context: "，灯光柔和".to_string(),
+            color: "amber".to_string(),
+            note: Some("初读印象".to_string()),
+        },
+    )
+    .expect("create highlight 1");
+    assert_eq!(h1.id.len(), 24);
+    assert_eq!(h1.color, "amber");
+    assert_eq!(h1.note, "初读印象");
+
+    let h2 = reader_repo::create_book_highlight(
+        &db,
+        &CreateHighlightPayload {
+            book_id: book_id.clone(),
+            chapter_index: 1,
+            quote_text: "微风吹散薄雾".to_string(),
+            prefix_context: "清晨".to_string(),
+            suffix_context: "。".to_string(),
+            color: "sage".to_string(),
+            note: None,
+        },
+    )
+    .expect("create highlight 2");
+
+    let list = reader_repo::list_book_highlights(&db, &book_id).expect("list highlights");
+    assert_eq!(list.len(), 2);
+    assert_eq!(list[0].id, h1.id);
+    assert_eq!(list[1].id, h2.id);
+
+    // 更新颜色与批注
+    let updated = reader_repo::update_book_highlight(&db, &h1.id, Some("rose"), Some("二刷修订"))
+        .expect("update highlight");
+    assert_eq!(updated.color, "rose");
+    assert_eq!(updated.note, "二刷修订");
+
+    // 单条删除
+    reader_repo::delete_book_highlight(&db, &h1.id).expect("delete highlight 1");
+    assert_eq!(
+        reader_repo::list_book_highlights(&db, &book_id)
+            .expect("list after delete")
+            .len(),
+        1
+    );
+
+    // 删书时应级联清理剩余高亮
+    books_repo::delete_book_record(&db, &book_id).expect("delete book");
+    let remaining: i64 = db
+        .with_read(|conn| {
+            Ok(conn.query_row(
+                "SELECT COUNT(1) FROM book_highlights WHERE book_id = ?1;",
+                rusqlite::params![book_id],
+                |row| row.get(0),
+            )?)
+        })
+        .expect("count remaining highlights");
+    assert_eq!(remaining, 0);
+}
+
+#[test]
+fn reader_mode_and_auto_read_settings_clamp_and_reset() {
+    let (_dir, db) = setup_temp_env();
+    let defaults = settings_repo::get_app_settings(&db).expect("read default settings");
+    assert_eq!(defaults.reading_mode, "scroll");
+    assert_eq!(defaults.auto_scroll_speed, 48.0);
+    assert_eq!(defaults.auto_flip_interval_sec, 8);
+
+    // 非法阅读模式报错
+    assert!(settings_repo::update_app_settings(
+        &db,
+        &AppSettingsPatch {
+            reading_mode: Some("invalid".to_string()),
+            ..Default::default()
+        },
+    )
+    .is_err());
+
+    // 合法更新与上下界钳制
+    let saved = settings_repo::update_app_settings(
+        &db,
+        &AppSettingsPatch {
+            reading_mode: Some("paginated-dual".to_string()),
+            auto_scroll_speed: Some(999.0),
+            auto_flip_interval_sec: Some(1),
+            ..Default::default()
+        },
+    )
+    .expect("save reading settings");
+    assert_eq!(saved.reading_mode, "paginated-dual");
+    assert_eq!(saved.auto_scroll_speed, 240.0);
+    assert_eq!(saved.auto_flip_interval_sec, 2);
+
+    // 重置默认排版时恢复 readingMode 为 scroll，但保留自动阅读速度与翻页间隔
+    let reset = settings_repo::reset_reader_settings(&db).expect("reset reader settings");
+    assert_eq!(reset.reading_mode, "scroll");
+    assert_eq!(reset.auto_scroll_speed, 240.0);
+    assert_eq!(reset.auto_flip_interval_sec, 2);
+}
+
+#[test]
+fn reading_stats_heartbeat_accumulation_and_streak_boundaries() {
+    use crate::db::reader_repo::{
+        days_from_civil, format_date_from_days, get_reading_stats_as_of,
+        record_reading_heartbeat_on_date,
+    };
+
+    let (dir, db) = setup_temp_env();
+    let today = days_from_civil(2026, 12, 11);
+    let today_str = format_date_from_days(today);
+    let yesterday_str = format_date_from_days(today - 1);
+    let two_days_ago_str = format_date_from_days(today - 2);
+    let old_day_str = format_date_from_days(today - 20);
+
+    // 20 天前历史记录应计入累计总时长，但不出现在近 14 天窗口中
+    record_reading_heartbeat_on_date(&db, &old_day_str, 180, 1).expect("record old day");
+    // 昨日与前日连续阅读（同时验证单次心跳上限钳制为 300s、0/负数被忽略）
+    record_reading_heartbeat_on_date(&db, &two_days_ago_str, 999, 2).expect("record t-2 clamped");
+    record_reading_heartbeat_on_date(&db, &yesterday_str, 120, 1).expect("record t-1 first");
+    record_reading_heartbeat_on_date(&db, &yesterday_str, 90, 1).expect("record t-1 second");
+    record_reading_heartbeat_on_date(&db, &yesterday_str, -30, 0).expect("ignore negative");
+
+    // 标记一本书为已读完
+    let book_path = dir.path().join("finished.txt");
+    fs::write(&book_path, "第一章 终章\n完结撒花。\n").expect("write txt");
+    let imported =
+        engine::import_single_book(&db, dir.path(), book_path.to_str().unwrap(), |_| {});
+    let book_id = imported.book.expect("book summary").id;
+    books_repo::update_book_meta(
+        &db,
+        &book_id,
+        &BookMetaPatch {
+            reading_status: Some("finished".to_string()),
+            ..Default::default()
+        },
+    )
+    .expect("mark finished");
+
+    // 边界 1：今日未读，但昨日与前日已读 -> 保留连续 2 天不提前清零
+    let before_today = get_reading_stats_as_of(&db, today).expect("stats before today");
+    assert_eq!(before_today.today_seconds, 0);
+    assert_eq!(before_today.total_seconds, 180 + 300 + 210);
+    assert_eq!(before_today.current_streak_days, 2);
+    assert_eq!(before_today.finished_books_count, 1);
+    assert_eq!(before_today.last_14_days.len(), 14);
+    assert_eq!(before_today.last_14_days[11].duration_seconds, 300);
+    assert_eq!(before_today.last_14_days[12].duration_seconds, 210);
+    assert_eq!(before_today.last_14_days[12].chapters_read, 2);
+    assert_eq!(before_today.last_14_days[13].date, today_str);
+    assert_eq!(before_today.last_14_days[13].duration_seconds, 0);
+
+    // 边界 2：今日产生阅读累加 -> 连续天数推进为 3 天
+    record_reading_heartbeat_on_date(&db, &today_str, 45, 0).expect("record today 1");
+    record_reading_heartbeat_on_date(&db, &today_str, 75, 1).expect("record today 2");
+    let after_today = get_reading_stats_as_of(&db, today).expect("stats after today");
+    assert_eq!(after_today.today_seconds, 120);
+    assert_eq!(after_today.total_seconds, 180 + 300 + 210 + 120);
+    assert_eq!(after_today.current_streak_days, 3);
+
+    // 边界 3：间隔一整天未读（以 today + 2 查询）-> 断签归零
+    let after_gap = get_reading_stats_as_of(&db, today + 2).expect("stats after gap");
+    assert_eq!(after_gap.today_seconds, 0);
+    assert_eq!(after_gap.current_streak_days, 0);
+}
+
+#[test]
+fn mini_window_and_system_theme_settings_defaults_clamp_and_roundtrip() {
+    let (_dir, db) = setup_temp_env();
+    let d = settings_repo::get_app_settings(&db).expect("read defaults");
+    assert_eq!(d.mini_window_width, 420);
+    assert_eq!(d.mini_window_height, 260);
+    assert_eq!(d.mini_window_opacity, 90);
+    assert!(d.mini_window_always_on_top);
+    assert!(!d.follow_system_theme);
+    assert_eq!(d.day_theme, "paper");
+    assert_eq!(d.night_theme, "ink");
+
+    // 非法日间/夜间主题应拒绝
+    assert!(settings_repo::update_app_settings(
+        &db,
+        &AppSettingsPatch {
+            day_theme: Some("ink".to_string()),
+            ..Default::default()
+        },
+    )
+    .is_err());
+    assert!(settings_repo::update_app_settings(
+        &db,
+        &AppSettingsPatch {
+            night_theme: Some("neon".to_string()),
+            ..Default::default()
+        },
+    )
+    .is_err());
+
+    // 下界/上界钳制与主题跟随持久化
+    let low = settings_repo::update_app_settings(
+        &db,
+        &AppSettingsPatch {
+            mini_window_width: Some(120),
+            mini_window_height: Some(80),
+            mini_window_opacity: Some(10),
+            mini_window_always_on_top: Some(false),
+            follow_system_theme: Some(true),
+            day_theme: Some("sage".to_string()),
+            night_theme: Some("ink".to_string()),
+            ..Default::default()
+        },
+    )
+    .expect("save low clamped values");
+    assert_eq!(low.mini_window_width, 280);
+    assert_eq!(low.mini_window_height, 160);
+    assert_eq!(low.mini_window_opacity, 30);
+    assert!(!low.mini_window_always_on_top);
+    assert!(low.follow_system_theme);
+    assert_eq!(low.day_theme, "sage");
+    assert_eq!(low.night_theme, "ink");
+
+    let high = settings_repo::update_app_settings(
+        &db,
+        &AppSettingsPatch {
+            mini_window_width: Some(1400),
+            mini_window_height: Some(1000),
+            mini_window_opacity: Some(150),
+            ..Default::default()
+        },
+    )
+    .expect("save high clamped values");
+    assert_eq!(high.mini_window_width, 900);
+    assert_eq!(high.mini_window_height, 720);
+    assert_eq!(high.mini_window_opacity, 100);
+
+    // 重新读取确认持久化往返一致，且 reset_reader_settings 仅关闭 followSystemTheme 而保留小窗偏好
+    let reloaded = settings_repo::get_app_settings(&db).expect("reload settings");
+    assert_eq!(reloaded, high);
+    let reset = settings_repo::reset_reader_settings(&db).expect("reset reader settings");
+    assert!(!reset.follow_system_theme);
+    assert_eq!(reset.mini_window_width, 900);
+    assert_eq!(reset.mini_window_height, 720);
+    assert_eq!(reset.mini_window_opacity, 100);
+    assert!(!reset.mini_window_always_on_top);
+}
+
+#[test]
+fn provider_mock_http_full_e2e_auth_queue_backoff_and_serial_update() {
+    use crate::models::{CreateHighlightPayload, SaveProgressPayload};
+    use crate::provider::{DownloadJobState, ProviderManager};
+    use std::collections::HashMap;
+    use std::io::Read;
+    use std::net::{TcpListener, TcpStream};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, Mutex};
+    use std::thread;
+    use std::time::{Duration, Instant};
+
+    struct MockJobRecord {
+        id: u64,
+        book_id: String,
+        title: String,
+        polls: u32,
+        done: bool,
+        created_ms: u64,
+    }
+
+    struct MockServerState {
+        expected_password: String,
+        active_token: String,
+        login_count: u32,
+        expire_after_first_search: bool,
+        expired_once: bool,
+        cleanup_called: bool,
+        novel_format: String,
+        bulk_files: bool,
+        ask_format_after_download: bool,
+        config_post_count: u32,
+        rate_limit_remaining: u32,
+        next_job_id: u64,
+        in_flight_jobs: usize,
+        max_concurrent_jobs: usize,
+        submitted_book_ids: Vec<String>,
+        jobs: Vec<MockJobRecord>,
+        clock_ms: u64,
+        files: HashMap<String, (String, u64, Vec<u8>)>, // rel_path -> (display_name, modified_ms, bytes)
+    }
+
+    fn read_http_request(stream: &mut TcpStream) -> Option<(String, String, HashMap<String, String>, Vec<u8>)> {
+        // Windows 上 accept() 返回的 socket 会继承 listener 的非阻塞属性，读取前切回阻塞模式防 WouldBlock 误关连接
+        let _ = stream.set_nonblocking(false);
+        let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+        let mut buf = Vec::new();
+        let mut chunk = [0u8; 2048];
+        let header_end = loop {
+            let n = stream.read(&mut chunk).ok()?;
+            if n == 0 {
+                return None;
+            }
+            buf.extend_from_slice(&chunk[..n]);
+            if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                break pos + 4;
+            }
+            if buf.len() > 64 * 1024 {
+                return None;
+            }
+        };
+        let header_text = String::from_utf8_lossy(&buf[..header_end]);
+        let mut lines = header_text.lines();
+        let req_line = lines.next()?;
+        let mut parts = req_line.split_whitespace();
+        let method = parts.next()?.to_string();
+        let target = parts.next()?.to_string();
+        let mut headers = HashMap::new();
+        for line in lines {
+            if let Some((k, v)) = line.split_once(':') {
+                headers.insert(k.trim().to_ascii_lowercase(), v.trim().to_string());
+            }
+        }
+        let content_len = headers
+            .get("content-length")
+            .and_then(|v| v.parse::<usize>().ok())
+            .unwrap_or(0);
+        let mut body = buf[header_end..].to_vec();
+        while body.len() < content_len {
+            let n = stream.read(&mut chunk).ok()?;
+            if n == 0 {
+                break;
+            }
+            body.extend_from_slice(&chunk[..n]);
+        }
+        body.truncate(content_len);
+        Some((method, target, headers, body))
+    }
+
+    fn write_http_response(
+        stream: &mut TcpStream,
+        status_line: &str,
+        content_type: &str,
+        extra_headers: &[(&str, &str)],
+        body: &[u8],
+    ) {
+        let mut head = format!(
+            "HTTP/1.1 {status_line}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n",
+            body.len()
+        );
+        for (k, v) in extra_headers {
+            head.push_str(&format!("{k}: {v}\r\n"));
+        }
+        head.push_str("\r\n");
+        let _ = stream.write_all(head.as_bytes());
+        let _ = stream.write_all(body);
+        let _ = stream.flush();
+    }
+
+    fn is_authed(headers: &HashMap<String, String>, expected_token: &str) -> bool {
+        let Some(cookie) = headers.get("cookie") else {
+            return false;
+        };
+        cookie
+            .split(';')
+            .map(str::trim)
+            .any(|pair| pair == format!("tomato_session={expected_token}"))
+    }
+
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock tomato server");
+    let addr = listener.local_addr().expect("mock addr");
+    listener.set_nonblocking(true).expect("set nonblocking");
+
+    // 故意使用远早于本机的服务端时钟，实证基于 JobInfo.created_ms 的同源时钟匹配
+    let base_server_clock = 1_600_000_050_000u64;
+    let mut initial_files = HashMap::new();
+    initial_files.insert(
+        "7001_old.txt".to_string(),
+        (
+            "7001_青山录_旧缓存.txt".to_string(),
+            base_server_clock - 40_000,
+            "第一章 废弃旧稿\n不应被选中的旧文件。\n".as_bytes().to_vec(),
+        ),
+    );
+    initial_files.insert(
+        "7001_v1.txt".to_string(),
+        (
+            "7001_青山录.txt".to_string(),
+            base_server_clock - 800, // 位于 created_ms - 2000ms 容差内
+            "第一章 初入青山\n山路蜿蜒，云雾缭绕。\n\n第二章 竹林听风\n细雨敲打青竹，灯火微明。\n"
+                .as_bytes()
+                .to_vec(),
+        ),
+    );
+    initial_files.insert(
+        "7003_v1.txt".to_string(),
+        (
+            "7003_归舟记.txt".to_string(),
+            base_server_clock + 500,
+            "第一章 渡口\n孤舟泊于暮色之中。\n".as_bytes().to_vec(),
+        ),
+    );
+
+    let server_state = Arc::new(Mutex::new(MockServerState {
+        expected_password: "secret-pass".to_string(),
+        active_token: "tok-v1".to_string(),
+        login_count: 0,
+        expire_after_first_search: true,
+        expired_once: false,
+        cleanup_called: false,
+        novel_format: "epub".to_string(),
+        bulk_files: true,
+        ask_format_after_download: true,
+        config_post_count: 0,
+        rate_limit_remaining: 1,
+        next_job_id: 100,
+        in_flight_jobs: 0,
+        max_concurrent_jobs: 0,
+        submitted_book_ids: Vec::new(),
+        jobs: Vec::new(),
+        clock_ms: base_server_clock,
+        files: initial_files,
+    }));
+
+    let stop_flag = Arc::new(AtomicBool::new(false));
+    let thread_state = Arc::clone(&server_state);
+    let thread_stop = Arc::clone(&stop_flag);
+    let server_thread = thread::spawn(move || {
+        while !thread_stop.load(Ordering::Relaxed) {
+            let Ok((mut stream, _)) = listener.accept() else {
+                thread::sleep(Duration::from_millis(5));
+                continue;
+            };
+            let Some((method, target, headers, body)) = read_http_request(&mut stream) else {
+                continue;
+            };
+            let (path, query) = target.split_once('?').unwrap_or((target.as_str(), ""));
+            let mut st = thread_state.lock().expect("lock mock server state");
+
+            if method == "POST" && path == "/api/login" {
+                let parsed: serde_json::Value = serde_json::from_slice(&body).unwrap_or_default();
+                let pwd = parsed.get("password").and_then(|v| v.as_str()).unwrap_or("");
+                if pwd == st.expected_password {
+                    st.login_count += 1;
+                    let token = format!("tok-v{}", st.login_count);
+                    st.active_token = token.clone();
+                    let cookie = format!("tomato_session={token}; HttpOnly; Path=/");
+                    write_http_response(
+                        &mut stream,
+                        "200 OK",
+                        "application/json",
+                        &[("Set-Cookie", cookie.as_str())],
+                        br#"{"ok":true}"#,
+                    );
+                } else {
+                    write_http_response(
+                        &mut stream,
+                        "401 Unauthorized",
+                        "application/json",
+                        &[],
+                        br#"{"error":"bad password"}"#,
+                    );
+                }
+                continue;
+            }
+
+            if !is_authed(&headers, &st.active_token) {
+                write_http_response(
+                    &mut stream,
+                    "401 Unauthorized",
+                    "application/json",
+                    &[],
+                    br#"{"error":"unauthorized"}"#,
+                );
+                continue;
+            }
+
+            match (method.as_str(), path) {
+                ("GET", "/api/search") => {
+                    let payload = serde_json::json!({
+                        "items": [
+                            { "title": "缺少ID脏记录" },
+                            {
+                                "book_id": "7001",
+                                "title": "青山录",
+                                "author": "沈墨",
+                                "raw": {
+                                    "creation_status": "1",
+                                    "word_number": 125000,
+                                    "category": "仙侠",
+                                    "abstract": "山中岁月长。"
+                                }
+                            }
+                        ]
+                    });
+                    if st.expire_after_first_search && !st.expired_once {
+                        // 主动轮换服务端令牌，验证下一次请求遇 401 后自动重登重试
+                        st.expired_once = true;
+                        st.active_token = "tok-expired-rotated".to_string();
+                    }
+                    let bytes = serde_json::to_vec(&payload).unwrap();
+                    write_http_response(&mut stream, "200 OK", "application/json", &[], &bytes);
+                }
+                ("GET", "/api/preview/7001") => {
+                    let payload = serde_json::json!({
+                        "book_id": "7001",
+                        "book_name": "青山录",
+                        "author": "沈墨",
+                        "description": "一部连载测试小说。",
+                        "tags": ["仙侠", "慢热"],
+                        "finished": false,
+                        "chapter_count": 2,
+                        "word_count": 125000
+                    });
+                    let bytes = serde_json::to_vec(&payload).unwrap();
+                    write_http_response(&mut stream, "200 OK", "application/json", &[], &bytes);
+                }
+                ("POST", "/api/preview/7001/cleanup") => {
+                    st.cleanup_called = true;
+                    write_http_response(&mut stream, "200 OK", "application/json", &[], br#"{"ok":true}"#);
+                }
+                ("GET", "/api/config") => {
+                    let payload = serde_json::json!({
+                        "novel_format": st.novel_format,
+                        "bulk_files": st.bulk_files,
+                        "ask_format_after_download": st.ask_format_after_download
+                    });
+                    let bytes = serde_json::to_vec(&payload).unwrap();
+                    write_http_response(&mut stream, "200 OK", "application/json", &[], &bytes);
+                }
+                ("POST", "/api/config") => {
+                    let parsed: serde_json::Value = serde_json::from_slice(&body).unwrap_or_default();
+                    if let Some(fmt) = parsed.get("novel_format").and_then(|v| v.as_str()) {
+                        st.novel_format = fmt.to_string();
+                    }
+                    if let Some(bulk) = parsed.get("bulk_files").and_then(|v| v.as_bool()) {
+                        st.bulk_files = bulk;
+                    }
+                    if let Some(ask) = parsed.get("ask_format_after_download").and_then(|v| v.as_bool()) {
+                        st.ask_format_after_download = ask;
+                    }
+                    st.config_post_count += 1;
+                    write_http_response(&mut stream, "200 OK", "application/json", &[], br#"{"ok":true}"#);
+                }
+                ("POST", "/api/jobs") => {
+                    if st.rate_limit_remaining > 0 {
+                        st.rate_limit_remaining -= 1;
+                        write_http_response(
+                            &mut stream,
+                            "429 Too Many Requests",
+                            "application/json",
+                            &[],
+                            br#"{"error":"busy"}"#,
+                        );
+                        continue;
+                    }
+                    let parsed: serde_json::Value = serde_json::from_slice(&body).unwrap_or_default();
+                    let book_id = parsed
+                        .get("book_id")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .to_string();
+                    st.next_job_id += 1;
+                    let id = st.next_job_id;
+                    let created_ms = st.clock_ms;
+                    st.in_flight_jobs += 1;
+                    if st.in_flight_jobs > st.max_concurrent_jobs {
+                        st.max_concurrent_jobs = st.in_flight_jobs;
+                    }
+                    st.submitted_book_ids.push(book_id.clone());
+                    let title = if book_id == "7001" {
+                        "青山录"
+                    } else {
+                        "归舟记"
+                    }
+                    .to_string();
+                    st.jobs.push(MockJobRecord {
+                        id,
+                        book_id,
+                        title,
+                        polls: 0,
+                        done: false,
+                        created_ms,
+                    });
+                    let bytes = serde_json::to_vec(&serde_json::json!({ "id": id })).unwrap();
+                    write_http_response(&mut stream, "200 OK", "application/json", &[], &bytes);
+                }
+                ("GET", "/api/jobs") => {
+                    let target_id = query
+                        .split('&')
+                        .find_map(|kv| kv.strip_prefix("id="))
+                        .and_then(|v| v.parse::<u64>().ok())
+                        .unwrap_or(0);
+                    let mut finished_now = false;
+                    let mut items = Vec::new();
+                    for job in &mut st.jobs {
+                        if job.id == target_id {
+                            job.polls += 1;
+                            if job.polls >= 2 && !job.done {
+                                job.done = true;
+                                finished_now = true;
+                            }
+                        }
+                        let state_str = if job.done { "done" } else { "running" };
+                        let saved = if job.done { 2 } else { 1 };
+                        items.push(serde_json::json!({
+                            "id": job.id,
+                            "book_id": job.book_id,
+                            "title": job.title,
+                            "author": "沈墨",
+                            "state": state_str,
+                            "created_ms": job.created_ms,
+                            "progress": {
+                                "group_done": saved,
+                                "group_total": 2,
+                                "saved_chapters": saved,
+                                "chapter_total": 2
+                            }
+                        }));
+                    }
+                    if finished_now && st.in_flight_jobs > 0 {
+                        st.in_flight_jobs -= 1;
+                    }
+                    let bytes = serde_json::to_vec(&serde_json::json!({ "items": items })).unwrap();
+                    write_http_response(&mut stream, "200 OK", "application/json", &[], &bytes);
+                }
+                ("GET", "/api/library") => {
+                    let items: Vec<serde_json::Value> = st
+                        .files
+                        .iter()
+                        .map(|(rel, (name, modified_ms, content))| {
+                            serde_json::json!({
+                                "kind": "file",
+                                "name": name,
+                                "rel_path": rel,
+                                "ext": "txt",
+                                "size": content.len() as u64,
+                                "modified_ms": modified_ms
+                            })
+                        })
+                        .collect();
+                    let payload = serde_json::json!({
+                        "items": items,
+                        "running": false,
+                        "started_ms": st.clock_ms + 1_000
+                    });
+                    let bytes = serde_json::to_vec(&payload).unwrap();
+                    write_http_response(&mut stream, "200 OK", "application/json", &[], &bytes);
+                }
+                ("GET", p) if p.starts_with("/download/") => {
+                    let rel = p.trim_start_matches("/download/");
+                    if let Some((_, _, content)) = st.files.get(rel).cloned() {
+                        write_http_response(
+                            &mut stream,
+                            "200 OK",
+                            "application/octet-stream",
+                            &[],
+                            &content,
+                        );
+                    } else {
+                        write_http_response(&mut stream, "404 Not Found", "text/plain", &[], b"not found");
+                    }
+                }
+                _ => {
+                    write_http_response(&mut stream, "404 Not Found", "text/plain", &[], b"unknown route");
+                }
+            }
+        }
+    });
+
+    struct StopGuard {
+        flag: Arc<AtomicBool>,
+        handle: Option<thread::JoinHandle<()>>,
+    }
+    impl Drop for StopGuard {
+        fn drop(&mut self) {
+            self.flag.store(true, Ordering::Relaxed);
+            if let Some(h) = self.handle.take() {
+                let _ = h.join();
+            }
+        }
+    }
+    let _guard = StopGuard {
+        flag: stop_flag,
+        handle: Some(server_thread),
+    };
+
+    let (dir, db_raw) = setup_temp_env();
+    let db = Arc::new(db_raw);
+    let data_dir = dir.path().to_path_buf();
+    let base_url = format!("http://{addr}");
+    let settings = settings_repo::update_app_settings(
+        &db,
+        &AppSettingsPatch {
+            tomato_bridge_mode: Some("external".to_string()),
+            tomato_server_url: Some(base_url),
+            tomato_password: Some("secret-pass".to_string()),
+            tomato_output_format: Some("txt".to_string()),
+            ..Default::default()
+        },
+    )
+    .expect("save external tomato settings");
+
+    let rt = tokio::runtime::Runtime::new().expect("create tokio runtime");
+    rt.block_on(async {
+        let manager = ProviderManager::new(data_dir.clone());
+        let provider = manager.resolve_provider(Some("tomato")).expect("resolve tomato");
+
+        // 1. 首次搜索触发 401 -> 登录拿 tok-v1 -> 搜索容错过滤脏项
+        let results = provider
+            .search_books(&settings, "青山")
+            .await
+            .expect("search books");
+        assert_eq!(results.len(), 1);
+        assert_eq!(results[0].book_id, "7001");
+        assert_eq!(results[0].title, "青山录");
+        assert_eq!(results[0].status_text.as_deref(), Some("连载中"));
+
+        // 2. 服务端已轮换令牌 -> 预览接口遇 401 自动重登 tok-v2 并调用 cleanup
+        let preview = provider
+            .get_book_preview(&settings, "7001")
+            .await
+            .expect("get preview");
+        assert_eq!(preview.title, "青山录");
+        assert_eq!(preview.chapter_count, 2);
+        {
+            let st = server_state.lock().unwrap();
+            assert_eq!(st.login_count, 2);
+            assert!(st.cleanup_called);
+        }
+
+        // 3. 连续提交 3 个任务：7001（首次 429 退避）、7002（本地排队中取消）、7003（串行续跑）
+        let j1 = manager
+            .enqueue_download_detached(Arc::clone(&db), data_dir.clone(), &settings, Some("tomato"), "7001", Some("青山录"), Some("沈墨"))
+            .expect("enqueue 7001");
+        let j2 = manager
+            .enqueue_download_detached(Arc::clone(&db), data_dir.clone(), &settings, Some("tomato"), "7002", Some("取消项"), Some("佚名"))
+            .expect("enqueue 7002");
+        let j3 = manager
+            .enqueue_download_detached(Arc::clone(&db), data_dir.clone(), &settings, Some("tomato"), "7003", Some("归舟记"), Some("沈墨"))
+            .expect("enqueue 7003");
+        manager
+            .cancel_download_detached(&db, &j2.job_id)
+            .await
+            .expect("cancel queued job 7002");
+
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let jobs = manager.list_jobs(Some("tomato"));
+            let active = jobs.iter().any(|j| j.state.is_active());
+            if !active {
+                break;
+            }
+            assert!(Instant::now() < deadline, "mock provider jobs timed out: {jobs:?}");
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+
+        let jobs = manager.list_jobs(Some("tomato"));
+        let find_job = |id: &str| jobs.iter().find(|j| j.job_id == id).cloned().unwrap();
+        let j1_done = find_job(&j1.job_id);
+        let j2_done = find_job(&j2.job_id);
+        let j3_done = find_job(&j3.job_id);
+        assert_eq!(j1_done.state, DownloadJobState::Done, "j1={j1_done:?}");
+        assert_eq!(j1_done.import_status.as_deref(), Some("imported"));
+        assert_eq!(j2_done.state, DownloadJobState::Canceled);
+        assert_eq!(j3_done.state, DownloadJobState::Done, "j3={j3_done:?}");
+
+        {
+            let st = server_state.lock().unwrap();
+            assert_eq!(st.novel_format, "txt");
+            assert!(!st.bulk_files);
+            assert!(!st.ask_format_after_download);
+            assert!(st.config_post_count >= 1);
+            assert_eq!(st.rate_limit_remaining, 0);
+            assert_eq!(st.max_concurrent_jobs, 1);
+            assert_eq!(st.submitted_book_ids, vec!["7001".to_string(), "7003".to_string()]);
+        }
+
+        // 校验 7001 选中了同源时钟窗口内的新版 2 章文件而非旧缓存
+        let book_id = j1_done.imported_book_id.expect("imported book id");
+        let detail_v1 = books_repo::get_book_detail(&db, &book_id).expect("detail v1");
+        assert_eq!(detail_v1.summary.total_chapters, 2);
+        assert_eq!(detail_v1.summary.external_source_key.as_deref(), Some("tomato:7001"));
+
+        // 4. 写入进度、书签、标签、置顶与 book_highlights，再模拟连载追更至 3 章
+        reader_repo::save_reading_progress(
+            &db,
+            &SaveProgressPayload {
+                book_id: book_id.clone(),
+                chapter_index: 1,
+                scroll_ratio: 0.65,
+                anchor_snippet: "细雨敲打青竹".to_string(),
+            },
+        )
+        .expect("save progress");
+        reader_repo::create_bookmark(
+            &db,
+            &CreateBookmarkPayload {
+                book_id: book_id.clone(),
+                chapter_index: 1,
+                scroll_ratio: 0.65,
+                excerpt: "细雨敲打青竹".to_string(),
+                note: Some("追更前书签".to_string()),
+            },
+        )
+        .expect("create bookmark");
+        let tag = tags_repo::create_tag(&db, "追更中").expect("create tag");
+        tags_repo::set_book_tags(&db, &book_id, &[tag.id]).expect("attach tag");
+        books_repo::toggle_book_pin(&db, &book_id).expect("pin book");
+        let hl = reader_repo::create_book_highlight(
+            &db,
+            &CreateHighlightPayload {
+                book_id: book_id.clone(),
+                chapter_index: 1,
+                quote_text: "细雨敲打青竹".to_string(),
+                prefix_context: String::new(),
+                suffix_context: "，灯火微明。".to_string(),
+                color: "sage".to_string(),
+                note: Some("好句留存".to_string()),
+            },
+        )
+        .expect("create highlight");
+
+        {
+            let mut st = server_state.lock().unwrap();
+            let next_clock = base_server_clock + 60_000;
+            st.clock_ms = next_clock;
+            st.files.insert(
+                "7001_v2.txt".to_string(),
+                (
+                    "7001_青山录.txt".to_string(),
+                    next_clock + 200,
+                    "第一章 初入青山\n山路蜿蜒，云雾缭绕。\n\n第二章 竹林听风\n细雨敲打青竹，灯火微明。\n\n第三章 雪夜访友\n踏雪而来，炉火正暖。\n"
+                        .as_bytes()
+                        .to_vec(),
+                ),
+            );
+        }
+
+        let j_update = manager
+            .enqueue_download_detached(Arc::clone(&db), data_dir.clone(), &settings, Some("tomato"), "7001", Some("青山录"), Some("沈墨"))
+            .expect("enqueue serial update");
+        let update_deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let jobs = manager.list_jobs(Some("tomato"));
+            if !jobs.iter().any(|j| j.job_id == j_update.job_id && j.state.is_active()) {
+                break;
+            }
+            assert!(Instant::now() < update_deadline, "serial update timed out");
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+
+        let jobs_after = manager.list_jobs(Some("tomato"));
+        let updated_job = jobs_after.into_iter().find(|j| j.job_id == j_update.job_id).unwrap();
+        assert_eq!(updated_job.state, DownloadJobState::Done, "job={updated_job:?}");
+        assert_eq!(updated_job.import_status.as_deref(), Some("updated"));
+        assert_eq!(updated_job.imported_book_id.as_deref(), Some(book_id.as_str()));
+
+        let detail_v2 = books_repo::get_book_detail(&db, &book_id).expect("detail v2");
+        assert_eq!(detail_v2.summary.total_chapters, 3);
+        assert!(detail_v2.summary.is_pinned);
+        assert_eq!(detail_v2.summary.tag_ids, vec![tag.id]);
+
+        let progress_after = reader_repo::get_reading_progress(&db, &book_id).expect("progress after");
+        assert_eq!(progress_after.chapter_index, 1);
+        assert!((progress_after.scroll_ratio - 0.65).abs() < 0.05);
+
+        let bookmarks_after = reader_repo::list_bookmarks(&db, &book_id).expect("bookmarks after");
+        assert_eq!(bookmarks_after.len(), 1);
+        assert_eq!(bookmarks_after[0].note, "追更前书签");
+
+        let highlights_after = reader_repo::list_book_highlights(&db, &book_id).expect("highlights after");
+        assert_eq!(highlights_after.len(), 1);
+        assert_eq!(highlights_after[0].id, hl.id);
+        assert_eq!(highlights_after[0].color, "sage");
+        assert_eq!(highlights_after[0].note, "好句留存");
+
+        manager.shutdown();
+    });
+
+    // 确认临时下载目录无残留文件
+    let tmp_root = data_dir.join("tmp-imports");
+    if tmp_root.exists() {
+        let leftovers: Vec<_> = fs::read_dir(tmp_root).unwrap().collect();
+        assert!(leftovers.is_empty(), "expected cleaned tmp-imports, got {leftovers:?}");
+    }
+}

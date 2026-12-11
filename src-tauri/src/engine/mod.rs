@@ -7,15 +7,25 @@ pub mod purifier;
 pub mod search;
 pub mod txt;
 
-use crate::db::{books_repo, purify_repo, replace_file, settings_repo, DbManager};
+use crate::db::books_repo::{self, BookContentUpdate};
+use crate::db::{purify_repo, replace_file, settings_repo, DbManager};
 use crate::engine::encoding::compute_file_sha256;
 use crate::engine::epub::parse_epub_package;
 use crate::engine::purifier::TextPurifier;
 use crate::engine::txt::{infer_title_and_author, normalize_txt_to_cache};
 use crate::error::{AppError, AppResult};
-use crate::models::{now_millis, ImportItemResult, NewBookRecord, ReparseResult};
+use crate::models::{now_millis, BookRecord, ImportItemResult, NewBookRecord, ReparseResult};
+use sha2::{Digest, Sha256};
 use std::fs;
 use std::path::Path;
+
+#[derive(Debug, Clone, Default)]
+pub struct ImportOrUpdateOptions<'a> {
+    pub external_source_key: Option<&'a str>,
+    pub match_by_source_path: bool,
+    /// 若实际读取的是临时下载文件，可通过该字段指定要持久化记录的 source_path（空串表示覆盖时保留原值）
+    pub source_path_override: Option<&'a str>,
+}
 
 pub fn is_supported_book_path(path: &Path) -> bool {
     path.is_file()
@@ -26,17 +36,55 @@ pub fn is_supported_book_path(path: &Path) -> bool {
             .unwrap_or(false)
 }
 
+/// 分配满足 24 位小写 hex 约束且不与既有 books.id 冲突的新主键
+fn allocate_unique_book_id(db: &DbManager, file_hash: &str) -> AppResult<String> {
+    let primary: String = file_hash.chars().take(24).collect();
+    if books_repo::get_book_record(db, &primary).is_err() {
+        return Ok(primary);
+    }
+    for attempt in 1u32..=100 {
+        let mut hasher = Sha256::new();
+        hasher.update(format!("{file_hash}:{attempt}").as_bytes());
+        let digest = format!("{:x}", hasher.finalize());
+        let candidate: String = digest.chars().take(24).collect();
+        if books_repo::get_book_record(db, &candidate).is_err() {
+            return Ok(candidate);
+        }
+    }
+    Err(AppError::Internal("无法为新书生成唯一标识".to_string()))
+}
+
 /// 导入单本 TXT 或 EPUB 书籍（支持 SHA-256 防重与失败清理）
 pub fn import_single_book<FStage>(
     db: &DbManager,
     data_dir: &Path,
     source_path_str: &str,
+    on_stage: FStage,
+) -> ImportItemResult
+where
+    FStage: FnMut(&str),
+{
+    import_or_update_book(
+        db,
+        data_dir,
+        source_path_str,
+        ImportOrUpdateOptions::default(),
+        on_stage,
+    )
+}
+
+/// 导入新书或在命中既有记录时执行同书覆盖追更（保留 book_id、进度、书签、标签、置顶、元信息与既有封面）
+pub fn import_or_update_book<FStage>(
+    db: &DbManager,
+    data_dir: &Path,
+    source_path_str: &str,
+    options: ImportOrUpdateOptions<'_>,
     mut on_stage: FStage,
 ) -> ImportItemResult
 where
     FStage: FnMut(&str),
 {
-    match import_single_book_inner(db, data_dir, source_path_str, &mut on_stage) {
+    match import_or_update_book_inner(db, data_dir, source_path_str, options, &mut on_stage) {
         Ok(res) => res,
         Err(err) => ImportItemResult {
             source_path: source_path_str.to_string(),
@@ -47,10 +95,11 @@ where
     }
 }
 
-fn import_single_book_inner<FStage>(
+fn import_or_update_book_inner<FStage>(
     db: &DbManager,
     data_dir: &Path,
     source_path_str: &str,
+    options: ImportOrUpdateOptions<'_>,
     on_stage: &mut FStage,
 ) -> AppResult<ImportItemResult>
 where
@@ -73,20 +122,58 @@ where
         ));
     }
 
+    let ext_key = options
+        .external_source_key
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let match_path = options.source_path_override.unwrap_or(source_path_str);
+
     on_stage("hashing");
     let (file_hash, file_size) = compute_file_sha256(src_path)?;
+
+    let mut matched: Option<BookRecord> = match ext_key {
+        Some(key) => books_repo::find_book_record_by_external_source_key(db, key)?,
+        None => None,
+    };
+    if matched.is_none() && options.match_by_source_path {
+        matched = books_repo::find_book_record_by_source_path(db, match_path)?;
+    }
+
+    if let Some(existing) = matched {
+        return overwrite_existing_book(
+            db,
+            data_dir,
+            src_path,
+            source_path_str,
+            &ext,
+            &file_hash,
+            file_size,
+            ext_key,
+            options.source_path_override,
+            &existing,
+            on_stage,
+        );
+    }
+
     if let Some(existing) = books_repo::find_book_by_hash(db, &file_hash)? {
+        let summary = match ext_key {
+            Some(key) if existing.external_source_key.is_none() => {
+                books_repo::bind_external_source_key(db, &existing.id, key)?
+            }
+            _ => existing,
+        };
         on_stage("done");
         return Ok(ImportItemResult {
             source_path: source_path_str.to_string(),
             status: "duplicate".to_string(),
-            book: Some(existing),
+            book: Some(summary),
             error: None,
         });
     }
 
-    let book_id = file_hash[..24].to_string();
+    let book_id = allocate_unique_book_id(db, &file_hash)?;
     let (inferred_title, inferred_author) = infer_title_and_author(src_path);
+    let stored_source_path = options.source_path_override.unwrap_or(source_path_str).to_string();
 
     let (new_book, chapters, cleanup_paths) = if ext == "txt" {
         on_stage("normalizing");
@@ -111,13 +198,14 @@ where
             description: String::new(),
             format: "txt".to_string(),
             file_hash,
-            source_path: source_path_str.to_string(),
+            source_path: stored_source_path,
             source_encoding: output.detected_encoding,
             cache_path: cache_rel,
             cover_path: None,
             file_size,
             total_chars: output.total_chars,
             total_chapters: output.chapters.len() as i64,
+            external_source_key: ext_key.map(str::to_string),
         };
         (rec, output.chapters, vec![cache_abs])
     } else {
@@ -154,13 +242,14 @@ where
             description: parsed.description,
             format: "epub".to_string(),
             file_hash,
-            source_path: source_path_str.to_string(),
+            source_path: stored_source_path,
             source_encoding: "UTF-8".to_string(),
             cache_path: cache_rel,
             cover_path: parsed.cover_rel_path,
             file_size,
             total_chars: parsed.total_chars,
             total_chapters: parsed.chapters.len() as i64,
+            external_source_key: ext_key.map(str::to_string),
         };
         (rec, parsed.chapters, cleanup)
     };
@@ -179,6 +268,209 @@ where
     Ok(ImportItemResult {
         source_path: source_path_str.to_string(),
         status: "imported".to_string(),
+        book: Some(summary),
+        error: None,
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn overwrite_existing_book<FStage>(
+    db: &DbManager,
+    data_dir: &Path,
+    src_path: &Path,
+    source_path_str: &str,
+    ext: &str,
+    file_hash: &str,
+    file_size: i64,
+    ext_key: Option<&str>,
+    source_path_override: Option<&str>,
+    existing: &BookRecord,
+    on_stage: &mut FStage,
+) -> AppResult<ImportItemResult>
+where
+    FStage: FnMut(&str),
+{
+    if existing.file_hash == file_hash {
+        let summary = match ext_key {
+            Some(key) if existing.external_source_key.is_none() => {
+                books_repo::bind_external_source_key(db, &existing.id, key)?
+            }
+            _ => books_repo::get_book_summary(db, &existing.id)?,
+        };
+        on_stage("done");
+        return Ok(ImportItemResult {
+            source_path: source_path_str.to_string(),
+            status: "up_to_date".to_string(),
+            book: Some(summary),
+            error: None,
+        });
+    }
+
+    // 避免新文件内容与书架中另一本不同主键的书籍哈希冲突
+    if let Some(other) = books_repo::find_book_by_hash(db, file_hash)? {
+        if other.id != existing.id {
+            on_stage("done");
+            return Ok(ImportItemResult {
+                source_path: source_path_str.to_string(),
+                status: "duplicate".to_string(),
+                book: Some(other),
+                error: Some("书架中已存在内容完全相同的另一本书籍".to_string()),
+            });
+        }
+    }
+
+    let book_id = existing.id.as_str();
+    let stamp = now_millis();
+    let has_existing_cover = existing
+        .cover_path
+        .as_deref()
+        .map(|rel| !rel.trim().is_empty() && data_dir.join(rel).is_file())
+        .unwrap_or(false);
+
+    let (target_rel, staging_abs, source_encoding, total_chars, chapters, new_cover_rel, extracted_cover) =
+        if ext == "txt" {
+            on_stage("normalizing");
+            let rules = purify_repo::list_active_rules(db, Some(book_id))?;
+            let purifier = TextPurifier::compile(&rules)?;
+            let settings = settings_repo::get_app_settings(db)?;
+            let txt_dir = data_dir.join("cache").join("txt");
+            fs::create_dir_all(&txt_dir)?;
+            let staging_abs = txt_dir.join(format!("{book_id}.{stamp}.staging.utf8.txt"));
+
+            on_stage("indexing");
+            let output = match normalize_txt_to_cache(
+                src_path,
+                &staging_abs,
+                &purifier,
+                settings.fix_line_breaks,
+                existing.chapter_rule_override.as_deref(),
+            ) {
+                Ok(out) => out,
+                Err(err) => {
+                    let _ = fs::remove_file(&staging_abs);
+                    return Err(err);
+                }
+            };
+            (
+                format!("cache/txt/{book_id}.utf8.txt"),
+                staging_abs,
+                output.detected_encoding,
+                output.total_chars,
+                output.chapters,
+                existing.cover_path.clone(),
+                None,
+            )
+        } else {
+            on_stage("normalizing");
+            let epub_dir = data_dir.join("cache").join("epub");
+            let covers_dir = data_dir.join("covers");
+            fs::create_dir_all(&epub_dir)?;
+            let staging_abs = epub_dir.join(format!("{book_id}.{stamp}.staging.epub"));
+            if let Err(err) = fs::copy(src_path, &staging_abs) {
+                let _ = fs::remove_file(&staging_abs);
+                return Err(err.into());
+            }
+
+            on_stage("indexing");
+            let extract_cover = !has_existing_cover;
+            let parsed =
+                match parse_epub_package(&staging_abs, &covers_dir, book_id, &existing.title, extract_cover) {
+                    Ok(p) => p,
+                    Err(err) => {
+                        let _ = fs::remove_file(&staging_abs);
+                        return Err(err);
+                    }
+                };
+            let added_cover = if extract_cover {
+                parsed.cover_rel_path.clone()
+            } else {
+                None
+            };
+            let cover_to_keep = if has_existing_cover {
+                existing.cover_path.clone()
+            } else {
+                parsed.cover_rel_path.or_else(|| existing.cover_path.clone())
+            };
+            (
+                format!("cache/epub/{book_id}.epub"),
+                staging_abs,
+                "UTF-8".to_string(),
+                parsed.total_chars,
+                parsed.chapters,
+                cover_to_keep,
+                added_cover,
+            )
+        };
+
+    let target_abs = data_dir.join(&target_rel);
+    let backup_abs = if target_abs.is_file() {
+        let bak = target_abs.with_extension(format!("{stamp}.bak"));
+        fs::copy(&target_abs, &bak)?;
+        Some(bak)
+    } else {
+        None
+    };
+
+    if let Err(err) = replace_file(&staging_abs, &target_abs) {
+        let _ = fs::remove_file(&staging_abs);
+        if let Some(bak) = backup_abs {
+            let _ = fs::remove_file(bak);
+        }
+        if let Some(cov) = extracted_cover {
+            let _ = fs::remove_file(data_dir.join(cov));
+        }
+        return Err(err.into());
+    }
+
+    let effective_source_path = match source_path_override {
+        Some(ov) if !ov.trim().is_empty() => ov,
+        Some(_) => existing.source_path.as_str(),
+        None => source_path_str,
+    };
+    let effective_ext_key = ext_key.or(existing.external_source_key.as_deref());
+
+    let update = BookContentUpdate {
+        book_id,
+        format: ext,
+        file_hash,
+        source_path: effective_source_path,
+        source_encoding: &source_encoding,
+        cache_path: &target_rel,
+        cover_path: new_cover_rel.as_deref(),
+        file_size,
+        total_chars,
+        external_source_key: effective_ext_key,
+    };
+
+    let summary = match books_repo::replace_book_after_content_update(db, &update, &chapters) {
+        Ok(s) => s,
+        Err(err) => {
+            if let Some(bak) = backup_abs {
+                let _ = replace_file(&bak, &target_abs);
+            } else {
+                let _ = fs::remove_file(&target_abs);
+            }
+            if let Some(cov) = extracted_cover {
+                let _ = fs::remove_file(data_dir.join(cov));
+            }
+            return Err(err);
+        }
+    };
+
+    if let Some(bak) = backup_abs {
+        let _ = fs::remove_file(bak);
+    }
+    if existing.cache_path != target_rel {
+        let old_cache_abs = data_dir.join(&existing.cache_path);
+        if old_cache_abs.is_file() {
+            let _ = fs::remove_file(old_cache_abs);
+        }
+    }
+
+    on_stage("done");
+    Ok(ImportItemResult {
+        source_path: source_path_str.to_string(),
+        status: "updated".to_string(),
         book: Some(summary),
         error: None,
     })
@@ -241,7 +533,9 @@ pub fn reparse_book(db: &DbManager, data_dir: &Path, book_id: &str) -> AppResult
         })
     } else {
         if !cache_abs.is_file() {
-            return Err(AppError::NotFound("本地 EPUB 缓存不存在，无法重新解析".to_string()));
+            return Err(AppError::NotFound(
+                "本地 EPUB 缓存不存在，无法重新解析".to_string(),
+            ));
         }
         let covers_dir = data_dir.join("covers");
         let parsed = parse_epub_package(&cache_abs, &covers_dir, book_id, &book.title, false)?;

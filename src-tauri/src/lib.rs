@@ -4,6 +4,7 @@ pub mod engine;
 pub mod error;
 pub mod models;
 pub mod protocol;
+pub mod provider;
 pub mod state;
 pub mod system;
 
@@ -12,11 +13,16 @@ mod tests;
 
 use crate::db::{settings_repo, DbManager};
 use crate::state::AppState;
-use crate::system::{opacity, shortcut, single_instance, tray};
-use tauri::{Manager, WindowEvent};
+use crate::system::{opacity, shortcut, single_instance, startup_log, tray};
+use std::sync::Arc;
+use std::time::Duration;
+use tauri::{Manager, RunEvent, WindowEvent};
+
+const MAIN_SHOW_FALLBACK_DELAY: Duration = Duration::from_secs(4);
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    startup_log::install_panic_hook();
     let mut builder = tauri::Builder::default();
 
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -28,60 +34,165 @@ pub fn run() {
             .plugin(tauri_plugin_updater::Builder::new().build());
     }
 
-    builder
+    let build_result = builder
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .register_uri_scheme_protocol("quietread", |ctx, request| {
             protocol::handle_quietread_protocol(ctx.app_handle(), request)
         })
         .setup(|app| {
-            let data_dir = app.path().app_data_dir()?;
-            std::fs::create_dir_all(&data_dir)?;
+            let data_dir = app.path().app_data_dir().map_err(|err| {
+                startup_log::log_error("setup.app_data_dir", &format!("解析应用数据目录失败：{err}"));
+                err
+            })?;
+            startup_log::set_data_dir(data_dir.clone());
+
+            if let Err(err) = std::fs::create_dir_all(&data_dir) {
+                startup_log::log_error(
+                    "setup.create_data_dir",
+                    &format!("创建应用数据目录失败（{}）：{err}", data_dir.display()),
+                );
+                return Err(Box::new(err));
+            }
+
             let db_path = data_dir.join("quietread.db");
-            let db = DbManager::open(db_path)
-                .map_err(|e| Box::new(e) as Box<dyn std::error::Error>)?;
+            let db = DbManager::open(db_path.clone()).map_err(|err| {
+                startup_log::log_error(
+                    "setup.open_db",
+                    &format!("打开或迁移数据库失败（{}）：{err}", db_path.display()),
+                );
+                Box::new(err) as Box<dyn std::error::Error>
+            })?;
 
             let initial_files =
                 single_instance::extract_book_paths(std::env::args_os().skip(1));
-            let initial_settings = settings_repo::get_app_settings(&db).unwrap_or_default();
+            let initial_settings = match settings_repo::get_app_settings(&db) {
+                Ok(settings) => settings,
+                Err(err) => {
+                    startup_log::log_warn(
+                        "setup.load_settings",
+                        &format!("读取初始设置失败，已回退默认配置：{err}"),
+                    );
+                    Default::default()
+                }
+            };
 
-            app.manage(AppState::new(data_dir, db, initial_files));
-            tray::setup_tray(app.handle())?;
+            let state = AppState::new(data_dir.clone(), db, initial_files);
+            if initial_settings.watch_folder_enabled {
+                if let Err(err) = state.watch_folder.reconfigure(
+                    app.handle().clone(),
+                    Arc::clone(&state.db),
+                    data_dir,
+                    true,
+                    &initial_settings.watch_folder_path,
+                ) {
+                    startup_log::log_warn(
+                        "setup.watch_folder",
+                        &format!("初始化监听目录失败，已跳过：{err}"),
+                    );
+                }
+            }
+            app.manage(state);
+
+            if let Err(err) = tray::setup_tray(app.handle()) {
+                startup_log::log_warn(
+                    "setup.tray",
+                    &format!("初始化系统托盘失败，已降级继续启动：{err}"),
+                );
+            }
 
             if let Some(window) = app.get_webview_window("main") {
                 if initial_settings.always_on_top {
-                    let _ = window.set_always_on_top(true);
+                    if let Err(err) = window.set_always_on_top(true) {
+                        startup_log::log_warn(
+                            "setup.always_on_top",
+                            &format!("恢复窗口置顶状态失败：{err}"),
+                        );
+                    }
                 }
                 if initial_settings.window_opacity < opacity::FULL_OPACITY_THRESHOLD {
-                    let _ = opacity::apply_window_opacity(&window, initial_settings.window_opacity);
+                    if let Err(err) =
+                        opacity::apply_window_opacity(&window, initial_settings.window_opacity)
+                    {
+                        startup_log::log_warn(
+                            "setup.window_opacity",
+                            &format!("恢复窗口不透明度失败：{err}"),
+                        );
+                    }
                 }
+
+                // 若前端在限定时间内未能调用 show()（例如脚本加载或初始化异常），强制展示窗口以呈现诊断页
+                let fallback_handle = app.handle().clone();
+                std::thread::spawn(move || {
+                    std::thread::sleep(MAIN_SHOW_FALLBACK_DELAY);
+                    if startup_log::is_main_window_shown() {
+                        return;
+                    }
+                    if let Some(main_win) = fallback_handle.get_webview_window("main") {
+                        if matches!(main_win.is_visible(), Ok(false)) {
+                            startup_log::log_warn(
+                                "setup.show_fallback",
+                                "主窗口在 4 秒内未由前端主动显示，已执行兜底显示以便呈现启动诊断页",
+                            );
+                            startup_log::mark_main_window_shown();
+                            let _ = main_win.show();
+                        }
+                    }
+                });
+            } else {
+                startup_log::log_error("setup.main_window", "未找到 label 为 main 的主窗口实例");
             }
+
             if initial_settings.boss_key_enabled {
-                let _ = shortcut::configure_boss_key(
+                if let Err(err) = shortcut::configure_boss_key(
                     app.handle(),
                     true,
                     &initial_settings.boss_key_shortcut,
-                );
+                ) {
+                    startup_log::log_warn(
+                        "setup.boss_key",
+                        &format!("注册初始全局老板键失败：{err}"),
+                    );
+                }
             }
             Ok(())
         })
         .on_window_event(|window, event| {
             if window.label() == "main" {
-                if let WindowEvent::CloseRequested { api, .. } = event {
-                    let state = window.state::<AppState>();
-                    let to_tray = settings_repo::get_app_settings(&state.db)
-                        .map(|s| s.close_behavior == "tray")
-                        .unwrap_or(false);
-                    if to_tray {
-                        api.prevent_close();
-                        let _ = window.hide();
+                match event {
+                    WindowEvent::Focused(true) => {
+                        startup_log::mark_main_window_shown();
                     }
+                    WindowEvent::Resized(size) => {
+                        if let (Some(state), Some(webview_win)) = (
+                            window.try_state::<AppState>(),
+                            window.app_handle().get_webview_window("main"),
+                        ) {
+                            state
+                                .mini_window
+                                .on_window_resized(webview_win, Arc::clone(&state.db), *size);
+                        }
+                    }
+                    WindowEvent::CloseRequested { api, .. } => {
+                        startup_log::mark_main_window_shown();
+                        let to_tray = window
+                            .try_state::<AppState>()
+                            .and_then(|state| settings_repo::get_app_settings(&state.db).ok())
+                            .map(|s| s.close_behavior == "tray")
+                            .unwrap_or(false);
+                        if to_tray {
+                            api.prevent_close();
+                            let _ = window.hide();
+                        }
+                    }
+                    _ => {}
                 }
             }
         })
         .invoke_handler(tauri::generate_handler![
             // 书籍与导入管理
             commands::books::import_books,
+            commands::books::import_or_update_book,
             commands::books::get_books,
             commands::books::get_book_detail,
             commands::books::update_book_meta,
@@ -106,8 +217,14 @@ pub fn run() {
             commands::reader::create_bookmark,
             commands::reader::update_bookmark_note,
             commands::reader::delete_bookmark,
+            commands::reader::list_book_highlights,
+            commands::reader::create_book_highlight,
+            commands::reader::update_book_highlight,
+            commands::reader::delete_book_highlight,
             commands::reader::search_book,
             commands::reader::cancel_book_search,
+            commands::reader::record_reading_heartbeat,
+            commands::reader::get_reading_stats,
             // 广告净化规则
             commands::purify::list_purify_rules,
             commands::purify::save_purify_rule,
@@ -121,12 +238,38 @@ pub fn run() {
             commands::system::reset_reader_settings,
             commands::system::list_system_fonts,
             commands::system::set_window_opacity,
+            commands::system::set_mini_window_mode,
             commands::system::set_boss_key,
             commands::system::get_app_info,
             commands::system::export_backup,
             commands::system::import_backup,
             commands::system::restart_app,
+            // 监听目录与外部书籍来源桥接
+            commands::provider::scan_watch_folder,
+            commands::provider::provider_list,
+            commands::provider::provider_check_status,
+            commands::provider::provider_search_books,
+            commands::provider::provider_get_book_preview,
+            commands::provider::provider_start_download,
+            commands::provider::provider_cancel_download,
+            commands::provider::provider_list_jobs,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running QuietRead");
+        .build(tauri::generate_context!());
+
+    let app = match build_result {
+        Ok(app) => app,
+        Err(err) => {
+            startup_log::log_error("tauri.build", &format!("构建 Tauri 应用失败：{err}"));
+            eprintln!("[QuietRead] 构建应用失败：{err}");
+            std::process::exit(1);
+        }
+    };
+
+    app.run(|app_handle, event| {
+        if let RunEvent::Exit = event {
+            if let Some(state) = app_handle.try_state::<AppState>() {
+                state.shutdown_background_services();
+            }
+        }
+    });
 }

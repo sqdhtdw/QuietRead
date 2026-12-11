@@ -9,6 +9,16 @@ const BLOCK_SELECTOR = "h1, h2, h3, h4, h5, h6, p, blockquote, li, figcaption";
 
 export const TTS_RATES = [0.8, 0.9, 1.0, 1.1, 1.2, 1.4, 1.6, 1.8, 2.0] as const;
 
+export type TtsSleepMode = "off" | "chapter" | "15" | "30" | "60";
+
+export const TTS_SLEEP_OPTIONS: { value: TtsSleepMode; label: string }[] = [
+  { value: "off", label: "定时关闭" },
+  { value: "chapter", label: "读完本章停止" },
+  { value: "15", label: "15 分钟" },
+  { value: "30", label: "30 分钟" },
+  { value: "60", label: "60 分钟" },
+];
+
 export interface TtsVoiceOption {
   voiceURI: string;
   name: string;
@@ -75,6 +85,8 @@ function getReadableElements(container: HTMLElement): HTMLElement[] {
 interface UseTtsOptions {
   getContainer: () => HTMLElement | null;
   onChapterEnded: () => Promise<boolean>;
+  revealElement?: (el: HTMLElement) => void;
+  isElementVisible?: (el: HTMLElement, container: HTMLElement) => boolean;
 }
 
 export function useTts(options: UseTtsOptions) {
@@ -87,11 +99,56 @@ export function useTts(options: UseTtsOptions) {
   const voices = ref<TtsVoiceOption[]>([]);
   const currentIndex = ref(0);
   const totalSegments = ref(0);
+  const sleepMode = ref<TtsSleepMode>("off");
+  const sleepRemainingSec = ref(0);
 
   let rawVoices: SpeechSynthesisVoice[] = [];
   let segments: HTMLElement[] = [];
   let highlightedEl: HTMLElement | null = null;
   let sessionId = 0;
+  let sleepDeadlineMs = 0;
+  let sleepTimerId: number | null = null;
+
+  function clearSleepTimer() {
+    if (sleepTimerId !== null) {
+      window.clearInterval(sleepTimerId);
+      sleepTimerId = null;
+    }
+    sleepDeadlineMs = 0;
+    sleepRemainingSec.value = 0;
+    sleepMode.value = "off";
+  }
+
+  function tickSleepTimer() {
+    if (sleepDeadlineMs <= 0) {
+      clearSleepTimer();
+      return;
+    }
+    const remainingMs = sleepDeadlineMs - Date.now();
+    if (remainingMs <= 0) {
+      clearSleepTimer();
+      stop(false);
+      toastStore.info("睡眠定时已到，已停止朗读");
+      return;
+    }
+    sleepRemainingSec.value = Math.ceil(remainingMs / 1000);
+  }
+
+  function setSleepTimer(mode: TtsSleepMode) {
+    clearSleepTimer();
+    sleepMode.value = mode;
+    if (mode === "off" || mode === "chapter") {
+      return;
+    }
+    const minutes = Number(mode);
+    if (!Number.isFinite(minutes) || minutes <= 0) {
+      sleepMode.value = "off";
+      return;
+    }
+    sleepDeadlineMs = Date.now() + minutes * 60_000;
+    sleepRemainingSec.value = minutes * 60;
+    sleepTimerId = window.setInterval(tickSleepTimer, 250);
+  }
 
   const hasChineseVoice = computed(() => voices.value.some((v) => v.isChinese));
 
@@ -107,7 +164,11 @@ export function useTts(options: UseTtsOptions) {
     if (!el || !el.isConnected) return;
     el.classList.add(ACTIVE_CLASS);
     highlightedEl = el;
-    el.scrollIntoView({ behavior: "smooth", block: "center" });
+    if (options.revealElement) {
+      options.revealElement(el);
+    } else {
+      el.scrollIntoView({ behavior: "smooth", block: "center" });
+    }
   }
 
   function refreshVoices() {
@@ -150,6 +211,14 @@ export function useTts(options: UseTtsOptions) {
   }
 
   function findFirstVisibleSegmentIndex(container: HTMLElement): number {
+    if (options.isElementVisible) {
+      for (let i = 0; i < segments.length; i += 1) {
+        if (options.isElementVisible(segments[i], container)) {
+          return i;
+        }
+      }
+      return 0;
+    }
     const topEdge = container.getBoundingClientRect().top;
     for (let i = 0; i < segments.length; i += 1) {
       if (segments[i].getBoundingClientRect().bottom > topEdge + 12) {
@@ -220,6 +289,14 @@ export function useTts(options: UseTtsOptions) {
   async function handleEndOfChapter() {
     const activeSession = sessionId;
     clearHighlight();
+    if (sleepMode.value === "chapter") {
+      clearSleepTimer();
+      cancelSpeech();
+      isPlaying.value = false;
+      isPaused.value = false;
+      toastStore.info("本章朗读完毕，已按定时停止");
+      return;
+    }
     const moved = await options.onChapterEnded();
     if (activeSession !== sessionId) return;
     if (!moved) {
@@ -343,6 +420,7 @@ export function useTts(options: UseTtsOptions) {
     segments = [];
     totalSegments.value = 0;
     if (hideBar) {
+      clearSleepTimer();
       visible.value = false;
     }
   }
@@ -376,6 +454,8 @@ export function useTts(options: UseTtsOptions) {
     hasChineseVoice,
     currentIndex,
     totalSegments,
+    sleepMode,
+    sleepRemainingSec,
     togglePanel,
     togglePlayPause,
     startFromBeginning,
@@ -383,6 +463,7 @@ export function useTts(options: UseTtsOptions) {
     nextSegment,
     setRate,
     setVoice,
+    setSleepTimer,
     stop,
   };
 }

@@ -49,7 +49,8 @@ pub fn handle_second_instance(app: &AppHandle, args: Vec<String>) {
     if paths.is_empty() {
         return;
     }
-    let state = app.state::<AppState>();
-    state.push_pending_files(paths.clone());
+    if let Some(state) = app.try_state::<AppState>() {
+        state.push_pending_files(paths.clone());
+    }
     let _ = app.emit_to("main", "app://open-files", OpenFilesEvent { paths });
 }

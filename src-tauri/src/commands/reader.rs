@@ -7,8 +7,9 @@ use crate::engine::search::execute_book_search;
 use crate::engine::txt::read_txt_chapter_paragraphs;
 use crate::error::{AppError, CommandError};
 use crate::models::{
-    BookmarkItem, ChapterContent, ChapterMeta, CreateBookmarkPayload, ReadingProgress,
-    ResolvedEpubTarget, SaveProgressPayload, SearchQuery, SearchResult,
+    BookHighlight, BookmarkItem, ChapterContent, ChapterMeta, CreateBookmarkPayload,
+    CreateHighlightPayload, ReadingProgress, ReadingStatsSummary, ResolvedEpubTarget,
+    SaveProgressPayload, SearchQuery, SearchResult,
 };
 use crate::state::AppState;
 use std::sync::Arc;
@@ -218,6 +219,58 @@ pub async fn delete_bookmark(
 }
 
 #[tauri::command]
+pub async fn list_book_highlights(
+    state: State<'_, AppState>,
+    book_id: String,
+) -> Result<Vec<BookHighlight>, CommandError> {
+    let db = Arc::clone(&state.db);
+    tokio::task::spawn_blocking(move || reader_repo::list_book_highlights(&db, &book_id))
+        .await
+        .map_err(|e| AppError::Internal(e.to_string()).to_command_error())?
+        .map_err(Into::into)
+}
+
+#[tauri::command]
+pub async fn create_book_highlight(
+    state: State<'_, AppState>,
+    payload: CreateHighlightPayload,
+) -> Result<BookHighlight, CommandError> {
+    let db = Arc::clone(&state.db);
+    tokio::task::spawn_blocking(move || reader_repo::create_book_highlight(&db, &payload))
+        .await
+        .map_err(|e| AppError::Internal(e.to_string()).to_command_error())?
+        .map_err(Into::into)
+}
+
+#[tauri::command]
+pub async fn update_book_highlight(
+    state: State<'_, AppState>,
+    highlight_id: String,
+    color: Option<String>,
+    note: Option<String>,
+) -> Result<BookHighlight, CommandError> {
+    let db = Arc::clone(&state.db);
+    tokio::task::spawn_blocking(move || {
+        reader_repo::update_book_highlight(&db, &highlight_id, color.as_deref(), note.as_deref())
+    })
+    .await
+    .map_err(|e| AppError::Internal(e.to_string()).to_command_error())?
+    .map_err(Into::into)
+}
+
+#[tauri::command]
+pub async fn delete_book_highlight(
+    state: State<'_, AppState>,
+    highlight_id: String,
+) -> Result<(), CommandError> {
+    let db = Arc::clone(&state.db);
+    tokio::task::spawn_blocking(move || reader_repo::delete_book_highlight(&db, &highlight_id))
+        .await
+        .map_err(|e| AppError::Internal(e.to_string()).to_command_error())?
+        .map_err(Into::into)
+}
+
+#[tauri::command]
 pub async fn search_book(
     state: State<'_, AppState>,
     query: SearchQuery,
@@ -239,4 +292,30 @@ pub async fn search_book(
 pub async fn cancel_book_search(state: State<'_, AppState>) -> Result<(), CommandError> {
     state.cancel_active_search();
     Ok(())
+}
+
+#[tauri::command]
+pub async fn record_reading_heartbeat(
+    state: State<'_, AppState>,
+    delta_seconds: i64,
+    chapters_delta: i64,
+) -> Result<(), CommandError> {
+    let db = Arc::clone(&state.db);
+    tokio::task::spawn_blocking(move || {
+        reader_repo::record_reading_heartbeat(&db, delta_seconds, chapters_delta)
+    })
+    .await
+    .map_err(|e| AppError::Internal(e.to_string()).to_command_error())?
+    .map_err(Into::into)
+}
+
+#[tauri::command]
+pub async fn get_reading_stats(
+    state: State<'_, AppState>,
+) -> Result<ReadingStatsSummary, CommandError> {
+    let db = Arc::clone(&state.db);
+    tokio::task::spawn_blocking(move || reader_repo::get_reading_stats(&db))
+        .await
+        .map_err(|e| AppError::Internal(e.to_string()).to_command_error())?
+        .map_err(Into::into)
 }

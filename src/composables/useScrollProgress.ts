@@ -102,8 +102,9 @@ export function useScrollProgress(options: UseScrollProgressOptions) {
     pendingSnapshot = null;
   }
 
-  /** 按 SPEC 恢复优先级：EPUB 锚点 ID -> anchorSnippet 段落文本 -> scrollRatio */
+  /** 按恢复优先级：高亮 ID -> EPUB 锚点 ID -> anchorSnippet 段落文本 -> scrollRatio */
   function restorePosition(params: {
+    highlightId?: string | null;
     anchorId?: string | null;
     anchorSnippet?: string;
     scrollRatio: number;
@@ -112,6 +113,18 @@ export function useScrollProgress(options: UseScrollProgressOptions) {
     if (!el) return;
     cancelPending();
     suppressUntil = performance.now() + 140;
+
+    if (params.highlightId) {
+      const marks = el.querySelectorAll<HTMLElement>("mark.reader-highlight[data-highlight-id]");
+      for (let i = 0; i < marks.length; i += 1) {
+        if (marks[i].dataset.highlightId === params.highlightId) {
+          const offset =
+            marks[i].getBoundingClientRect().top - el.getBoundingClientRect().top + el.scrollTop - 80;
+          el.scrollTop = Math.max(0, offset);
+          return;
+        }
+      }
+    }
 
     if (params.anchorId) {
       const target = document.getElementById(params.anchorId);

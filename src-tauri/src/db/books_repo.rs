@@ -30,13 +30,27 @@ fn map_book_record(row: &Row<'_>) -> rusqlite::Result<BookRecord> {
         last_read_at: row.get(17)?,
         added_at: row.get(18)?,
         updated_at: row.get(19)?,
+        external_source_key: row.get(20)?,
     })
 }
 
 const BOOK_SELECT_COLS: &str = "id, title, author, description, format, file_hash, source_path,
     source_encoding, cache_path, cover_path, file_size, total_chars, total_chapters,
     chapter_rule_override, zh_convert_override, reading_status, is_pinned,
-    last_read_at, added_at, updated_at";
+    last_read_at, added_at, updated_at, external_source_key";
+
+pub struct BookContentUpdate<'a> {
+    pub book_id: &'a str,
+    pub format: &'a str,
+    pub file_hash: &'a str,
+    pub source_path: &'a str,
+    pub source_encoding: &'a str,
+    pub cache_path: &'a str,
+    pub cover_path: Option<&'a str>,
+    pub file_size: i64,
+    pub total_chars: i64,
+    pub external_source_key: Option<&'a str>,
+}
 
 pub fn find_book_by_hash(db: &DbManager, file_hash: &str) -> AppResult<Option<BookSummary>> {
     db.with_read(|conn| {
@@ -52,6 +66,62 @@ pub fn find_book_by_hash(db: &DbManager, file_hash: &str) -> AppResult<Option<Bo
             None => Ok(None),
         }
     })
+}
+
+pub fn find_book_record_by_external_source_key(
+    db: &DbManager,
+    external_source_key: &str,
+) -> AppResult<Option<BookRecord>> {
+    let key = external_source_key.trim();
+    if key.is_empty() {
+        return Ok(None);
+    }
+    db.with_read(|conn| {
+        let sql = format!("SELECT {BOOK_SELECT_COLS} FROM books WHERE external_source_key = ?1;");
+        conn.query_row(&sql, params![key], map_book_record)
+            .optional()
+            .map_err(Into::into)
+    })
+}
+
+pub fn find_book_record_by_source_path(
+    db: &DbManager,
+    source_path: &str,
+) -> AppResult<Option<BookRecord>> {
+    let normalized = source_path.trim().replace('/', "\\");
+    if normalized.is_empty() {
+        return Ok(None);
+    }
+    db.with_read(|conn| {
+        let sql = format!(
+            "SELECT {BOOK_SELECT_COLS} FROM books
+             WHERE source_path != '' AND REPLACE(source_path, '/', '\\') = ?1 COLLATE NOCASE
+             LIMIT 1;"
+        );
+        conn.query_row(&sql, params![normalized], map_book_record)
+            .optional()
+            .map_err(Into::into)
+    })
+}
+
+pub fn get_book_summary(db: &DbManager, book_id: &str) -> AppResult<BookSummary> {
+    db.with_read(|conn| get_book_summary_with_conn(conn, book_id))
+}
+
+pub fn bind_external_source_key(
+    db: &DbManager,
+    book_id: &str,
+    external_source_key: &str,
+) -> AppResult<BookSummary> {
+    let now = now_millis();
+    db.with_write(|conn| {
+        conn.execute(
+            "UPDATE books SET external_source_key = ?1, updated_at = ?2 WHERE id = ?3;",
+            params![external_source_key, now, book_id],
+        )?;
+        Ok(())
+    })?;
+    get_book_summary(db, book_id)
 }
 
 pub fn get_book_record(db: &DbManager, book_id: &str) -> AppResult<BookRecord> {
@@ -91,7 +161,7 @@ fn get_book_summary_with_conn(conn: &Connection, book_id: &str) -> AppResult<Boo
     let sql = "SELECT b.id, b.title, b.author, b.format, b.cover_path, b.total_chars,
                       b.total_chapters, b.reading_status, b.is_pinned,
                       COALESCE(p.chapter_index, 0), COALESCE(p.read_percent, 0.0),
-                      b.last_read_at, b.added_at
+                      b.last_read_at, b.added_at, b.external_source_key
                FROM books b
                LEFT JOIN reading_progress p ON p.book_id = b.id
                WHERE b.id = ?1;";
@@ -114,6 +184,7 @@ fn get_book_summary_with_conn(conn: &Connection, book_id: &str) -> AppResult<Boo
                 tag_ids: Vec::new(),
                 last_read_at: row.get(11)?,
                 added_at: row.get(12)?,
+                external_source_key: row.get(13)?,
             })
         })
         .optional()?
@@ -164,7 +235,7 @@ pub fn get_books(db: &DbManager, query: &BookQuery) -> AppResult<Vec<BookSummary
             "SELECT b.id, b.title, b.author, b.format, b.cover_path, b.total_chars,
                     b.total_chapters, b.reading_status, b.is_pinned,
                     COALESCE(p.chapter_index, 0), COALESCE(p.read_percent, 0.0),
-                    b.last_read_at, b.added_at
+                    b.last_read_at, b.added_at, b.external_source_key
              FROM books b
              LEFT JOIN reading_progress p ON p.book_id = b.id",
         );
@@ -196,6 +267,7 @@ pub fn get_books(db: &DbManager, query: &BookQuery) -> AppResult<Vec<BookSummary
                 tag_ids: Vec::new(),
                 last_read_at: row.get(11)?,
                 added_at: row.get(12)?,
+                external_source_key: row.get(13)?,
             })
         })?;
 
@@ -239,11 +311,12 @@ pub fn insert_book_with_chapters(
             "INSERT INTO books (
                 id, title, author, description, format, file_hash, source_path,
                 source_encoding, cache_path, cover_path, file_size, total_chars,
-                total_chapters, reading_status, is_pinned, last_read_at, added_at, updated_at
+                total_chapters, reading_status, is_pinned, last_read_at, added_at, updated_at,
+                external_source_key
              ) VALUES (
                 ?1, ?2, ?3, ?4, ?5, ?6, ?7,
                 ?8, ?9, ?10, ?11, ?12,
-                ?13, 'unread', 0, NULL, ?14, ?14
+                ?13, 'unread', 0, NULL, ?14, ?14, ?15
              );",
             params![
                 book.id,
@@ -259,7 +332,8 @@ pub fn insert_book_with_chapters(
                 book.file_size,
                 book.total_chars,
                 book.total_chapters,
-                now
+                now,
+                book.external_source_key
             ],
         )?;
 
@@ -306,8 +380,89 @@ pub fn insert_book_with_chapters(
             tag_ids: Vec::new(),
             last_read_at: None,
             added_at: now,
+            external_source_key: book.external_source_key.clone(),
         })
     })
+}
+
+fn replace_chapters_and_remap_progress(
+    tx: &Connection,
+    book_id: &str,
+    chapters: &[NewChapter],
+    now: i64,
+) -> AppResult<()> {
+    let total_chapters = chapters.len() as i64;
+    // 读取旧进度与旧章节标题以便重建索引后尽量保持位置
+    let old_progress: Option<(i64, f64, f64, String)> = tx
+        .query_row(
+            "SELECT chapter_index, scroll_ratio, read_percent, anchor_snippet
+             FROM reading_progress WHERE book_id = ?1;",
+            params![book_id],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        )
+        .optional()?;
+
+    let old_title: Option<String> = match &old_progress {
+        Some((old_idx, _, _, _)) => tx
+            .query_row(
+                "SELECT title FROM chapters WHERE book_id = ?1 AND chapter_index = ?2;",
+                params![book_id, old_idx],
+                |row| row.get(0),
+            )
+            .optional()?,
+        None => None,
+    };
+
+    tx.execute("DELETE FROM chapters WHERE book_id = ?1;", params![book_id])?;
+    {
+        let mut stmt = tx.prepare_cached(
+            "INSERT INTO chapters (
+                book_id, chapter_index, title, level, byte_start, byte_end,
+                href, fragment, char_count
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9);",
+        )?;
+        for ch in chapters {
+            stmt.execute(params![
+                book_id,
+                ch.chapter_index,
+                ch.title,
+                ch.level,
+                ch.byte_start,
+                ch.byte_end,
+                ch.href,
+                ch.fragment,
+                ch.char_count
+            ])?;
+        }
+    }
+
+    if let Some((_, old_ratio, old_percent, anchor)) = old_progress {
+        let mapped_idx = old_title
+            .as_deref()
+            .and_then(|t| chapters.iter().find(|c| c.title == t).map(|c| c.chapter_index))
+            .unwrap_or_else(|| {
+                if total_chapters <= 1 {
+                    0
+                } else {
+                    ((old_percent * total_chapters as f64).floor() as i64)
+                        .clamp(0, total_chapters - 1)
+                }
+            });
+        let new_percent = if total_chapters <= 0 {
+            0.0
+        } else {
+            ((mapped_idx as f64 + old_ratio.clamp(0.0, 1.0)) / total_chapters as f64)
+                .clamp(0.0, 1.0)
+        };
+        tx.execute(
+            "UPDATE reading_progress
+             SET chapter_index = ?1, read_percent = ?2, anchor_snippet = ?3, updated_at = ?4
+             WHERE book_id = ?5;",
+            params![mapped_idx, new_percent, anchor, now, book_id],
+        )?;
+    }
+
+    Ok(())
 }
 
 pub fn replace_book_chapters_after_reparse(
@@ -321,87 +476,63 @@ pub fn replace_book_chapters_after_reparse(
     let total_chapters = chapters.len() as i64;
 
     db.with_transaction(|tx| {
-        // 读取旧进度与旧章节标题以便重建索引后尽量保持位置
-        let old_progress: Option<(i64, f64, f64, String)> = tx
-            .query_row(
-                "SELECT chapter_index, scroll_ratio, read_percent, anchor_snippet
-                 FROM reading_progress WHERE book_id = ?1;",
-                params![book_id],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
-            )
-            .optional()?;
-
-        let old_title: Option<String> = match &old_progress {
-            Some((old_idx, _, _, _)) => tx
-                .query_row(
-                    "SELECT title FROM chapters WHERE book_id = ?1 AND chapter_index = ?2;",
-                    params![book_id, old_idx],
-                    |row| row.get(0),
-                )
-                .optional()?,
-            None => None,
-        };
-
-        tx.execute("DELETE FROM chapters WHERE book_id = ?1;", params![book_id])?;
-        {
-            let mut stmt = tx.prepare_cached(
-                "INSERT INTO chapters (
-                    book_id, chapter_index, title, level, byte_start, byte_end,
-                    href, fragment, char_count
-                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9);",
-            )?;
-            for ch in chapters {
-                stmt.execute(params![
-                    book_id,
-                    ch.chapter_index,
-                    ch.title,
-                    ch.level,
-                    ch.byte_start,
-                    ch.byte_end,
-                    ch.href,
-                    ch.fragment,
-                    ch.char_count
-                ])?;
-            }
-        }
-
+        replace_chapters_and_remap_progress(tx, book_id, chapters, now)?;
         tx.execute(
             "UPDATE books
              SET source_encoding = ?1, total_chars = ?2, total_chapters = ?3, updated_at = ?4
              WHERE id = ?5;",
             params![source_encoding, total_chars, total_chapters, now, book_id],
         )?;
-
-        if let Some((_, old_ratio, old_percent, anchor)) = old_progress {
-            let mapped_idx = old_title
-                .as_deref()
-                .and_then(|t| chapters.iter().find(|c| c.title == t).map(|c| c.chapter_index))
-                .unwrap_or_else(|| {
-                    if total_chapters <= 1 {
-                        0
-                    } else {
-                        ((old_percent * total_chapters as f64).floor() as i64)
-                            .clamp(0, total_chapters - 1)
-                    }
-                });
-            let new_percent = if total_chapters <= 0 {
-                0.0
-            } else {
-                ((mapped_idx as f64 + old_ratio.clamp(0.0, 1.0)) / total_chapters as f64)
-                    .clamp(0.0, 1.0)
-            };
-            tx.execute(
-                "UPDATE reading_progress
-                 SET chapter_index = ?1, read_percent = ?2, anchor_snippet = ?3, updated_at = ?4
-                 WHERE book_id = ?5;",
-                params![mapped_idx, new_percent, anchor, now, book_id],
-            )?;
-        }
-
         Ok(())
     })?;
 
     get_book_detail(db, book_id)
+}
+
+/// 同书覆盖更新（保持主键、书签、标签、置顶、阅读状态、自定义元信息与既有封面不变）
+pub fn replace_book_after_content_update(
+    db: &DbManager,
+    update: &BookContentUpdate<'_>,
+    chapters: &[NewChapter],
+) -> AppResult<BookSummary> {
+    let now = now_millis();
+    let total_chapters = chapters.len() as i64;
+
+    db.with_transaction(|tx| {
+        replace_chapters_and_remap_progress(tx, update.book_id, chapters, now)?;
+        tx.execute(
+            "UPDATE books
+             SET format = ?1,
+                 file_hash = ?2,
+                 source_path = ?3,
+                 source_encoding = ?4,
+                 cache_path = ?5,
+                 cover_path = ?6,
+                 file_size = ?7,
+                 total_chars = ?8,
+                 total_chapters = ?9,
+                 external_source_key = ?10,
+                 updated_at = ?11
+             WHERE id = ?12;",
+            params![
+                update.format,
+                update.file_hash,
+                update.source_path,
+                update.source_encoding,
+                update.cache_path,
+                update.cover_path,
+                update.file_size,
+                update.total_chars,
+                total_chapters,
+                update.external_source_key,
+                now,
+                update.book_id,
+            ],
+        )?;
+        Ok(())
+    })?;
+
+    get_book_summary(db, update.book_id)
 }
 
 pub fn update_book_meta(

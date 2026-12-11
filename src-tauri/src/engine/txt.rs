@@ -169,9 +169,9 @@ pub fn infer_title_and_author(path: &Path) -> (String, String) {
         .unwrap_or("未命名书籍");
 
     if let Some(rest) = stem.strip_prefix('《') {
-        if let Some(end_idx) = rest.find('》') {
-            let title = rest[..end_idx].trim();
-            let after = rest[end_idx + '》'.len_utf8()..].trim();
+        if let Some((raw_title, raw_after)) = rest.split_once('》') {
+            let title = raw_title.trim();
+            let after = raw_after.trim();
             let author = after
                 .strip_prefix("作者：")
                 .or_else(|| after.strip_prefix("作者:"))

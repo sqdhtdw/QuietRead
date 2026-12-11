@@ -1,15 +1,18 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { confirm } from "@tauri-apps/plugin-dialog";
-import { BookOpen, FolderPlus, Moon, Search, Settings, Sun, Upload, X } from "lucide-vue-next";
+import { BarChart2, BookOpen, FolderPlus, Moon, Search, Settings, Sun, Upload, X } from "lucide-vue-next";
 import TitleBar from "@/components/layout/TitleBar.vue";
 import BookCard from "@/components/library/BookCard.vue";
 import BookContextMenu from "@/components/library/BookContextMenu.vue";
 import BookMetaDialog from "@/components/library/BookMetaDialog.vue";
+import BookSearchDialog from "@/components/library/BookSearchDialog.vue";
+import ReadingStatsDialog from "@/components/library/ReadingStatsDialog.vue";
 import TagFilterBar from "@/components/library/TagFilterBar.vue";
 import PurifyRuleDrawer from "@/components/settings/PurifyRuleDrawer.vue";
 import SystemSettingsDialog from "@/components/settings/SystemSettingsDialog.vue";
 import { libraryStore } from "@/stores/library";
+import { providerStore } from "@/stores/provider";
 import { settingsStore } from "@/stores/settings";
 import type { BookSummary, TagItem } from "@/types";
 
@@ -29,6 +32,8 @@ const contextMenu = ref<{ book: BookSummary | null; x: number; y: number }>({
 const editingBookId = ref<string | null>(null);
 const purifyTarget = ref<{ id: string; title: string } | null>(null);
 const settingsOpen = ref(false);
+const searchDialogOpen = ref(false);
+const statsOpen = ref(false);
 
 const tagNameMap = computed(() => {
   const map = new Map<number, string>();
@@ -54,10 +59,10 @@ const importStageText = computed(() => {
   return `正在导入 (${p.current}/${p.total})：${p.fileName} · ${stageMap[p.stage] ?? "处理中"}`;
 });
 
-const isDark = computed(() => settingsStore.state.data.theme === "ink");
+const isDark = computed(() => settingsStore.effectiveTheme.value === "ink");
 
 function toggleQuickTheme() {
-  void settingsStore.patch({ theme: isDark.value ? "paper" : "ink" });
+  void settingsStore.selectManualTheme(isDark.value ? "paper" : "ink");
 }
 
 watch(searchDraft, (value) => {
@@ -181,11 +186,28 @@ onBeforeUnmount(() => {
         <button
           type="button"
           class="icon-btn"
+          title="阅读统计"
+          aria-label="阅读统计"
+          @click="statsOpen = true"
+        >
+          <BarChart2 :size="15" :stroke-width="1.6" />
+        </button>
+        <button
+          type="button"
+          class="icon-btn"
           title="系统设置"
           aria-label="系统设置"
           @click="settingsOpen = true"
         >
           <Settings :size="15" :stroke-width="1.6" />
+        </button>
+        <button
+          type="button"
+          class="btn import-btn"
+          @click="searchDialogOpen = true"
+        >
+          <Search :size="13" :stroke-width="1.6" />
+          <span>搜书</span>
         </button>
         <button
           type="button"
@@ -302,6 +324,12 @@ onBeforeUnmount(() => {
           editingBookId = book.id;
         }
       "
+      @update-serial="
+        (book) => {
+          closeMenu();
+          void providerStore.updateSerialBook(book);
+        }
+      "
       @reparse="
         (book) => {
           closeMenu();
@@ -337,6 +365,16 @@ onBeforeUnmount(() => {
       @close="purifyTarget = null"
       @applied="void libraryStore.fetchBooks()"
     />
+
+    <BookSearchDialog
+      :open="searchDialogOpen"
+      :suspended="settingsOpen || statsOpen"
+      @close="searchDialogOpen = false"
+      @open-settings="settingsOpen = true"
+      @open-book="(bookId) => emit('openBook', bookId)"
+    />
+
+    <ReadingStatsDialog :open="statsOpen" @close="statsOpen = false" />
 
     <SystemSettingsDialog
       :open="settingsOpen"

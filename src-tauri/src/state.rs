@@ -1,4 +1,7 @@
 use crate::db::DbManager;
+use crate::provider::ProviderManager;
+use crate::system::mini_window::MiniWindowManager;
+use crate::system::watcher::WatchFolderManager;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -9,17 +12,30 @@ pub struct AppState {
     pub pending_open_files: Mutex<Vec<String>>,
     pub search_cancel: Mutex<Arc<AtomicBool>>,
     pub active_boss_key: Mutex<Option<String>>,
+    pub mini_window: MiniWindowManager,
+    pub watch_folder: WatchFolderManager,
+    pub providers: ProviderManager,
 }
 
 impl AppState {
     pub fn new(data_dir: PathBuf, db: DbManager, initial_files: Vec<String>) -> Self {
+        let providers = ProviderManager::new(data_dir.clone());
         Self {
             data_dir,
             db: Arc::new(db),
             pending_open_files: Mutex::new(initial_files),
             search_cancel: Mutex::new(Arc::new(AtomicBool::new(false))),
             active_boss_key: Mutex::new(None),
+            mini_window: MiniWindowManager::new(),
+            watch_folder: WatchFolderManager::new(),
+            providers,
         }
+    }
+
+    pub fn shutdown_background_services(&self) {
+        self.mini_window.cancel_pending();
+        self.watch_folder.stop();
+        self.providers.shutdown();
     }
 
     pub fn push_pending_files(&self, paths: Vec<String>) {

@@ -8,12 +8,21 @@ defineProps<{
   subtle?: boolean;
 }>();
 
-const appWindow = getCurrentWindow();
+function getSafeCurrentWindow() {
+  try {
+    return getCurrentWindow();
+  } catch {
+    return null;
+  }
+}
+
 const isMaximized = ref(false);
 let unlistenResize: (() => void) | null = null;
 
 async function syncMaximized() {
   try {
+    const appWindow = getSafeCurrentWindow();
+    if (!appWindow) return;
     isMaximized.value = await appWindow.isMaximized();
   } catch {
     // 忽略非 Tauri 环境
@@ -21,21 +30,37 @@ async function syncMaximized() {
 }
 
 async function handleMinimize() {
-  await appWindow.minimize();
+  try {
+    await getSafeCurrentWindow()?.minimize();
+  } catch {
+    // 忽略非 Tauri 环境
+  }
 }
 
 async function handleToggleMaximize() {
-  await appWindow.toggleMaximize();
-  await syncMaximized();
+  try {
+    const appWindow = getSafeCurrentWindow();
+    if (!appWindow) return;
+    await appWindow.toggleMaximize();
+    await syncMaximized();
+  } catch {
+    // 忽略非 Tauri 环境
+  }
 }
 
 async function handleClose() {
-  await appWindow.close();
+  try {
+    await getSafeCurrentWindow()?.close();
+  } catch {
+    // 忽略非 Tauri 环境
+  }
 }
 
 onMounted(async () => {
   await syncMaximized();
   try {
+    const appWindow = getSafeCurrentWindow();
+    if (!appWindow) return;
     unlistenResize = await appWindow.onResized(() => {
       void syncMaximized();
     });

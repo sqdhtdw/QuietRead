@@ -41,6 +41,7 @@ pub struct BookRecord {
     pub last_read_at: Option<i64>,
     pub added_at: i64,
     pub updated_at: i64,
+    pub external_source_key: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -58,6 +59,7 @@ pub struct NewBookRecord {
     pub file_size: i64,
     pub total_chars: i64,
     pub total_chapters: i64,
+    pub external_source_key: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -86,6 +88,7 @@ pub struct BookSummary {
     pub tag_ids: Vec<i64>,
     pub last_read_at: Option<i64>,
     pub added_at: i64,
+    pub external_source_key: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -246,6 +249,59 @@ pub struct CreateBookmarkPayload {
     pub note: Option<String>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct BookHighlight {
+    pub id: String,
+    pub book_id: String,
+    pub chapter_index: i64,
+    pub quote_text: String,
+    pub prefix_context: String,
+    pub suffix_context: String,
+    pub color: String,
+    pub note: String,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CreateHighlightPayload {
+    pub book_id: String,
+    pub chapter_index: i64,
+    pub quote_text: String,
+    #[serde(default)]
+    pub prefix_context: String,
+    #[serde(default)]
+    pub suffix_context: String,
+    #[serde(default = "default_highlight_color")]
+    pub color: String,
+    pub note: Option<String>,
+}
+
+fn default_highlight_color() -> String {
+    "amber".to_string()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct DailyReadingStat {
+    pub date: String,
+    pub duration_seconds: i64,
+    pub chapters_read: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ReadingStatsSummary {
+    pub today_seconds: i64,
+    pub total_seconds: i64,
+    pub current_streak_days: i64,
+    pub finished_books_count: i64,
+    #[serde(rename = "last14Days")]
+    pub last_14_days: Vec<DailyReadingStat>,
+}
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SearchQuery {
@@ -351,6 +407,16 @@ pub struct AppSettings {
     pub page_padding_x: f64,
     pub zh_convert: String,
     pub fix_line_breaks: bool,
+    pub reading_mode: String,
+    pub auto_scroll_speed: f64,
+    pub auto_flip_interval_sec: i64,
+    pub follow_system_theme: bool,
+    pub day_theme: String,
+    pub night_theme: String,
+    pub mini_window_width: i64,
+    pub mini_window_height: i64,
+    pub mini_window_opacity: i64,
+    pub mini_window_always_on_top: bool,
     pub window_opacity: f64,
     pub always_on_top: bool,
     pub close_behavior: String,
@@ -359,6 +425,13 @@ pub struct AppSettings {
     pub auto_restore_last_book: bool,
     pub last_book_id: Option<String>,
     pub ignored_update_version: String,
+    pub watch_folder_enabled: bool,
+    pub watch_folder_path: String,
+    pub tomato_bridge_mode: String,
+    pub tomato_exe_path: String,
+    pub tomato_server_url: String,
+    pub tomato_password: String,
+    pub tomato_output_format: String,
 }
 
 impl Default for AppSettings {
@@ -375,6 +448,16 @@ impl Default for AppSettings {
             page_padding_x: 48.0,
             zh_convert: "none".to_string(),
             fix_line_breaks: false,
+            reading_mode: "scroll".to_string(),
+            auto_scroll_speed: 48.0,
+            auto_flip_interval_sec: 8,
+            follow_system_theme: false,
+            day_theme: "paper".to_string(),
+            night_theme: "ink".to_string(),
+            mini_window_width: 420,
+            mini_window_height: 260,
+            mini_window_opacity: 90,
+            mini_window_always_on_top: true,
             window_opacity: 1.0,
             always_on_top: false,
             close_behavior: "exit".to_string(),
@@ -383,6 +466,13 @@ impl Default for AppSettings {
             auto_restore_last_book: false,
             last_book_id: None,
             ignored_update_version: String::new(),
+            watch_folder_enabled: false,
+            watch_folder_path: String::new(),
+            tomato_bridge_mode: "managed".to_string(),
+            tomato_exe_path: String::new(),
+            tomato_server_url: "http://127.0.0.1:18423".to_string(),
+            tomato_password: String::new(),
+            tomato_output_format: "epub".to_string(),
         }
     }
 }
@@ -401,6 +491,16 @@ pub struct AppSettingsPatch {
     pub page_padding_x: Option<f64>,
     pub zh_convert: Option<String>,
     pub fix_line_breaks: Option<bool>,
+    pub reading_mode: Option<String>,
+    pub auto_scroll_speed: Option<f64>,
+    pub auto_flip_interval_sec: Option<i64>,
+    pub follow_system_theme: Option<bool>,
+    pub day_theme: Option<String>,
+    pub night_theme: Option<String>,
+    pub mini_window_width: Option<i64>,
+    pub mini_window_height: Option<i64>,
+    pub mini_window_opacity: Option<i64>,
+    pub mini_window_always_on_top: Option<bool>,
     pub window_opacity: Option<f64>,
     pub always_on_top: Option<bool>,
     pub close_behavior: Option<String>,
@@ -410,6 +510,13 @@ pub struct AppSettingsPatch {
     #[serde(default, deserialize_with = "deserialize_double_option")]
     pub last_book_id: Option<Option<String>>,
     pub ignored_update_version: Option<String>,
+    pub watch_folder_enabled: Option<bool>,
+    pub watch_folder_path: Option<String>,
+    pub tomato_bridge_mode: Option<String>,
+    pub tomato_exe_path: Option<String>,
+    pub tomato_server_url: Option<String>,
+    pub tomato_password: Option<String>,
+    pub tomato_output_format: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -453,4 +560,24 @@ pub struct ImportProgressEvent {
     pub total: usize,
     pub file_name: String,
     pub stage: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LibraryUpdatedEvent {
+    pub book_id: String,
+    pub title: String,
+    pub action: String,
+    pub total_chapters: i64,
+    pub source: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WatchScanSummary {
+    pub scanned: usize,
+    pub imported: usize,
+    pub updated: usize,
+    pub skipped: usize,
+    pub failed: usize,
 }

@@ -27,6 +27,7 @@ export interface BookSummary {
   tagIds: number[];
   lastReadAt: number | null;
   addedAt: number;
+  externalSourceKey: string | null;
 }
 
 export interface BookDetail {
@@ -42,7 +43,7 @@ export interface BookDetail {
 
 export interface ImportItemResult {
   sourcePath: string;
-  status: "imported" | "duplicate" | "failed";
+  status: "imported" | "updated" | "up_to_date" | "duplicate" | "failed";
   book: BookSummary | null;
   error: string | null;
 }
