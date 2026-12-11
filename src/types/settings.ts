@@ -22,6 +22,7 @@ export interface AppSettings {
   bossKeyShortcut: string;
   autoRestoreLastBook: boolean;
   lastBookId: string | null;
+  ignoredUpdateVersion: string;
 }
 
 export interface AppSettingsPatch {
@@ -43,6 +44,7 @@ export interface AppSettingsPatch {
   bossKeyShortcut?: string;
   autoRestoreLastBook?: boolean;
   lastBookId?: string | null;
+  ignoredUpdateVersion?: string;
 }
 
 export interface SystemFont {

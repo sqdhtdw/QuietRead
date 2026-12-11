@@ -42,3 +42,7 @@ export function exportBackup(destPath: string): Promise<BackupSummary> {
 export function importBackup(srcPath: string): Promise<BackupSummary> {
   return invokeApi<BackupSummary>("import_backup", { srcPath });
 }
+
+export function restartApp(): Promise<void> {
+  return invokeApi<void>("restart_app");
+}

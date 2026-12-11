@@ -29,6 +29,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   bossKeyShortcut: "Alt+Q",
   autoRestoreLastBook: false,
   lastBookId: null,
+  ignoredUpdateVersion: "",
 };
 
 const state = reactive<{

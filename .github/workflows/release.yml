@@ -14,6 +14,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Setup Node.js 18
         uses: actions/setup-node@v4
@@ -41,14 +43,41 @@ jobs:
       - name: Run Rust unit tests
         run: cargo test --manifest-path src-tauri/Cargo.toml --lib
 
-      - name: Build Tauri NSIS installer and create draft Release
+      - name: Extract release notes
+        id: release_notes
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          NOTES=""
+          TAG_TYPE="$(git for-each-ref --format='%(objecttype)' "refs/tags/$GITHUB_REF_NAME")"
+          if [ "$TAG_TYPE" = "tag" ]; then
+            NOTES="$(git for-each-ref --format='%(contents)' "refs/tags/$GITHUB_REF_NAME")"
+          fi
+          if [ -z "$(printf '%s' "$NOTES" | tr -d '[:space:]')" ]; then
+            NOTES="$(gh api "repos/${{ github.repository }}/releases/generate-notes" -f tag_name="$GITHUB_REF_NAME" --jq .body || true)"
+          fi
+          if [ -z "$(printf '%s' "$NOTES" | tr -d '[:space:]')" ]; then
+            NOTES="包含体验优化与问题修复。"
+          fi
+          EOF_MARKER="RELEASE_NOTES_EOF_$(date +%s)_$RANDOM"
+          {
+            echo "body<<${EOF_MARKER}"
+            printf '%s\n' "$NOTES"
+            echo "${EOF_MARKER}"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Build Tauri NSIS installer and publish Release
         uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ""
         with:
           tagName: ${{ github.ref_name }}
           releaseName: "QuietRead ${{ github.ref_name }}"
-          releaseBody: "请下载下方 Windows 安装包（NSIS `.exe`）完成安装。"
-          releaseDraft: true
+          releaseBody: ${{ steps.release_notes.outputs.body }}
+          includeUpdaterJson: true
+          releaseDraft: false
           prerelease: false
           args: "--bundles nsis"

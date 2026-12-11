@@ -308,6 +308,39 @@ fn db_export_and_import_backup_with_rollback() {
 }
 
 #[test]
+fn settings_ignored_update_version_roundtrip() {
+    let (_dir, db) = setup_temp_env();
+    let initial = settings_repo::get_app_settings(&db).unwrap();
+    assert_eq!(initial.ignored_update_version, "");
+
+    let updated = settings_repo::update_app_settings(
+        &db,
+        &AppSettingsPatch {
+            ignored_update_version: Some(" 1.0.2 ".to_string()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(updated.ignored_update_version, "1.0.2");
+    assert_eq!(
+        settings_repo::get_app_settings(&db)
+            .unwrap()
+            .ignored_update_version,
+        "1.0.2"
+    );
+
+    let cleared = settings_repo::update_app_settings(
+        &db,
+        &AppSettingsPatch {
+            ignored_update_version: Some(String::new()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(cleared.ignored_update_version, "");
+}
+
+#[test]
 fn encoding_detection_and_streaming_decode() {
     let sample_text = "第一章 烟雨江南\r\n青山隐隐水迢迢，秋尽江南草未凋。中文编码测试。";
 

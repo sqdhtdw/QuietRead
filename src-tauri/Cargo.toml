@@ -1,6 +1,6 @@
 [package]
 name = "quietread"
-version = "0.1.0"
+version = "1.0.1"
 description = "极简安静的 Windows 本地小说阅读器"
 authors = ["sqdhtdw"]
 license = "MIT"
@@ -17,6 +17,7 @@ tauri-build = { version = "2", features = [] }
 tauri = { version = "2", features = ["tray-icon", "image-png"] }
 tauri-plugin-dialog = "2"
 tauri-plugin-global-shortcut = "2"
+tauri-plugin-updater = "2"
 rusqlite = { version = "0.32", features = ["bundled"] }
 chardetng = "0.1"
 encoding_rs = "0.8"

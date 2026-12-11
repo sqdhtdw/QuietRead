@@ -358,6 +358,7 @@ pub struct AppSettings {
     pub boss_key_shortcut: String,
     pub auto_restore_last_book: bool,
     pub last_book_id: Option<String>,
+    pub ignored_update_version: String,
 }
 
 impl Default for AppSettings {
@@ -381,6 +382,7 @@ impl Default for AppSettings {
             boss_key_shortcut: "Alt+Q".to_string(),
             auto_restore_last_book: false,
             last_book_id: None,
+            ignored_update_version: String::new(),
         }
     }
 }
@@ -407,6 +409,7 @@ pub struct AppSettingsPatch {
     pub auto_restore_last_book: Option<bool>,
     #[serde(default, deserialize_with = "deserialize_double_option")]
     pub last_book_id: Option<Option<String>>,
+    pub ignored_update_version: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]

@@ -395,6 +395,8 @@ onBeforeUnmount(() => {
 
 <template>
   <div class="reader-page">
+    <div class="reader-top-drag-region" data-tauri-drag-region aria-hidden="true" />
+
     <div class="reader-topbar-wrap" :class="{ 'is-hidden': !isTopBarVisible }">
       <ReaderTopBar
         :book-title="r.book?.summary.title ?? 'QuietRead'"
@@ -519,6 +521,18 @@ onBeforeUnmount(() => {
   height: 100%;
   min-height: 0;
   background-color: var(--bg-page);
+}
+
+/* 沉浸隐藏态及顶栏滑出过渡期内保留顶部边缘拖拽热区，层级低于顶栏且不阻断悬停唤出 */
+.reader-top-drag-region {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 14px;
+  z-index: 20;
+  background: transparent;
+  user-select: none;
 }
 
 /* 仅使用 opacity 与 transform 合成器属性过渡，避免正文跳动与 backdrop-filter 开销 */

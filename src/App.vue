@@ -5,16 +5,29 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { Upload } from "lucide-vue-next";
 import { getPendingOpenFiles } from "@/api/books";
 import ToastHost from "@/components/layout/ToastHost.vue";
+import UpdateDialog from "@/components/settings/UpdateDialog.vue";
 import { useFileDrop } from "@/composables/useFileDrop";
 import { libraryStore } from "@/stores/library";
 import { readerStore } from "@/stores/reader";
 import { settingsStore } from "@/stores/settings";
+import { updaterStore } from "@/stores/updater";
 import type { ImportProgressEvent, OpenFilesEvent, TrayPinEvent } from "@/types";
 import LibraryView from "@/views/LibraryView.vue";
 import ReaderView from "@/views/ReaderView.vue";
 
 const activeView = ref<"library" | "reader">("library");
 const unlisteners: UnlistenFn[] = [];
+let updateCheckTimer: number | null = null;
+
+function scheduleSilentUpdateCheck() {
+  if (updateCheckTimer !== null) {
+    window.clearTimeout(updateCheckTimer);
+  }
+  updateCheckTimer = window.setTimeout(() => {
+    updateCheckTimer = null;
+    void updaterStore.checkForUpdate({ silent: true });
+  }, 1500);
+}
 
 async function openBookInReader(bookId: string) {
   const ok = await readerStore.openBook(bookId);
@@ -49,6 +62,8 @@ onMounted(async () => {
   } catch {
     // 忽略非 Tauri 环境
   }
+
+  scheduleSilentUpdateCheck();
 
   try {
     unlisteners.push(
@@ -87,6 +102,10 @@ onMounted(async () => {
 });
 
 onBeforeUnmount(() => {
+  if (updateCheckTimer !== null) {
+    window.clearTimeout(updateCheckTimer);
+    updateCheckTimer = null;
+  }
   while (unlisteners.length > 0) {
     unlisteners.pop()?.();
   }
@@ -105,6 +124,8 @@ onBeforeUnmount(() => {
         <p class="drop-desc">支持 TXT 与 EPUB 格式</p>
       </div>
     </div>
+
+    <UpdateDialog />
 
     <ToastHost />
   </div>

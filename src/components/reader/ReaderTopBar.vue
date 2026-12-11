@@ -22,7 +22,7 @@ const emit = defineEmits<{
 <template>
   <TitleBar subtle>
     <template #left>
-      <div class="reader-left">
+      <div class="reader-left" data-tauri-drag-region>
         <button
           type="button"
           class="icon-btn back-btn"
@@ -121,9 +121,12 @@ const emit = defineEmits<{
   display: flex;
   align-items: center;
   gap: 6px;
+  flex: 1 1 auto;
+  height: 100%;
   min-width: 0;
   max-width: 100%;
   margin-left: -6px;
+  user-select: none;
 }
 
 .back-btn {
@@ -136,12 +139,16 @@ const emit = defineEmits<{
   color: var(--text-primary);
   max-width: 240px;
   flex-shrink: 1;
+  user-select: none;
+  cursor: default;
 }
 
 .reader-sep {
   font-size: 12px;
   color: var(--text-muted);
   flex-shrink: 0;
+  user-select: none;
+  cursor: default;
 }
 
 .reader-chapter-title {
@@ -149,5 +156,7 @@ const emit = defineEmits<{
   color: var(--text-secondary);
   min-width: 0;
   flex: 1 1 auto;
+  user-select: none;
+  cursor: default;
 }
 </style>

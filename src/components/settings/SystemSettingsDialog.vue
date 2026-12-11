@@ -1,11 +1,12 @@
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { confirm, open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
-import { Copy, Download, Upload, X } from "lucide-vue-next";
+import { Copy, Download, RefreshCw, Upload, X } from "lucide-vue-next";
 import { formatApiError } from "@/api/client";
 import { exportBackup, getAppInfo, importBackup, setBossKey } from "@/api/system";
 import { settingsStore } from "@/stores/settings";
 import { toastStore } from "@/stores/toast";
+import { updaterStore } from "@/stores/updater";
 import { ApiError, type AppInfo, type CloseBehavior } from "@/types";
 import { formatFileSize } from "@/utils/format";
 
@@ -21,6 +22,7 @@ const emit = defineEmits<{
 }>();
 
 const s = settingsStore.state;
+const u = updaterStore.state;
 const appInfo = ref<AppInfo | null>(null);
 const infoLoading = ref(false);
 
@@ -259,6 +261,7 @@ function handleGlobalKeyDown(event: KeyboardEvent) {
 watch(
   () => props.open,
   (isOpen) => {
+    updaterStore.clearManualNotice();
     if (isOpen) {
       syncBossDraftFromStore();
       void loadInfo();
@@ -437,15 +440,33 @@ onBeforeUnmount(() => {
           </div>
         </section>
 
-        <!-- 存储统计 -->
+        <!-- 关于与更新 -->
         <section class="section">
-          <h3 class="section-title">存储与版本</h3>
-          <div v-if="infoLoading && !appInfo" class="section-desc">正在读取存储信息…</div>
+          <h3 class="section-title">关于与更新</h3>
+          <div v-if="infoLoading && !appInfo" class="section-desc">正在读取应用信息…</div>
           <div v-else-if="appInfo" class="info-list">
             <div class="info-row">
-              <span class="info-key">版本</span>
-              <span class="info-val">v{{ appInfo.version }}</span>
+              <div class="version-inline">
+                <span class="info-key">当前版本</span>
+                <span class="info-val">v{{ appInfo.version }}</span>
+              </div>
+              <button
+                type="button"
+                class="btn check-update-btn"
+                :disabled="u.checking || u.phase === 'downloading' || u.phase === 'installing'"
+                @click="void updaterStore.checkForUpdate({ silent: false })"
+              >
+                <RefreshCw :size="13" :stroke-width="1.6" :class="{ 'is-spinning': u.checking }" />
+                <span>{{ u.checking ? "检查中…" : "检查更新" }}</span>
+              </button>
             </div>
+            <p
+              v-if="u.manualNotice"
+              class="update-notice"
+              :class="{ 'is-error': u.manualNoticeKind === 'error' }"
+            >
+              {{ u.manualNotice }}
+            </p>
             <div class="info-row">
               <span class="info-key">数据库体积</span>
               <span class="info-val">{{ formatFileSize(appInfo.dbSizeBytes) }}</span>
@@ -706,6 +727,42 @@ onBeforeUnmount(() => {
 .info-val {
   color: var(--text-primary);
   font-variant-numeric: tabular-nums;
+}
+
+.version-inline {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.check-update-btn {
+  height: 26px;
+  padding: 0 10px;
+  font-size: 12px;
+}
+
+.is-spinning {
+  animation: spin 0.9s linear infinite;
+}
+
+@keyframes spin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.update-notice {
+  margin: -2px 0 2px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-secondary);
+}
+
+.update-notice.is-error {
+  color: var(--danger);
 }
 
 .info-path-row {

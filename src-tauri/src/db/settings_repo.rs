@@ -47,6 +47,7 @@ pub fn get_app_settings_with_conn(conn: &Connection) -> AppResult<AppSettings> {
         boss_key_shortcut: parse_key(&map, "bossKeyShortcut", d.boss_key_shortcut),
         auto_restore_last_book: parse_key(&map, "autoRestoreLastBook", d.auto_restore_last_book),
         last_book_id: parse_key(&map, "lastBookId", d.last_book_id),
+        ignored_update_version: parse_key(&map, "ignoredUpdateVersion", d.ignored_update_version),
     })
 }
 
@@ -138,6 +139,9 @@ pub fn update_app_settings(db: &DbManager, patch: &AppSettingsPatch) -> AppResul
         }
         if let Some(v) = &patch.last_book_id {
             upsert_json(tx, "lastBookId", v, now)?;
+        }
+        if let Some(v) = &patch.ignored_update_version {
+            upsert_json(tx, "ignoredUpdateVersion", &v.trim(), now)?;
         }
         get_app_settings_with_conn(tx)
     })

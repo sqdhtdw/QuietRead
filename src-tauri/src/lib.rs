@@ -21,9 +21,11 @@ pub fn run() {
 
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     {
-        builder = builder.plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
-            single_instance::handle_second_instance(app, args);
-        }));
+        builder = builder
+            .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
+                single_instance::handle_second_instance(app, args);
+            }))
+            .plugin(tauri_plugin_updater::Builder::new().build());
     }
 
     builder
@@ -123,6 +125,7 @@ pub fn run() {
             commands::system::get_app_info,
             commands::system::export_backup,
             commands::system::import_backup,
+            commands::system::restart_app,
         ])
         .run(tauri::generate_context!())
         .expect("error while running QuietRead");

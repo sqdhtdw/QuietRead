@@ -30,6 +30,7 @@
     "dialog:allow-confirm",
     "global-shortcut:allow-register",
     "global-shortcut:allow-unregister",
-    "global-shortcut:allow-is-registered"
+    "global-shortcut:allow-is-registered",
+    "updater:default"
   ]
 }

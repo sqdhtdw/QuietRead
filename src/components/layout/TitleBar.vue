@@ -64,8 +64,8 @@ onBeforeUnmount(() => {
       <slot name="center" />
     </div>
 
-    <div class="titlebar-right">
-      <div class="titlebar-tools">
+    <div class="titlebar-right" data-tauri-drag-region>
+      <div class="titlebar-tools" data-tauri-drag-region>
         <slot name="right" />
       </div>
       <div class="titlebar-win-controls">
@@ -113,6 +113,7 @@ onBeforeUnmount(() => {
   border-bottom: 1px solid var(--border-subtle);
   background-color: var(--bg-page);
   flex-shrink: 0;
+  user-select: none;
 }
 
 .titlebar.is-subtle {
@@ -122,6 +123,7 @@ onBeforeUnmount(() => {
 .titlebar-left {
   display: flex;
   align-items: center;
+  height: 100%;
   min-width: 0;
   flex: 1 1 0;
 }
@@ -130,6 +132,7 @@ onBeforeUnmount(() => {
   display: flex;
   align-items: center;
   justify-content: center;
+  height: 100%;
   min-width: 0;
 }
 
@@ -146,6 +149,7 @@ onBeforeUnmount(() => {
   display: flex;
   align-items: center;
   gap: 4px;
+  height: 100%;
   padding-right: 6px;
 }
 

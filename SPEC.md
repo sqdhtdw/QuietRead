@@ -7,10 +7,10 @@
 ## 1. 项目定位与实测基准环境
 
 ### 1.1 产品定位
-- **项目名称**：QuietRead
+- **项目名称**：QuietRead（当前版本：`1.0.1`）
 - **目标平台**：Windows 10 / Windows 11（x86_64，WebView2）
 - **核心理念**：参考 **Typora** 与 **Apple Books**，打造安静、克制、高留白、低干扰的轻量级本地小说阅读器，让正文始终处于视觉绝对中心，同时兼顾大体积 TXT（数十 MB、上万章）与标准 EPUB 图文书的流畅阅读。
-- **数据原则**：完全离线、本地优先；个人书库、缓存与 SQLite 数据库仅存于本机应用数据目录，严禁上传或纳入 Git 版本控制。
+- **数据原则**：本地优先、离线可读；个人书库、缓存与 SQLite 数据库仅存于本机应用数据目录，严禁上传或纳入 Git 版本控制（仅应用内更新按需请求 GitHub Releases 公开清单）。
 
 ### 1.2 实测本地开发环境
 - **Rust**：`rustc 1.100.1 (20ddd0171 2026-11-25)` / `cargo 1.100.1 (3acc79c0c 2026-11-05)`
@@ -41,6 +41,7 @@
 | `tauri-plugin-dialog` (v2) | 原生文件选择（导入 `.txt`/`.epub`）、规则导出保存对话框 |
 | `tauri-plugin-single-instance` (v2) | 单实例锁，拦截二次启动参数并唤醒主窗口 |
 | `tauri-plugin-global-shortcut` (v2) | 全局快捷键（老板键快速隐藏/显示主窗口） |
+| `tauri-plugin-updater` (v2) | 基于 GitHub Releases `latest.json` 与 Ed25519 签名的应用内自动检查、下载与更新 |
 | `rusqlite` | **必须启用 `bundled` 特性**，内置 SQLite 源码编译，零外部 DLL 依赖 |
 | `chardetng` | 无 BOM 中文/多语种字节流编码探测 |
 | `encoding_rs` | 流式转码（UTF-8 / GBK / GB18030 / UTF-16LE / UTF-16BE → UTF-8） |
@@ -57,7 +58,7 @@
 ### 2.3 窗口与安全配置（`src-tauri/tauri.conf.json` 要点）
 - 主窗口 `label` 固定为 `"main"`，初始配置：`decorations: false`（自定义极简无边框标题栏）、`shadow: true`（保留 Windows 原生边缘微阴影与窗口吸附）、`resizable: true`、`width: 1120`、`height: 760`、`minWidth: 680`、`minHeight: 480`、`visible: false`（待首帧主题 CSS 与窗口尺寸应用完毕后再由前端/启动钩子显示，避免启动白屏闪烁）。
 - **透明度实现说明**：Tauri 2 核心窗口能力 schema **不提供**内置 `core:window:allow-set-opacity` 权限。整窗不透明度调节（范围 `0.35`～`1.0`）统一由后端自定义 Command `set_window_opacity` 实现：当 `opacity < 0.999` 时为窗口附加 Win32 `WS_EX_LAYERED` 样式位并调用 `SetLayeredWindowAttributes`；当 `opacity >= 0.999` 时**移除 `WS_EX_LAYERED` 样式位**并通知窗口刷新，避免 100% 不透明状态下 DWM 仍有分层合成开销，同时无需启用 `transparent: true`，完整保留 Windows 10/11 原生窗口阴影与 Aero Snap 性能。
-- **安装包目标**：`bundle.targets` 锁定为 `["nsis"]`，仅生成 Windows `.exe` 安装包。
+- **安装包目标与更新产物**：`bundle.targets` 锁定为 `["nsis"]`，仅生成 Windows `.exe` 安装包，并开启 `bundle.createUpdaterArtifacts: true` 输出签名校验文件；`plugins.updater` 指向 GitHub Releases `releases/latest/download/latest.json`，配置 Ed25519 公钥（私钥严禁入库）且 `windows.installMode` 设为 `"passive"`。
 - **文件系统隔离**：前端不引入 `tauri-plugin-fs`，所有文件读写、备份导入导出均由 Rust 后端受控完成；定位源文件 `reveal_book_in_explorer` 直接由 Rust 调用 `explorer.exe /select,<path>` 实现。
 - **CSP 策略**：严格限制 `default-src 'self'`，允许 `img-src 'self' data: http://quietread.localhost https://quietread.localhost`，允许 `style-src 'self' 'unsafe-inline'`（仅用于动态排版 CSS 变量），禁止 `unsafe-eval` 与任何远程外链资源加载。
 
@@ -97,7 +98,8 @@
     "dialog:allow-confirm",
     "global-shortcut:allow-register",
     "global-shortcut:allow-unregister",
-    "global-shortcut:allow-is-registered"
+    "global-shortcut:allow-is-registered",
+    "updater:default"
   ]
 }
 ```
@@ -249,6 +251,10 @@ com.quietread.app/
   - 支持普通子串匹配（默认忽略 ASCII 大小写）与可选正则匹配（非法正则返回 `INVALID_REGEX`）。
   - TXT 按 `chapters` 顺序流式读取缓存切片匹配；EPUB 按 `spine` 顺序提取纯文本节点匹配。
   - 每条命中记录基于 `char_indices()` 向前后各安全截取约 30 个 Unicode 字符（去除换行压缩为空格）作为 `snippet`，并附上关键词在 `snippet` 内的 **Unicode 标量值（`char` / code point）起止索引** `(highlight_start, highlight_end)`；前端必须统一使用 `Array.from(snippet).slice(highlightStart, highlightEnd)` 切分并以纯文本节点渲染 `<mark>`，既避免 UTF-16 代理对偏移错位，也严禁使用 `v-html` 拼接关键词防 XSS。
+- **应用内自动更新（GitHub Releases）**：
+  - 首屏显示完成约 1.5 秒后在后台静默检查更新（超时 10 秒）；离线、超时或暂无可用 Release 时静默忽略，不打扰阅读。
+  - 若远端版本高于当前版本且不等于 `app_settings.ignoredUpdateVersion`，弹出极简更新提示弹窗 `UpdateDialog.vue`（纯文本展示更新说明，无渐变/重阴影/Emoji）；用户可选择「立即更新」（清空 `ignoredUpdateVersion`、展示实时下载进度与百分比、下载期锁定关闭，安装完成后调用 `restart_app` 兜底重启）、「跳过此版本」（写入 `ignoredUpdateVersion` 持久化）或「稍后再说」（仅关闭本次弹窗）。
+  - 系统设置弹窗「关于与更新」区域支持手动检查更新，无视 `ignoredUpdateVersion` 限制；已是最新版本或网络异常时在行内给出温和提示。
 
 ---
 
@@ -340,11 +346,13 @@ QuietRead/
 │   │   ├── tags.ts                   # 标签 CRUD 与书籍打标
 │   │   ├── reader.ts                 # 章节目录、正文读取、进度、书签、检索
 │   │   ├── purify.ts                 # 净化规则 CRUD、测试与重应用
-│   │   └── system.ts                 # 配置、系统字体、透明度、老板键、应用信息
+│   │   ├── system.ts                 # 配置、系统字体、透明度、老板键、应用信息、重启
+│   │   └── updater.ts                # @tauri-apps/plugin-updater 检查更新封装
 │   ├── stores/
 │   │   ├── settings.ts               # 全局设置与 CSS 变量实时同步
 │   │   ├── library.ts                # 书架列表、标签筛选、搜索、导入队列状态
 │   │   ├── reader.ts                 # 当前阅读书籍、相邻下一章单章预取缓存、目录、进度、书签、抽屉状态
+│   │   ├── updater.ts                # 自动更新检查、跳过版本与下载进度状态
 │   │   └── toast.ts                  # 极简轻量 Toast 消息队列
 │   ├── composables/
 │   │   ├── useScrollProgress.ts      # passive + rAF + 500ms 防抖进度追踪与恢复
@@ -374,7 +382,8 @@ QuietRead/
 │   │   │   └── ImageLightbox.vue     # EPUB 插图单击放大预览层
 │   │   └── settings/
 │   │       ├── PurifyRuleDrawer.vue  # 广告净化规则管理与正则试运行面板
-│   │       └── SystemSettingsDialog.vue # 关闭行为、默认透明度、全局老板键配置
+│   │       ├── SystemSettingsDialog.vue # 关闭行为、默认透明度、全局老板键、备份与关于/更新
+│   │       └── UpdateDialog.vue      # 极简应用更新提示与下载进度弹窗
 │   └── views/
 │       ├── LibraryView.vue           # 书架主视图
 │       └── ReaderView.vue            # 阅读主视图
@@ -579,6 +588,7 @@ CREATE TABLE IF NOT EXISTS app_settings (
 | `bossKeyShortcut` | `string` | `"Alt+Q"` | 全局老板键组合 |
 | `autoRestoreLastBook` | `boolean` | `false` | 启动时是否直接恢复上次阅读书籍 |
 | `lastBookId` | `string \| null` | `null` | 上次打开的书籍 ID |
+| `ignoredUpdateVersion` | `string` | `""` | 用户选择「跳过此版本」记录的远端版本号（空串表示未跳过） |
 
 ---
 
@@ -757,6 +767,9 @@ pub async fn export_backup(state: State<'_, AppState>, dest_path: String) -> Res
 
 #[tauri::command]
 pub async fn import_backup(state: State<'_, AppState>, src_path: String) -> Result<BackupSummary, CommandError>;
+
+#[tauri::command]
+pub fn restart_app(app: AppHandle);
 ```
 
 ### 7.4 后端 → 前端事件约定
