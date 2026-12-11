@@ -68,10 +68,10 @@ pub fn enumerate_system_fonts() -> Vec<SystemFont> {
         let hdc = GetDC(null_mut());
         if !hdc.is_null() {
             let mut lf: LOGFONTW = std::mem::zeroed();
-            lf.lfCharSet = DEFAULT_CHARSET as u8;
+            lf.lfCharSet = DEFAULT_CHARSET;
             EnumFontFamiliesExW(
                 hdc,
-                &mut lf,
+                &lf,
                 Some(callback),
                 (&mut set as *mut BTreeSet<String>) as isize,
                 0,
