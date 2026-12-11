@@ -1,0 +1,453 @@
+use serde::{Deserialize, Serialize};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+pub fn now_millis() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+/// 严格校验 book_id 仅由 24 位小写十六进制字符组成，防止路径穿越
+pub fn is_valid_book_id(id: &str) -> bool {
+    id.len() == 24 && id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+pub fn cover_url_for(book_id: &str, cover_path: Option<&str>) -> Option<String> {
+    cover_path
+        .filter(|p| !p.trim().is_empty())
+        .map(|_| format!("http://quietread.localhost/cover/{book_id}"))
+}
+
+#[derive(Debug, Clone)]
+pub struct BookRecord {
+    pub id: String,
+    pub title: String,
+    pub author: String,
+    pub description: String,
+    pub format: String,
+    pub file_hash: String,
+    pub source_path: String,
+    pub source_encoding: String,
+    pub cache_path: String,
+    pub cover_path: Option<String>,
+    pub file_size: i64,
+    pub total_chars: i64,
+    pub total_chapters: i64,
+    pub chapter_rule_override: Option<String>,
+    pub zh_convert_override: Option<String>,
+    pub reading_status: String,
+    pub is_pinned: bool,
+    pub last_read_at: Option<i64>,
+    pub added_at: i64,
+    pub updated_at: i64,
+}
+
+#[derive(Debug, Clone)]
+pub struct NewBookRecord {
+    pub id: String,
+    pub title: String,
+    pub author: String,
+    pub description: String,
+    pub format: String,
+    pub file_hash: String,
+    pub source_path: String,
+    pub source_encoding: String,
+    pub cache_path: String,
+    pub cover_path: Option<String>,
+    pub file_size: i64,
+    pub total_chars: i64,
+    pub total_chapters: i64,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BookQuery {
+    pub status: Option<String>,
+    pub tag_id: Option<i64>,
+    pub keyword: Option<String>,
+    pub sort_by: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BookSummary {
+    pub id: String,
+    pub title: String,
+    pub author: String,
+    pub format: String,
+    pub cover_url: Option<String>,
+    pub total_chars: i64,
+    pub total_chapters: i64,
+    pub reading_status: String,
+    pub is_pinned: bool,
+    pub current_chapter_index: i64,
+    pub read_percent: f64,
+    pub tag_ids: Vec<i64>,
+    pub last_read_at: Option<i64>,
+    pub added_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BookDetail {
+    pub summary: BookSummary,
+    pub description: String,
+    pub source_path: String,
+    pub source_encoding: String,
+    pub file_size: i64,
+    pub chapter_rule_override: Option<String>,
+    pub zh_convert_override: Option<String>,
+    pub updated_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImportItemResult {
+    pub source_path: String,
+    pub status: String,
+    pub book: Option<BookSummary>,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BookMetaPatch {
+    pub title: Option<String>,
+    pub author: Option<String>,
+    pub description: Option<String>,
+    pub reading_status: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    pub chapter_rule_override: Option<Option<String>>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    pub zh_convert_override: Option<Option<String>>,
+}
+
+fn deserialize_double_option<'de, T, D>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
+where
+    T: Deserialize<'de>,
+    D: serde::Deserializer<'de>,
+{
+    Deserialize::deserialize(deserializer).map(Some)
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReparseResult {
+    pub book: BookDetail,
+    pub used_source_file: bool,
+    pub notice: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TagItem {
+    pub id: i64,
+    pub name: String,
+    pub sort_order: i64,
+    pub book_count: i64,
+}
+
+#[derive(Debug, Clone)]
+pub struct NewChapter {
+    pub chapter_index: i64,
+    pub title: String,
+    pub level: i64,
+    pub byte_start: i64,
+    pub byte_end: i64,
+    pub href: Option<String>,
+    pub fragment: Option<String>,
+    pub char_count: i64,
+}
+
+#[derive(Debug, Clone)]
+pub struct ChapterRecord {
+    pub chapter_index: i64,
+    pub title: String,
+    pub level: i64,
+    pub byte_start: i64,
+    pub byte_end: i64,
+    pub href: Option<String>,
+    pub fragment: Option<String>,
+    pub char_count: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChapterMeta {
+    pub chapter_index: i64,
+    pub title: String,
+    pub level: i64,
+    pub char_count: i64,
+    pub fragment: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChapterContent {
+    pub book_id: String,
+    pub format: String,
+    pub chapter_index: i64,
+    pub title: String,
+    pub total_chapters: i64,
+    pub char_count: i64,
+    pub paragraphs: Option<Vec<String>>,
+    pub html: Option<String>,
+    pub anchor_id: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ResolvedEpubTarget {
+    pub chapter_index: i64,
+    pub fragment: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReadingProgress {
+    pub book_id: String,
+    pub chapter_index: i64,
+    pub scroll_ratio: f64,
+    pub read_percent: f64,
+    pub anchor_snippet: String,
+    pub updated_at: i64,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SaveProgressPayload {
+    pub book_id: String,
+    pub chapter_index: i64,
+    pub scroll_ratio: f64,
+    pub anchor_snippet: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BookmarkItem {
+    pub id: i64,
+    pub book_id: String,
+    pub chapter_index: i64,
+    pub chapter_title: String,
+    pub scroll_ratio: f64,
+    pub excerpt: String,
+    pub note: String,
+    pub created_at: i64,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CreateBookmarkPayload {
+    pub book_id: String,
+    pub chapter_index: i64,
+    pub scroll_ratio: f64,
+    pub excerpt: String,
+    pub note: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SearchQuery {
+    pub book_id: String,
+    pub keyword: String,
+    #[serde(default)]
+    pub is_regex: bool,
+    #[serde(default)]
+    pub case_sensitive: bool,
+    pub limit: Option<usize>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SearchMatch {
+    pub chapter_index: i64,
+    pub chapter_title: String,
+    pub match_index_in_chapter: usize,
+    pub snippet: String,
+    /// Unicode 标量值起始索引，前端使用 Array.from(snippet).slice 切分
+    pub highlight_start: usize,
+    /// Unicode 标量值结束索引（不含）
+    pub highlight_end: usize,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SearchResult {
+    pub book_id: String,
+    pub keyword: String,
+    pub matches: Vec<SearchMatch>,
+    pub truncated: bool,
+    pub cancelled: bool,
+    pub elapsed_ms: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PurifyRule {
+    pub id: i64,
+    pub name: String,
+    pub pattern: String,
+    pub replacement: String,
+    pub is_regex: bool,
+    pub is_enabled: bool,
+    pub scope: String,
+    pub book_id: Option<String>,
+    pub priority: i64,
+    pub is_builtin: bool,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PurifyRuleInput {
+    pub id: Option<i64>,
+    pub name: String,
+    pub pattern: String,
+    #[serde(default)]
+    pub replacement: String,
+    #[serde(default = "default_true")]
+    pub is_regex: bool,
+    #[serde(default = "default_true")]
+    pub is_enabled: bool,
+    #[serde(default = "default_global_scope")]
+    pub scope: String,
+    pub book_id: Option<String>,
+    #[serde(default = "default_priority")]
+    pub priority: i64,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn default_global_scope() -> String {
+    "global".to_string()
+}
+
+fn default_priority() -> i64 {
+    100
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PurifyTestResult {
+    pub output: String,
+    pub match_count: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct AppSettings {
+    pub theme: String,
+    pub font_family: String,
+    pub font_size: f64,
+    pub font_weight: i64,
+    pub line_height: f64,
+    pub paragraph_spacing: f64,
+    pub first_line_indent: f64,
+    pub content_width: f64,
+    pub page_padding_x: f64,
+    pub zh_convert: String,
+    pub fix_line_breaks: bool,
+    pub window_opacity: f64,
+    pub always_on_top: bool,
+    pub close_behavior: String,
+    pub boss_key_enabled: bool,
+    pub boss_key_shortcut: String,
+    pub auto_restore_last_book: bool,
+    pub last_book_id: Option<String>,
+}
+
+impl Default for AppSettings {
+    fn default() -> Self {
+        Self {
+            theme: "paper".to_string(),
+            font_family: String::new(),
+            font_size: 19.0,
+            font_weight: 400,
+            line_height: 1.85,
+            paragraph_spacing: 14.0,
+            first_line_indent: 2.0,
+            content_width: 760.0,
+            page_padding_x: 48.0,
+            zh_convert: "none".to_string(),
+            fix_line_breaks: false,
+            window_opacity: 1.0,
+            always_on_top: false,
+            close_behavior: "exit".to_string(),
+            boss_key_enabled: false,
+            boss_key_shortcut: "Alt+Q".to_string(),
+            auto_restore_last_book: false,
+            last_book_id: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppSettingsPatch {
+    pub theme: Option<String>,
+    pub font_family: Option<String>,
+    pub font_size: Option<f64>,
+    pub font_weight: Option<i64>,
+    pub line_height: Option<f64>,
+    pub paragraph_spacing: Option<f64>,
+    pub first_line_indent: Option<f64>,
+    pub content_width: Option<f64>,
+    pub page_padding_x: Option<f64>,
+    pub zh_convert: Option<String>,
+    pub fix_line_breaks: Option<bool>,
+    pub window_opacity: Option<f64>,
+    pub always_on_top: Option<bool>,
+    pub close_behavior: Option<String>,
+    pub boss_key_enabled: Option<bool>,
+    pub boss_key_shortcut: Option<String>,
+    pub auto_restore_last_book: Option<bool>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    pub last_book_id: Option<Option<String>>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SystemFont {
+    pub family: String,
+    pub recommended: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppInfo {
+    pub version: String,
+    pub data_dir: String,
+    pub db_size_bytes: u64,
+    pub cache_size_bytes: u64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BackupSummary {
+    pub path: String,
+    pub size_bytes: u64,
+    pub book_count: i64,
+    pub bookmark_count: i64,
+    pub tag_count: i64,
+    pub rule_count: i64,
+    pub exported_or_restored_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OpenFilesEvent {
+    pub paths: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImportProgressEvent {
+    pub current: usize,
+    pub total: usize,
+    pub file_name: String,
+    pub stage: String,
+}

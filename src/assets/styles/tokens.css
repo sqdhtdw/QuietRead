@@ -1,0 +1,60 @@
+:root {
+  --font-ui: "Segoe UI Variable", "Segoe UI", "Microsoft YaHei UI", sans-serif;
+  --font-reader: "LXGW WenKai", "Source Han Serif SC", "Noto Serif SC", "Songti SC", "SimSun", serif;
+  --titlebar-height: 38px;
+  --radius-sm: 4px;
+  --radius-md: 6px;
+  --shadow-subtle: 0 2px 8px rgba(0, 0, 0, 0.06);
+  --transition-fast: 150ms ease;
+
+  /* 素白（默认） */
+  --bg-page: #faf9f6;
+  --bg-surface: #f2f0ea;
+  --bg-hover: rgba(92, 83, 70, 0.07);
+  --text-primary: #262626;
+  --text-secondary: #73706a;
+  --border-subtle: #e5e1d8;
+  --accent: #5c5346;
+  --danger: #9f3a38;
+  --scrollbar-thumb: rgba(115, 112, 106, 0.24);
+  --scrollbar-thumb-hover: rgba(115, 112, 106, 0.42);
+}
+
+:root[data-theme="sepia"] {
+  --bg-page: #f4ecd8;
+  --bg-surface: #eae0c7;
+  --bg-hover: rgba(124, 92, 54, 0.08);
+  --text-primary: #3a3124;
+  --text-secondary: #7a6d5b;
+  --border-subtle: #ddd1b4;
+  --accent: #7c5c36;
+  --danger: #9c3832;
+  --scrollbar-thumb: rgba(122, 109, 91, 0.26);
+  --scrollbar-thumb-hover: rgba(122, 109, 91, 0.45);
+}
+
+:root[data-theme="sage"] {
+  --bg-page: #e7efe6;
+  --bg-surface: #dce6db;
+  --bg-hover: rgba(66, 99, 71, 0.08);
+  --text-primary: #283329;
+  --text-secondary: #637365;
+  --border-subtle: #cddacc;
+  --accent: #426347;
+  --danger: #9b3d3b;
+  --scrollbar-thumb: rgba(99, 115, 101, 0.26);
+  --scrollbar-thumb-hover: rgba(99, 115, 101, 0.45);
+}
+
+:root[data-theme="ink"] {
+  --bg-page: #1c1d1f;
+  --bg-surface: #242629;
+  --bg-hover: rgba(201, 205, 209, 0.08);
+  --text-primary: #c9cdd1;
+  --text-secondary: #7e848c;
+  --border-subtle: #2f3236;
+  --accent: #a39a8e;
+  --danger: #c86462;
+  --scrollbar-thumb: rgba(126, 132, 140, 0.28);
+  --scrollbar-thumb-hover: rgba(126, 132, 140, 0.48);
+}

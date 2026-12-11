@@ -47,7 +47,7 @@
 | `regex` | 中文章节识别、广告净化正则编译与匹配、可选正则全文检索 |
 | `zip` | 读取 EPUB 归档容器与按需提取 XHTML / 插图字节流（禁用不必要的加密/压缩特性保持轻量） |
 | `roxmltree` | 零拷贝、轻量稳定的 XML 解析（`container.xml`、`.opf`、`.ncx`、XHTML） |
-| `hanconv` | 繁简互转（`t2s` / `s2t`），在输出章节标题与正文文本时按需实时转换 |
+| `hanconv` (0.6) | 繁简互转（`t2s` / `s2t`），在输出章节标题与正文文本时按需实时转换（0.3.x 已 yank，锁定 0.6 系列） |
 | `serde` / `serde_json` | IPC DTO、配置表 JSON 序列化与反序列化 |
 | `thiserror` | 统一后端错误类型定义，映射为结构化 `CommandError` |
 | `sha2` | 计算导入文件 SHA-256 哈希，用于去重与生成稳定 `book_id` |

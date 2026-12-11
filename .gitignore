@@ -1,5 +1,6 @@
 # Rust & Tauri 构建产物
 src-tauri/target/
+src-tauri/gen/
 **/target/
 **/*.rs.bk
 

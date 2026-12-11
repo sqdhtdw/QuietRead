@@ -1,0 +1,78 @@
+use crate::db::settings_repo;
+use crate::models::AppSettingsPatch;
+use crate::state::AppState;
+use crate::system::toggle_main_visibility;
+use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use tauri::{AppHandle, Emitter, Manager};
+
+const TRAY_ID: &str = "quietread-tray";
+const MENU_TOGGLE: &str = "tray_toggle";
+const MENU_PIN: &str = "tray_pin";
+const MENU_QUIT: &str = "tray_quit";
+
+#[derive(Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct TrayPinEvent {
+    always_on_top: bool,
+}
+
+pub fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
+    let toggle_item = MenuItem::with_id(app, MENU_TOGGLE, "显示 / 隐藏", true, None::<&str>)?;
+    let pin_item = MenuItem::with_id(app, MENU_PIN, "置顶窗口", true, None::<&str>)?;
+    let sep = PredefinedMenuItem::separator(app)?;
+    let quit_item = MenuItem::with_id(app, MENU_QUIT, "退出", true, None::<&str>)?;
+
+    let menu = Menu::with_items(app, &[&toggle_item, &pin_item, &sep, &quit_item])?;
+
+    let mut builder = TrayIconBuilder::with_id(TRAY_ID)
+        .tooltip("QuietRead")
+        .menu(&menu)
+        .show_menu_on_left_click(false)
+        .on_menu_event(|app_handle, event| match event.id().as_ref() {
+            MENU_TOGGLE => toggle_main_visibility(app_handle),
+            MENU_PIN => {
+                if let Some(window) = app_handle.get_webview_window("main") {
+                    let next = !window.is_always_on_top().unwrap_or(false);
+                    if window.set_always_on_top(next).is_ok() {
+                        let state = app_handle.state::<AppState>();
+                        let _ = settings_repo::update_app_settings(
+                            &state.db,
+                            &AppSettingsPatch {
+                                always_on_top: Some(next),
+                                ..Default::default()
+                            },
+                        );
+                        let _ = app_handle.emit_to(
+                            "main",
+                            "app://tray-toggle-pin",
+                            TrayPinEvent {
+                                always_on_top: next,
+                            },
+                        );
+                    }
+                }
+            }
+            MENU_QUIT => {
+                app_handle.exit(0);
+            }
+            _ => {}
+        })
+        .on_tray_icon_event(|tray, event| {
+            if let TrayIconEvent::Click {
+                button: MouseButton::Left,
+                button_state: MouseButtonState::Up,
+                ..
+            } = event
+            {
+                toggle_main_visibility(tray.app_handle());
+            }
+        });
+
+    if let Some(icon) = app.default_window_icon() {
+        builder = builder.icon(icon.clone());
+    }
+
+    builder.build(app)?;
+    Ok(())
+}

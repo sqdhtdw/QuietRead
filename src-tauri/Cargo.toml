@@ -1,0 +1,52 @@
+[package]
+name = "quietread"
+version = "0.1.0"
+description = "极简安静的 Windows 本地小说阅读器"
+authors = ["sqdhtdw"]
+license = "MIT"
+edition = "2021"
+
+[lib]
+name = "quietread_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = ["tray-icon", "image-png"] }
+tauri-plugin-dialog = "2"
+tauri-plugin-global-shortcut = "2"
+rusqlite = { version = "0.32", features = ["bundled"] }
+chardetng = "0.1"
+encoding_rs = "0.8"
+regex = "1"
+zip = { version = "2", default-features = false, features = ["deflate"] }
+roxmltree = "0.20"
+hanconv = "0.6"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+sha2 = "0.10"
+percent-encoding = "2"
+tokio = { version = "1", features = ["rt-multi-thread", "sync"] }
+
+[target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
+tauri-plugin-single-instance = "2"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[dev-dependencies]
+tempfile = "3"
+
+[profile.release]
+panic = "abort"
+codegen-units = 1
+lto = true
+opt-level = "s"
+strip = true
