@@ -1,0 +1,44 @@
+import { invokeApi } from "./client";
+import type {
+  AppInfo,
+  AppSettings,
+  AppSettingsPatch,
+  BackupSummary,
+  SystemFont,
+} from "@/types";
+
+export function getAppSettings(): Promise<AppSettings> {
+  return invokeApi<AppSettings>("get_app_settings");
+}
+
+export function updateAppSettings(patch: AppSettingsPatch): Promise<AppSettings> {
+  return invokeApi<AppSettings>("update_app_settings", { patch });
+}
+
+export function resetReaderSettings(): Promise<AppSettings> {
+  return invokeApi<AppSettings>("reset_reader_settings");
+}
+
+export function listSystemFonts(): Promise<SystemFont[]> {
+  return invokeApi<SystemFont[]>("list_system_fonts");
+}
+
+export function setWindowOpacity(opacity: number): Promise<number> {
+  return invokeApi<number>("set_window_opacity", { opacity });
+}
+
+export function setBossKey(enabled: boolean, shortcut: string): Promise<void> {
+  return invokeApi<void>("set_boss_key", { enabled, shortcut });
+}
+
+export function getAppInfo(): Promise<AppInfo> {
+  return invokeApi<AppInfo>("get_app_info");
+}
+
+export function exportBackup(destPath: string): Promise<BackupSummary> {
+  return invokeApi<BackupSummary>("export_backup", { destPath });
+}
+
+export function importBackup(srcPath: string): Promise<BackupSummary> {
+  return invokeApi<BackupSummary>("import_backup", { srcPath });
+}

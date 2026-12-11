@@ -5,6 +5,7 @@ import { BookOpen, Copy, Minus, Square, X } from "lucide-vue-next";
 
 defineProps<{
   title?: string;
+  subtle?: boolean;
 }>();
 
 const appWindow = getCurrentWindow();
@@ -12,7 +13,11 @@ const isMaximized = ref(false);
 let unlistenResize: (() => void) | null = null;
 
 async function syncMaximized() {
-  isMaximized.value = await appWindow.isMaximized();
+  try {
+    isMaximized.value = await appWindow.isMaximized();
+  } catch {
+    // 忽略非 Tauri 环境
+  }
 }
 
 async function handleMinimize() {
@@ -30,9 +35,13 @@ async function handleClose() {
 
 onMounted(async () => {
   await syncMaximized();
-  unlistenResize = await appWindow.onResized(() => {
-    void syncMaximized();
-  });
+  try {
+    unlistenResize = await appWindow.onResized(() => {
+      void syncMaximized();
+    });
+  } catch {
+    // 忽略非 Tauri 环境
+  }
 });
 
 onBeforeUnmount(() => {
@@ -41,41 +50,54 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <header class="titlebar" data-tauri-drag-region>
-    <div class="titlebar-brand" data-tauri-drag-region>
-      <BookOpen :size="15" :stroke-width="1.6" />
-      <span class="titlebar-name" data-tauri-drag-region>{{ title ?? "QuietRead" }}</span>
+  <header class="titlebar" :class="{ 'is-subtle': subtle }" data-tauri-drag-region>
+    <div class="titlebar-left" data-tauri-drag-region>
+      <slot name="left">
+        <div class="titlebar-brand" data-tauri-drag-region>
+          <BookOpen :size="15" :stroke-width="1.6" />
+          <span class="titlebar-name" data-tauri-drag-region>{{ title ?? "QuietRead" }}</span>
+        </div>
+      </slot>
     </div>
 
-    <div class="titlebar-actions">
-      <button
-        class="win-btn"
-        type="button"
-        title="最小化"
-        aria-label="最小化"
-        @click="handleMinimize"
-      >
-        <Minus :size="15" :stroke-width="1.6" />
-      </button>
-      <button
-        class="win-btn"
-        type="button"
-        :title="isMaximized ? '还原' : '最大化'"
-        :aria-label="isMaximized ? '还原' : '最大化'"
-        @click="handleToggleMaximize"
-      >
-        <Copy v-if="isMaximized" :size="13" :stroke-width="1.6" />
-        <Square v-else :size="13" :stroke-width="1.6" />
-      </button>
-      <button
-        class="win-btn win-btn-close"
-        type="button"
-        title="关闭"
-        aria-label="关闭"
-        @click="handleClose"
-      >
-        <X :size="15" :stroke-width="1.6" />
-      </button>
+    <div class="titlebar-center" data-tauri-drag-region>
+      <slot name="center" />
+    </div>
+
+    <div class="titlebar-right">
+      <div class="titlebar-tools">
+        <slot name="right" />
+      </div>
+      <div class="titlebar-win-controls">
+        <button
+          class="win-btn"
+          type="button"
+          title="最小化"
+          aria-label="最小化"
+          @click="handleMinimize"
+        >
+          <Minus :size="14" :stroke-width="1.6" />
+        </button>
+        <button
+          class="win-btn"
+          type="button"
+          :title="isMaximized ? '还原' : '最大化'"
+          :aria-label="isMaximized ? '还原' : '最大化'"
+          @click="handleToggleMaximize"
+        >
+          <Copy v-if="isMaximized" :size="12" :stroke-width="1.6" />
+          <Square v-else :size="12" :stroke-width="1.6" />
+        </button>
+        <button
+          class="win-btn win-btn-close"
+          type="button"
+          title="关闭"
+          aria-label="关闭"
+          @click="handleClose"
+        >
+          <X :size="14" :stroke-width="1.6" />
+        </button>
+      </div>
     </div>
   </header>
 </template>
@@ -85,11 +107,46 @@ onBeforeUnmount(() => {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 12px;
   height: var(--titlebar-height);
   padding-left: 14px;
   border-bottom: 1px solid var(--border-subtle);
   background-color: var(--bg-page);
   flex-shrink: 0;
+}
+
+.titlebar.is-subtle {
+  border-bottom-color: var(--border-subtle);
+}
+
+.titlebar-left {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  flex: 1 1 0;
+}
+
+.titlebar-center {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 0;
+}
+
+.titlebar-right {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  height: 100%;
+  flex: 1 1 0;
+  min-width: 0;
+}
+
+.titlebar-tools {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding-right: 6px;
 }
 
 .titlebar-brand {
@@ -99,28 +156,28 @@ onBeforeUnmount(() => {
   color: var(--text-primary);
   font-size: 13px;
   font-weight: 500;
-  letter-spacing: 0.02em;
+  letter-spacing: 0.03em;
 }
 
 .titlebar-name {
   line-height: 1;
 }
 
-.titlebar-actions {
+.titlebar-win-controls {
   display: flex;
   align-items: stretch;
   height: 100%;
+  flex-shrink: 0;
 }
 
 .win-btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 44px;
+  width: 42px;
   height: 100%;
   color: var(--text-secondary);
-  transition: opacity var(--transition-fast), background-color var(--transition-fast),
-    color var(--transition-fast);
+  transition: background-color var(--transition-fast), color var(--transition-fast);
 }
 
 .win-btn:hover {

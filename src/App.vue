@@ -1,66 +1,153 @@
 <script setup lang="ts">
-import { onMounted, ref } from "vue";
-import { invoke } from "@tauri-apps/api/core";
+import { onBeforeUnmount, onMounted, ref } from "vue";
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import TitleBar from "@/components/layout/TitleBar.vue";
+import { Upload } from "lucide-vue-next";
+import { getPendingOpenFiles } from "@/api/books";
+import ToastHost from "@/components/layout/ToastHost.vue";
+import { useFileDrop } from "@/composables/useFileDrop";
+import { libraryStore } from "@/stores/library";
+import { readerStore } from "@/stores/reader";
+import { settingsStore } from "@/stores/settings";
+import type { ImportProgressEvent, OpenFilesEvent, TrayPinEvent } from "@/types";
+import LibraryView from "@/views/LibraryView.vue";
+import ReaderView from "@/views/ReaderView.vue";
 
-interface MinimalSettings {
-  theme: string;
+const activeView = ref<"library" | "reader">("library");
+const unlisteners: UnlistenFn[] = [];
+
+async function openBookInReader(bookId: string) {
+  const ok = await readerStore.openBook(bookId);
+  if (ok) {
+    activeView.value = "reader";
+  }
 }
 
-interface AppInfo {
-  version: string;
+function backToLibrary() {
+  readerStore.closeBook();
+  activeView.value = "library";
+  void libraryStore.fetchBooks();
 }
 
-const version = ref("0.1.0");
+async function handleIncomingExternalFiles(paths: string[], openImmediately: boolean) {
+  if (paths.length === 0) return;
+  const firstBookId = await libraryStore.importFromPaths(paths);
+  if (openImmediately && firstBookId) {
+    await openBookInReader(firstBookId);
+  }
+}
+
+const { isDragging } = useFileDrop((paths) => {
+  void handleIncomingExternalFiles(paths, false);
+});
 
 onMounted(async () => {
+  await settingsStore.load();
+
   try {
-    const [settings, info] = await Promise.all([
-      invoke<MinimalSettings>("get_app_settings"),
-      invoke<AppInfo>("get_app_info"),
-    ]);
-    document.documentElement.setAttribute("data-theme", settings.theme || "paper");
-    version.value = info.version;
-  } finally {
     await getCurrentWindow().show();
+  } catch {
+    // 忽略非 Tauri 环境
+  }
+
+  try {
+    unlisteners.push(
+      await listen<OpenFilesEvent>("app://open-files", (event) => {
+        void handleIncomingExternalFiles(event.payload.paths ?? [], true);
+      }),
+    );
+    unlisteners.push(
+      await listen<ImportProgressEvent>("app://import-progress", (event) => {
+        libraryStore.setImportProgress(event.payload);
+      }),
+    );
+    unlisteners.push(
+      await listen<TrayPinEvent>("app://tray-toggle-pin", (event) => {
+        settingsStore.syncAlwaysOnTop(event.payload.alwaysOnTop);
+      }),
+    );
+  } catch {
+    // 忽略非 Tauri 环境
+  }
+
+  try {
+    const pending = await getPendingOpenFiles();
+    if (pending.length > 0) {
+      await handleIncomingExternalFiles(pending, true);
+      return;
+    }
+  } catch {
+    // 忽略读取待打开队列异常
+  }
+
+  const { autoRestoreLastBook, lastBookId } = settingsStore.state.data;
+  if (autoRestoreLastBook && lastBookId) {
+    await openBookInReader(lastBookId);
+  }
+});
+
+onBeforeUnmount(() => {
+  while (unlisteners.length > 0) {
+    unlisteners.pop()?.();
   }
 });
 </script>
 
 <template>
   <div class="app-shell">
-    <TitleBar title="QuietRead" />
-    <main class="placeholder">
-      <h1 class="placeholder-title">QuietRead</h1>
-      <p class="placeholder-subtitle">核心引擎与工程底座已就绪（v{{ version }}）</p>
-    </main>
+    <LibraryView v-if="activeView === 'library'" @open-book="openBookInReader" />
+    <ReaderView v-else @back="backToLibrary" />
+
+    <div v-if="isDragging" class="drop-overlay" aria-live="polite">
+      <div class="drop-box">
+        <Upload :size="24" :stroke-width="1.4" />
+        <p class="drop-title">松开鼠标导入书籍</p>
+        <p class="drop-desc">支持 TXT 与 EPUB 格式</p>
+      </div>
+    </div>
+
+    <ToastHost />
   </div>
 </template>
 
 <style scoped>
-.placeholder {
-  flex: 1;
+.drop-overlay {
+  position: fixed;
+  inset: var(--titlebar-height) 0 0 0;
+  z-index: 75;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 28px;
+  background-color: var(--backdrop-dim);
+  pointer-events: none;
+}
+
+.drop-box {
+  width: 100%;
+  height: 100%;
+  border: 1.5px dashed var(--accent);
+  border-radius: var(--radius-md);
+  background-color: var(--bg-elevated);
+  opacity: 0.96;
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
   gap: 8px;
-  padding: 32px;
-}
-
-.placeholder-title {
-  margin: 0;
-  font-family: var(--font-reader);
-  font-size: 26px;
-  font-weight: 500;
-  letter-spacing: 0.06em;
   color: var(--text-primary);
 }
 
-.placeholder-subtitle {
+.drop-title {
+  margin: 4px 0 0;
+  font-family: var(--font-reader-default);
+  font-size: 18px;
+  font-weight: 500;
+}
+
+.drop-desc {
   margin: 0;
-  font-size: 13px;
+  font-size: 12.5px;
   color: var(--text-secondary);
 }
 </style>
