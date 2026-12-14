@@ -1,7 +1,9 @@
 use crate::db::settings_repo;
 use crate::models::AppSettingsPatch;
 use crate::state::AppState;
-use crate::system::toggle_main_visibility;
+use crate::system::{toggle_main_visibility, webdav};
+use std::sync::Arc;
+use std::time::Duration;
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Emitter, Manager};
@@ -61,8 +63,33 @@ pub fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
                 }
             }
             MENU_QUIT => {
-                app_handle.state::<AppState>().shutdown_background_services();
-                app_handle.exit(0);
+                let state = app_handle.state::<AppState>();
+                let webdav_ready = settings_repo::get_app_settings(&state.db)
+                    .ok()
+                    .is_some_and(|s| webdav::is_auto_sync_ready(&s));
+                if webdav_ready && !state.webdav.is_exit_sync_done() {
+                    if state.webdav.try_begin_exit_sync() {
+                        let handle = app_handle.clone();
+                        let db = Arc::clone(&state.db);
+                        let data_dir = state.data_dir.clone();
+                        let lock = state.webdav.lock();
+                        tauri::async_runtime::spawn(async move {
+                            let _ = tokio::time::timeout(
+                                Duration::from_secs(4),
+                                webdav::run_sync(None, db, data_dir, lock, true),
+                            )
+                            .await;
+                            if let Some(st) = handle.try_state::<AppState>() {
+                                st.webdav.mark_exit_sync_done();
+                                st.shutdown_background_services();
+                            }
+                            handle.exit(0);
+                        });
+                    }
+                } else {
+                    state.shutdown_background_services();
+                    app_handle.exit(0);
+                }
             }
             _ => {}
         })

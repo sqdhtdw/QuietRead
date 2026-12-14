@@ -13,12 +13,13 @@ mod tests;
 
 use crate::db::{settings_repo, DbManager};
 use crate::state::AppState;
-use crate::system::{opacity, shortcut, single_instance, startup_log, tray};
+use crate::system::{opacity, shortcut, single_instance, startup_log, tray, webdav};
 use std::sync::Arc;
 use std::time::Duration;
 use tauri::{Manager, RunEvent, WindowEvent};
 
 const MAIN_SHOW_FALLBACK_DELAY: Duration = Duration::from_secs(4);
+const EXIT_WEBDAV_SYNC_TIMEOUT: Duration = Duration::from_secs(4);
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -175,14 +176,63 @@ pub fn run() {
                     }
                     WindowEvent::CloseRequested { api, .. } => {
                         startup_log::mark_main_window_shown();
-                        let to_tray = window
-                            .try_state::<AppState>()
-                            .and_then(|state| settings_repo::get_app_settings(&state.db).ok())
+                        let Some(state) = window.try_state::<AppState>() else {
+                            return;
+                        };
+                        let settings = settings_repo::get_app_settings(&state.db).ok();
+                        let to_tray = settings
+                            .as_ref()
                             .map(|s| s.close_behavior == "tray")
                             .unwrap_or(false);
+                        let webdav_ready = settings
+                            .as_ref()
+                            .is_some_and(webdav::is_auto_sync_ready);
+
                         if to_tray {
                             api.prevent_close();
                             let _ = window.hide();
+                            if webdav_ready {
+                                let app_handle = window.app_handle().clone();
+                                let db = Arc::clone(&state.db);
+                                let data_dir = state.data_dir.clone();
+                                let lock = state.webdav.lock();
+                                tauri::async_runtime::spawn(async move {
+                                    tokio::time::sleep(Duration::from_millis(300)).await;
+                                    let _ = webdav::run_sync(
+                                        Some(&app_handle),
+                                        db,
+                                        data_dir,
+                                        lock,
+                                        true,
+                                    )
+                                    .await;
+                                });
+                            }
+                        } else if webdav_ready && !state.webdav.is_exit_sync_done() {
+                            api.prevent_close();
+                            if state.webdav.try_begin_exit_sync() {
+                                let app_handle = window.app_handle().clone();
+                                let db = Arc::clone(&state.db);
+                                let data_dir = state.data_dir.clone();
+                                let lock = state.webdav.lock();
+                                tauri::async_runtime::spawn(async move {
+                                    // 留出极短防抖窗口，确保前端失焦/退出前的最后进度写入落盘
+                                    tokio::time::sleep(Duration::from_millis(180)).await;
+                                    let _ = tokio::time::timeout(
+                                        EXIT_WEBDAV_SYNC_TIMEOUT,
+                                        webdav::run_sync(None, db, data_dir, lock, true),
+                                    )
+                                    .await;
+                                    if let Some(st) = app_handle.try_state::<AppState>() {
+                                        st.webdav.mark_exit_sync_done();
+                                    }
+                                    if let Some(main_win) = app_handle.get_webview_window("main") {
+                                        let _ = main_win.close();
+                                    } else {
+                                        app_handle.exit(0);
+                                    }
+                                });
+                            }
                         }
                     }
                     _ => {}
@@ -262,6 +312,9 @@ pub fn run() {
             commands::ai::ai_chat_stream,
             commands::ai::ai_cancel_stream,
             commands::ai::test_ai_connection,
+            // WebDAV 轻量云同步
+            commands::webdav::test_webdav_connection,
+            commands::webdav::sync_webdav_now,
         ])
         .build(tauri::generate_context!());
 

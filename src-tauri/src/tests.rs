@@ -2699,7 +2699,7 @@ fn db_v3_to_v4_migration_and_book_ai_messages_crud_cascade() {
         .query_row("PRAGMA user_version;", [], |row| row.get(0))
         .expect("read user_version");
     assert_eq!(version, CURRENT_SCHEMA_VERSION);
-    assert_eq!(version, 4);
+    assert!(version >= 4);
 
     let idx_count: i64 = conn
         .query_row(
@@ -3047,5 +3047,828 @@ fn ai_sse_multibyte_parser_and_mock_http_stream_e2e_with_cancel() {
         assert_eq!(stored.len(), 2);
     });
 
+    let _ = server_handle.join();
+}
+
+#[test]
+fn webdav_password_encrypted_stripped_from_backup_and_preserved_on_reader_reset() {
+    let (dir, db) = setup_temp_env();
+    let webdav_secret = "WebDav-AppPwd-123pan!9988";
+
+    let saved = settings_repo::update_app_settings(
+        &db,
+        &AppSettingsPatch {
+            webdav_enabled: Some(true),
+            webdav_url: Some("https://webdav.123pan.cn/webdav/".to_string()),
+            webdav_username: Some("reader@example.com".to_string()),
+            webdav_password: Some(webdav_secret.to_string()),
+            webdav_sync_books: Some(true),
+            webdav_last_sync_at: Some(1_797_000_123_000),
+            font_size: Some(25.0),
+            ..Default::default()
+        },
+    )
+    .expect("save webdav settings");
+
+    assert!(saved.webdav_enabled);
+    assert_eq!(saved.webdav_url, "https://webdav.123pan.cn/webdav/");
+    assert_eq!(saved.webdav_username, "reader@example.com");
+    assert_eq!(saved.webdav_password, webdav_secret);
+    assert!(saved.webdav_sync_books);
+    assert_eq!(saved.webdav_last_sync_at, 1_797_000_123_000);
+
+    // 校验 SQLite 中密文落盘且不含明文
+    let raw_pwd: String = db
+        .with_read(|conn| {
+            Ok(conn.query_row(
+                "SELECT value FROM app_settings WHERE key = 'webdavPassword';",
+                [],
+                |row| row.get(0),
+            )?)
+        })
+        .expect("read raw webdavPassword");
+    assert!(!raw_pwd.contains(webdav_secret));
+    #[cfg(windows)]
+    assert!(raw_pwd.contains("dpapi_hex:"));
+
+    // 校验 reset_reader_settings 保留全部 6 项 WebDAV 配置
+    let after_reset = settings_repo::reset_reader_settings(&db).expect("reset reader settings");
+    assert_eq!(after_reset.font_size, 19.0);
+    assert!(after_reset.webdav_enabled);
+    assert_eq!(after_reset.webdav_url, "https://webdav.123pan.cn/webdav/");
+    assert_eq!(after_reset.webdav_username, "reader@example.com");
+    assert_eq!(after_reset.webdav_password, webdav_secret);
+    assert!(after_reset.webdav_sync_books);
+    assert_eq!(after_reset.webdav_last_sync_at, 1_797_000_123_000);
+
+    // 校验导出备份将 webdavPassword 与其余 4 项凭据彻底清除并 VACUUM 无残留
+    let backup_path = dir.path().join("sanitized-webdav.db");
+    db.export_backup(&backup_path).expect("export backup");
+    let backup_conn = rusqlite::Connection::open(&backup_path).expect("open backup");
+    let secret_rows: i64 = backup_conn
+        .query_row(
+            "SELECT COUNT(1) FROM app_settings WHERE key IN ('tomatoPassword', 'opdsPassword', 'ttsCustomKey', 'aiApiKey', 'webdavPassword');",
+            [],
+            |row| row.get(0),
+        )
+        .expect("count secrets in backup");
+    assert_eq!(secret_rows, 0);
+    drop(backup_conn);
+
+    let raw_bytes = fs::read(&backup_path).expect("read backup bytes");
+    assert!(
+        !raw_bytes
+            .windows(webdav_secret.len())
+            .any(|w| w == webdav_secret.as_bytes()),
+        "backup must not leak plaintext webdavPassword"
+    );
+    assert_eq!(
+        settings_repo::get_app_settings(&db).unwrap().webdav_password,
+        webdav_secret
+    );
+}
+
+#[test]
+fn webdav_mock_server_bidirectional_merge_tombstones_and_zero_secret_leak() {
+    use crate::db::{ai_repo, books_repo, purify_repo, reader_repo, settings_repo};
+    use crate::engine::ImportOrUpdateOptions;
+    use crate::models::{
+        now_millis, AppSettingsPatch, BookMetaPatch, CreateBookmarkPayload, CreateHighlightPayload,
+        PurifyRuleInput, SaveProgressPayload,
+    };
+    use crate::system::webdav::{
+        run_sync, test_connection, PRE_SYNC_BACKUP_FILE, TOMBSTONE_TTL_MS,
+    };
+    use base64::Engine as _;
+    use std::collections::{HashMap, HashSet};
+    use std::io::{Read as _, Write as _};
+    use std::net::TcpListener;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, Mutex};
+    use std::thread;
+    use std::time::Duration;
+    use tokio::sync::Mutex as AsyncMutex;
+
+    #[derive(Default)]
+    struct MockWebDavState {
+        dirs: HashSet<String>,
+        files: HashMap<String, (Vec<u8>, String)>,
+        etag_seq: u64,
+        mkcol_405_count: usize,
+        get_304_count: usize,
+        put_state_count: usize,
+    }
+
+    let expected_auth = format!(
+        "Basic {}",
+        base64::engine::general_purpose::STANDARD.encode("davuser:DavPass!2026")
+    );
+    let server_state = Arc::new(Mutex::new(MockWebDavState::default()));
+    let stop_flag = Arc::new(AtomicBool::new(false));
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock webdav server");
+    listener
+        .set_nonblocking(true)
+        .expect("set nonblocking listener");
+    let addr = listener.local_addr().unwrap();
+
+    let state_clone = Arc::clone(&server_state);
+    let stop_clone = Arc::clone(&stop_flag);
+    let auth_clone = expected_auth.clone();
+    let server_handle = thread::spawn(move || {
+        while !stop_clone.load(Ordering::Relaxed) {
+            let (mut stream, _) = match listener.accept() {
+                Ok(pair) => pair,
+                Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                    thread::sleep(Duration::from_millis(8));
+                    continue;
+                }
+                Err(_) => break,
+            };
+            let _ = stream.set_nonblocking(false);
+            let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+
+            let mut raw = Vec::new();
+            let mut buf = [0u8; 4096];
+            let mut header_end = None;
+            let mut content_len = 0usize;
+            while let Ok(n) = stream.read(&mut buf) {
+                if n == 0 {
+                    break;
+                }
+                raw.extend_from_slice(&buf[..n]);
+                if header_end.is_none() {
+                    if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                        header_end = Some(pos + 4);
+                        let headers = String::from_utf8_lossy(&raw[..pos]);
+                        for line in headers.lines().skip(1) {
+                            if let Some((k, v)) = line.split_once(':') {
+                                if k.trim().eq_ignore_ascii_case("content-length") {
+                                    content_len = v.trim().parse().unwrap_or(0);
+                                }
+                            }
+                        }
+                    }
+                }
+                if let Some(end) = header_end {
+                    if raw.len() >= end + content_len {
+                        break;
+                    }
+                }
+            }
+
+            let Some(end) = header_end else {
+                continue;
+            };
+            let head_str = String::from_utf8_lossy(&raw[..end - 4]);
+            let mut lines = head_str.lines();
+            let req_line = lines.next().unwrap_or_default();
+            let mut req_parts = req_line.split_whitespace();
+            let method = req_parts.next().unwrap_or_default().to_string();
+            let path = req_parts.next().unwrap_or_default().to_string();
+
+            let mut headers_map: HashMap<String, String> = HashMap::new();
+            for line in lines {
+                if let Some((k, v)) = line.split_once(':') {
+                    headers_map.insert(k.trim().to_ascii_lowercase(), v.trim().to_string());
+                }
+            }
+            let body = raw[end..end.saturating_add(content_len).min(raw.len())].to_vec();
+
+            if headers_map.get("authorization").map(String::as_str) != Some(auth_clone.as_str()) {
+                let resp = "HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+                let _ = stream.write_all(resp.as_bytes());
+                continue;
+            }
+
+            let mut st = state_clone.lock().unwrap();
+            match method.as_str() {
+                "MKCOL" => {
+                    let norm = path.trim_end_matches('/').to_string();
+                    if st.dirs.contains(&norm) {
+                        st.mkcol_405_count += 1;
+                        let _ = stream.write_all(
+                            b"HTTP/1.1 405 Method Not Allowed\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                        );
+                    } else {
+                        st.dirs.insert(norm);
+                        let _ = stream.write_all(
+                            b"HTTP/1.1 201 Created\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                        );
+                    }
+                }
+                "HEAD" => {
+                    if let Some((data, etag)) = st.files.get(&path) {
+                        let resp = format!(
+                            "HTTP/1.1 200 OK\r\nETag: {etag}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            data.len()
+                        );
+                        let _ = stream.write_all(resp.as_bytes());
+                    } else {
+                        let _ = stream.write_all(
+                            b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                        );
+                    }
+                }
+                "GET" => {
+                    if let Some((data, etag)) = st.files.get(&path).cloned() {
+                        if headers_map.get("if-none-match").map(String::as_str) == Some(etag.as_str())
+                        {
+                            st.get_304_count += 1;
+                            let resp = format!(
+                                "HTTP/1.1 304 Not Modified\r\nETag: {etag}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                            );
+                            let _ = stream.write_all(resp.as_bytes());
+                        } else {
+                            let resp = format!(
+                                "HTTP/1.1 200 OK\r\nETag: {etag}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                                data.len()
+                            );
+                            let _ = stream.write_all(resp.as_bytes());
+                            let _ = stream.write_all(&data);
+                        }
+                    } else {
+                        let _ = stream.write_all(
+                            b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                        );
+                    }
+                }
+                "PUT" => {
+                    st.etag_seq += 1;
+                    let etag = format!("\"etag-{}\"", st.etag_seq);
+                    if path.ends_with("/QuietRead/sync-state.json") {
+                        st.put_state_count += 1;
+                    }
+                    st.files.insert(path, (body, etag.clone()));
+                    let resp = format!(
+                        "HTTP/1.1 201 Created\r\nETag: {etag}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    );
+                    let _ = stream.write_all(resp.as_bytes());
+                }
+                _ => {
+                    let _ = stream.write_all(
+                        b"HTTP/1.1 405 Method Not Allowed\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                    );
+                }
+            }
+        }
+    });
+
+    // 构建设备 A 与设备 B 两套独立本地数据库
+    let (dir_a, db_a_raw) = setup_temp_env();
+    let (dir_b, db_b_raw) = setup_temp_env();
+    let db_a = Arc::new(db_a_raw);
+    let db_b = Arc::new(db_b_raw);
+    let webdav_base = format!("http://{addr}/webdav/");
+
+    let secret_ai = "sk-ai-secret-NEVER-LEAK";
+    let secret_tts = "sk-tts-secret-NEVER-LEAK";
+    let secret_opds = "opds-secret-NEVER-LEAK";
+    let secret_tomato = "tomato-secret-NEVER-LEAK";
+    let secret_webdav = "DavPass!2026";
+
+    for db in [&db_a, &db_b] {
+        settings_repo::update_app_settings(
+            db,
+            &AppSettingsPatch {
+                ai_api_key: Some(secret_ai.to_string()),
+                tts_custom_key: Some(secret_tts.to_string()),
+                opds_password: Some(secret_opds.to_string()),
+                tomato_password: Some(secret_tomato.to_string()),
+                webdav_enabled: Some(true),
+                webdav_url: Some(webdav_base.clone()),
+                webdav_username: Some("davuser".to_string()),
+                webdav_password: Some(secret_webdav.to_string()),
+                webdav_sync_books: Some(false),
+                ..Default::default()
+            },
+        )
+        .expect("configure device secrets and webdav");
+    }
+
+    // 书籍 1：两端通过 external_source_key 对齐（即便书名微调也能对齐）
+    let book1_txt = "第一章 初见\n微风轻拂山林。\n\n第二章 问道\n云海翻涌，明月高悬。\n\n第三章 归途\n灯火阑珊处。\n";
+    let b1_a_path = dir_a.path().join("book1_a.txt");
+    let b1_b_path = dir_b.path().join("book1_b.txt");
+    fs::write(&b1_a_path, book1_txt).unwrap();
+    fs::write(&b1_b_path, book1_txt).unwrap();
+
+    let b1_a = engine::import_or_update_book(
+        &db_a,
+        dir_a.path(),
+        b1_a_path.to_str().unwrap(),
+        ImportOrUpdateOptions {
+            external_source_key: Some("tomato:9001"),
+            ..Default::default()
+        },
+        |_| {},
+    )
+    .book
+    .unwrap()
+    .id;
+    books_repo::update_book_meta(
+        &db_a,
+        &b1_a,
+        &BookMetaPatch {
+            title: Some("青山问道录（精校）".to_string()),
+            author: Some("沈墨".to_string()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+
+    let b1_b = engine::import_or_update_book(
+        &db_b,
+        dir_b.path(),
+        b1_b_path.to_str().unwrap(),
+        ImportOrUpdateOptions {
+            external_source_key: Some("tomato:9001"),
+            ..Default::default()
+        },
+        |_| {},
+    )
+    .book
+    .unwrap()
+    .id;
+    books_repo::update_book_meta(
+        &db_b,
+        &b1_b,
+        &BookMetaPatch {
+            title: Some("青山问道录".to_string()),
+            author: Some("沈墨".to_string()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+
+    // 书籍 2：无 external_source_key，两端通过标准化 title + author 对齐（且文件内容略有差异模拟不同版本）
+    let b2_a_path = dir_a.path().join("b2_a.txt");
+    let b2_b_path = dir_b.path().join("b2_b.txt");
+    fs::write(&b2_a_path, "第一章 晨雾\n白雾漫过青石桥。\n\n第二章 夜雨\n细雨无声润青苔。\n").unwrap();
+    fs::write(&b2_b_path, "第一章 晨雾\n白雾漫过青石桥（修订）。\n\n第二章 夜雨\n细雨无声润青苔。\n").unwrap();
+    let b2_a = engine::import_single_book(&db_a, dir_a.path(), b2_a_path.to_str().unwrap(), |_| {})
+        .book
+        .unwrap()
+        .id;
+    let b2_b = engine::import_single_book(&db_b, dir_b.path(), b2_b_path.to_str().unwrap(), |_| {})
+        .book
+        .unwrap()
+        .id;
+    books_repo::update_book_meta(
+        &db_a,
+        &b2_a,
+        &BookMetaPatch {
+            title: Some("《长街 夜话》".to_string()),
+            author: Some("林 清".to_string()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    books_repo::update_book_meta(
+        &db_b,
+        &b2_b,
+        &BookMetaPatch {
+            title: Some("长街夜话".to_string()),
+            author: Some("林清".to_string()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+
+    // 准备双端冲突数据：
+    // - 书 1：设备 A 进度更新（last_read_at 更新），设备 B 进度较旧
+    let base_ts = now_millis() - 60_000;
+    reader_repo::save_reading_progress(
+        &db_a,
+        &SaveProgressPayload {
+            book_id: b1_a.clone(),
+            chapter_index: 2,
+            scroll_ratio: 0.55,
+            anchor_snippet: "灯火阑珊处".to_string(),
+        },
+    )
+    .unwrap();
+    db_a.with_write(|conn| {
+        conn.execute(
+            "UPDATE books SET last_read_at = ?1 WHERE id = ?2;",
+            rusqlite::params![base_ts + 20_000, b1_a],
+        )?;
+        Ok(())
+    })
+    .unwrap();
+
+    reader_repo::save_reading_progress(
+        &db_b,
+        &SaveProgressPayload {
+            book_id: b1_b.clone(),
+            chapter_index: 0,
+            scroll_ratio: 0.2,
+            anchor_snippet: "微风轻拂".to_string(),
+        },
+    )
+    .unwrap();
+    db_b.with_write(|conn| {
+        conn.execute(
+            "UPDATE books SET last_read_at = ?1 WHERE id = ?2;",
+            rusqlite::params![base_ts + 2_000, b1_b],
+        )?;
+        Ok(())
+    })
+    .unwrap();
+
+    // - 书 2：设备 A 未读（last_read_at = NULL），设备 B 已读完
+    reader_repo::save_reading_progress(
+        &db_b,
+        &SaveProgressPayload {
+            book_id: b2_b.clone(),
+            chapter_index: 1,
+            scroll_ratio: 1.0,
+            anchor_snippet: "细雨无声".to_string(),
+        },
+    )
+    .unwrap();
+    db_b.with_write(|conn| {
+        conn.execute(
+            "UPDATE books SET reading_status = 'finished', last_read_at = ?1 WHERE id = ?2;",
+            rusqlite::params![base_ts + 30_000, b2_b],
+        )?;
+        Ok(())
+    })
+    .unwrap();
+
+    // - 书签：A、B 各建一条不同书签（验证并集且不碰自增 id）
+    let bm_a = reader_repo::create_bookmark(
+        &db_a,
+        &CreateBookmarkPayload {
+            book_id: b1_a.clone(),
+            chapter_index: 1,
+            scroll_ratio: 0.4,
+            excerpt: "云海翻涌".to_string(),
+            note: Some("来自设备 A".to_string()),
+        },
+    )
+    .unwrap();
+    let _bm_b = reader_repo::create_bookmark(
+        &db_b,
+        &CreateBookmarkPayload {
+            book_id: b1_b.clone(),
+            chapter_index: 0,
+            scroll_ratio: 0.3,
+            excerpt: "微风轻拂".to_string(),
+            note: Some("来自设备 B".to_string()),
+        },
+    )
+    .unwrap();
+
+    // - 高亮：A 建一条高亮，稍后验证同 ID 按 updated_at 较新者生效
+    let hl_a = reader_repo::create_book_highlight(
+        &db_a,
+        &CreateHighlightPayload {
+            book_id: b1_a.clone(),
+            chapter_index: 1,
+            quote_text: "明月高悬".to_string(),
+            prefix_context: "云海翻涌，".to_string(),
+            suffix_context: "。".to_string(),
+            color: "amber".to_string(),
+            note: Some("旧批注".to_string()),
+        },
+    )
+    .unwrap();
+    // 在 B 上预置同 id 但 updated_at 更晚的标注
+    db_b.with_write(|conn| {
+        conn.execute(
+            "INSERT INTO book_highlights (id, book_id, chapter_index, quote_text, prefix_context, suffix_context, color, note, created_at, updated_at)
+             VALUES (?1, ?2, 1, '明月高悬', '云海翻涌，', '。', 'sage', '设备 B 较新批注', ?3, ?4);",
+            rusqlite::params![hl_a.id, b1_b, hl_a.created_at, hl_a.updated_at + 50_000],
+        )?;
+        Ok(())
+    })
+    .unwrap();
+
+    // - AI 对话：A、B 各建一条
+    let ai_a = ai_repo::insert_book_ai_message(&db_a, &b1_a, 1, "user", "设备A提问", "云海翻涌")
+        .unwrap();
+    let _ai_b = ai_repo::insert_book_ai_message(&db_b, &b1_b, 1, "assistant", "设备B回答", "")
+        .unwrap();
+
+    // - 自定义全局净化规则：A 建一条
+    let rule_a = purify_repo::save_purify_rule(
+        &db_a,
+        &PurifyRuleInput {
+            id: None,
+            name: "屏蔽测试广告".to_string(),
+            pattern: "TEST_AD_LINE".to_string(),
+            replacement: String::new(),
+            is_regex: false,
+            is_enabled: true,
+            scope: "global".to_string(),
+            book_id: None,
+            priority: 88,
+        },
+    )
+    .unwrap();
+
+    // - 每日阅读统计：同日 A=300s, B=720s；另各有独有日期
+    reader_repo::record_reading_heartbeat_on_date(&db_a, "2026-12-10", 300, 2).unwrap();
+    reader_repo::record_reading_heartbeat_on_date(&db_a, "2026-12-11", 180, 1).unwrap();
+    reader_repo::record_reading_heartbeat_on_date(&db_b, "2026-12-10", 300, 1).unwrap();
+    reader_repo::record_reading_heartbeat_on_date(&db_b, "2026-12-10", 300, 2).unwrap();
+    reader_repo::record_reading_heartbeat_on_date(&db_b, "2026-12-10", 120, 1).unwrap();
+
+    // 在设备 A 写入一条超过 30 天的过期墓碑，验证自动裁剪
+    db_a.with_write(|conn| {
+        crate::db::record_sync_tombstone(
+            conn,
+            "highlight",
+            "expired_tombstone_000001",
+            now_millis() - TOMBSTONE_TTL_MS - 10_000,
+        )
+    })
+    .unwrap();
+
+    let lock_a = Arc::new(AsyncMutex::new(()));
+    let lock_b = Arc::new(AsyncMutex::new(()));
+
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .expect("tokio runtime");
+
+    rt.block_on(async {
+        // 1. 测试连接
+        let s_a = settings_repo::get_app_settings(&db_a).unwrap();
+        let conn_msg = test_connection(&s_a).await.expect("test webdav connection");
+        assert!(conn_msg.contains("连接成功"), "conn_msg={conn_msg}");
+
+        // 2. 设备 A 首次同步上传
+        let res_a1 = run_sync(
+            None,
+            Arc::clone(&db_a),
+            dir_a.path().to_path_buf(),
+            Arc::clone(&lock_a),
+            false,
+        )
+        .await
+        .expect("device A first sync");
+        assert!(res_a1.uploaded_snapshot);
+
+        // 校验云端 sync-state.json 严格零凭据泄露、零本机路径泄露，且过期墓碑未上传
+        {
+            let st = server_state.lock().unwrap();
+            assert!(st.mkcol_405_count >= 1, "repeated MKCOL should succeed on 405");
+            let (raw_json, _) = st
+                .files
+                .get("/webdav/QuietRead/sync-state.json")
+                .expect("remote sync-state.json must exist");
+            let text = String::from_utf8_lossy(raw_json);
+            for forbidden in [
+                secret_ai,
+                secret_tts,
+                secret_opds,
+                secret_tomato,
+                secret_webdav,
+                "aiApiKey",
+                "ttsCustomKey",
+                "opdsPassword",
+                "tomatoPassword",
+                "webdavPassword",
+                "expired_tombstone_000001",
+                b1_a_path.to_str().unwrap(),
+            ] {
+                assert!(
+                    !text.contains(forbidden),
+                    "sync-state.json must not leak `{forbidden}`"
+                );
+            }
+        }
+
+        // 3. 设备 B 拉取合并
+        let res_b1 = run_sync(
+            None,
+            Arc::clone(&db_b),
+            dir_b.path().to_path_buf(),
+            Arc::clone(&lock_b),
+            false,
+        )
+        .await
+        .expect("device B first sync");
+        assert_eq!(res_b1.books_matched, 2);
+        assert_eq!(res_b1.progress_updated.len(), 1);
+        assert_eq!(res_b1.progress_updated[0].book_id, b1_b);
+        assert_eq!(res_b1.progress_updated[0].chapter_index, 2);
+        assert!(res_b1.uploaded_snapshot);
+
+        // 校验合并前滚动备份 pre-sync-backup.db 落盘且可正常打开校验
+        let rolling_backup_b = dir_b.path().join(PRE_SYNC_BACKUP_FILE);
+        assert!(rolling_backup_b.is_file(), "pre-sync-backup.db must exist");
+        {
+            let bak_conn = rusqlite::Connection::open(&rolling_backup_b).unwrap();
+            let ok: String = bak_conn
+                .query_row("PRAGMA quick_check;", [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(ok.to_ascii_lowercase(), "ok");
+        }
+
+        // 验证 B 端合并结果
+        let prog_b1 = reader_repo::get_reading_progress(&db_b, &b1_b).unwrap();
+        assert_eq!(prog_b1.chapter_index, 2);
+        assert!((prog_b1.scroll_ratio - 0.55).abs() < 0.001);
+        assert_eq!(books_repo::get_book_record(&db_b, &b2_b).unwrap().reading_status, "finished");
+
+        let bms_b = reader_repo::list_bookmarks(&db_b, &b1_b).unwrap();
+        assert_eq!(bms_b.len(), 2);
+
+        let hls_b = reader_repo::list_book_highlights(&db_b, &b1_b).unwrap();
+        assert_eq!(hls_b.len(), 1);
+        assert_eq!(hls_b[0].color, "sage");
+        assert_eq!(hls_b[0].note, "设备 B 较新批注");
+
+        let ais_b = ai_repo::list_book_ai_messages(&db_b, &b1_b).unwrap();
+        assert_eq!(ais_b.len(), 2);
+
+        let rules_b = purify_repo::list_purify_rules(&db_b, None).unwrap();
+        assert!(rules_b.iter().any(|r| r.name == "屏蔽测试广告"));
+
+        let day_10_secs: i64 = db_b
+            .with_read(|c| {
+                Ok(c.query_row(
+                    "SELECT duration_seconds FROM daily_reading_stats WHERE stat_date = '2026-12-10';",
+                    [],
+                    |r| r.get(0),
+                )?)
+            })
+            .unwrap();
+        assert_eq!(day_10_secs, 720);
+        let day_11_secs: i64 = db_b
+            .with_read(|c| {
+                Ok(c.query_row(
+                    "SELECT duration_seconds FROM daily_reading_stats WHERE stat_date = '2026-12-11';",
+                    [],
+                    |r| r.get(0),
+                )?)
+            })
+            .unwrap();
+        assert_eq!(day_11_secs, 180);
+
+        // 4. 设备 B 无变更再次同步：命中 304 且不重复 PUT
+        let puts_before_304 = server_state.lock().unwrap().put_state_count;
+        let res_b2 = run_sync(
+            None,
+            Arc::clone(&db_b),
+            dir_b.path().to_path_buf(),
+            Arc::clone(&lock_b),
+            true,
+        )
+        .await
+        .expect("device B 304 noop sync");
+        assert!(res_b2.remote_not_modified);
+        assert!(!res_b2.uploaded_snapshot);
+        assert_eq!(server_state.lock().unwrap().put_state_count, puts_before_304);
+        assert!(server_state.lock().unwrap().get_304_count >= 1);
+
+        // 5. 设备 B 删除来自 A 的书签、高亮、清空 AI 对话并删除自定义净化规则 -> 即使 GET 命中 304 仍必须 PUT 推送变更与墓碑
+        let bm_from_a_on_b = bms_b
+            .iter()
+            .find(|b| b.note == "来自设备 A")
+            .expect("find bookmark from A on B");
+        reader_repo::delete_bookmark(&db_b, bm_from_a_on_b.id).unwrap();
+        reader_repo::delete_book_highlight(&db_b, &hl_a.id).unwrap();
+        ai_repo::clear_book_ai_messages(&db_b, &b1_b).unwrap();
+        let rule_on_b = rules_b
+            .iter()
+            .find(|r| r.name == "屏蔽测试广告")
+            .expect("find custom rule on B");
+        purify_repo::delete_purify_rule(&db_b, rule_on_b.id).unwrap();
+
+        let res_b3 = run_sync(
+            None,
+            Arc::clone(&db_b),
+            dir_b.path().to_path_buf(),
+            Arc::clone(&lock_b),
+            false,
+        )
+        .await
+        .expect("device B 304 push tombstones");
+        assert!(res_b3.remote_not_modified, "remote should still answer 304");
+        assert!(
+            res_b3.uploaded_snapshot,
+            "local changes after 304 must still PUT snapshot"
+        );
+        assert_eq!(
+            server_state.lock().unwrap().put_state_count,
+            puts_before_304 + 1
+        );
+
+        // 6. 设备 A 拉取合并：验证墓碑阻止已删条目复活，且连续覆盖 pre-sync-backup.db 不报错，且书 2 状态同步为 finished
+        let res_a2 = run_sync(
+            None,
+            Arc::clone(&db_a),
+            dir_a.path().to_path_buf(),
+            Arc::clone(&lock_a),
+            false,
+        )
+        .await
+        .expect("device A pull tombstones");
+        assert_eq!(res_a2.books_matched, 2);
+        assert!(dir_a.path().join(PRE_SYNC_BACKUP_FILE).is_file());
+
+        // 再次写覆盖滚动备份，验证 VACUUM INTO 清理临时文件后替换不报错
+        db_a.write_rolling_backup(&dir_a.path().join(PRE_SYNC_BACKUP_FILE))
+            .expect("overwrite existing pre-sync-backup.db");
+
+        let bms_a_after = reader_repo::list_bookmarks(&db_a, &b1_a).unwrap();
+        assert_eq!(bms_a_after.len(), 1, "deleted bookmark must not resurrect");
+        assert_ne!(bms_a_after[0].id, bm_a.id);
+        assert_eq!(bms_a_after[0].note, "来自设备 B");
+
+        assert!(
+            reader_repo::list_book_highlights(&db_a, &b1_a)
+                .unwrap()
+                .is_empty(),
+            "deleted highlight must not resurrect"
+        );
+        let ais_a_after = ai_repo::list_book_ai_messages(&db_a, &b1_a).unwrap();
+        assert!(
+            !ais_a_after.iter().any(|m| m.id == ai_a.id),
+            "cleared AI messages must not resurrect"
+        );
+        let rules_a_after = purify_repo::list_purify_rules(&db_a, None).unwrap();
+        assert!(
+            !rules_a_after.iter().any(|r| r.id == rule_a.id),
+            "deleted purify rule must not resurrect"
+        );
+        assert_eq!(
+            books_repo::get_book_record(&db_a, &b2_a).unwrap().reading_status,
+            "finished"
+        );
+        let a_day10: i64 = db_a
+            .with_read(|c| {
+                Ok(c.query_row(
+                    "SELECT duration_seconds FROM daily_reading_stats WHERE stat_date = '2026-12-10';",
+                    [],
+                    |r| r.get(0),
+                )?)
+            })
+            .unwrap();
+        assert_eq!(a_day10, 720);
+
+        // 7. 验证开启 webdavSyncBooks 后串行上传小体积原书并被另一端自动下载入库
+        for db in [&db_a, &db_b] {
+            settings_repo::update_app_settings(
+                db,
+                &AppSettingsPatch {
+                    webdav_sync_books: Some(true),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        }
+        let b3_a_path = dir_a.path().join("云同步新书.txt");
+        fs::write(&b3_a_path, "第一章 远方来信\n清风穿堂过，书页微响。\n").unwrap();
+        let b3_a = engine::import_single_book(&db_a, dir_a.path(), b3_a_path.to_str().unwrap(), |_| {})
+            .book
+            .unwrap()
+            .id;
+        reader_repo::save_reading_progress(
+            &db_a,
+            &SaveProgressPayload {
+                book_id: b3_a.clone(),
+                chapter_index: 0,
+                scroll_ratio: 0.8,
+                anchor_snippet: "清风穿堂过".to_string(),
+            },
+        )
+        .unwrap();
+
+        let res_a3 = run_sync(
+            None,
+            Arc::clone(&db_a),
+            dir_a.path().to_path_buf(),
+            Arc::clone(&lock_a),
+            false,
+        )
+        .await
+        .expect("device A upload book");
+        assert!(res_a3.books_uploaded >= 1);
+
+        let res_b4 = run_sync(
+            None,
+            Arc::clone(&db_b),
+            dir_b.path().to_path_buf(),
+            Arc::clone(&lock_b),
+            false,
+        )
+        .await
+        .expect("device B download and import book");
+        assert_eq!(res_b4.books_imported, 1);
+        let all_b_books = books_repo::get_books(&db_b, &Default::default()).unwrap();
+        let synced_b3 = all_b_books
+            .iter()
+            .find(|b| b.title == "云同步新书")
+            .expect("synced book should be imported into device B");
+        let prog_b3 = reader_repo::get_reading_progress(&db_b, &synced_b3.id).unwrap();
+        assert!((prog_b3.scroll_ratio - 0.8).abs() < 0.001);
+    });
+
+    stop_flag.store(true, Ordering::Relaxed);
     let _ = server_handle.join();
 }

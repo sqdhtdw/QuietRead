@@ -11,6 +11,33 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 static HIGHLIGHT_ID_SEQ: AtomicU64 = AtomicU64::new(1);
+static BOOKMARK_SYNC_ID_SEQ: AtomicU64 = AtomicU64::new(1);
+
+fn generate_bookmark_sync_id(book_id: &str, chapter_index: i64, excerpt: &str, now: i64) -> String {
+    let seq = BOOKMARK_SYNC_ID_SEQ.fetch_add(1, Ordering::Relaxed);
+    let mut rand_buf = [0u8; 8];
+    let _ = getrandom::fill(&mut rand_buf);
+    let mut hasher = Sha256::new();
+    hasher.update(b"bm:");
+    hasher.update(book_id.as_bytes());
+    hasher.update(b":");
+    hasher.update(chapter_index.to_le_bytes());
+    hasher.update(b":");
+    hasher.update(now.to_le_bytes());
+    hasher.update(b":");
+    hasher.update(seq.to_le_bytes());
+    hasher.update(rand_buf);
+    hasher.update(b":");
+    hasher.update(excerpt.as_bytes());
+    let digest = hasher.finalize();
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(24);
+    for &byte in &digest[..12] {
+        out.push(HEX[(byte >> 4) as usize] as char);
+        out.push(HEX[(byte & 0x0f) as usize] as char);
+    }
+    out
+}
 
 fn truncate_chars(text: &str, max_chars: usize) -> String {
     text.trim().chars().take(max_chars).collect()
@@ -236,10 +263,12 @@ pub fn create_bookmark(
         } else {
             excerpt
         };
+        let sync_id =
+            generate_bookmark_sync_id(&payload.book_id, payload.chapter_index, &final_excerpt, now);
 
         conn.execute(
-            "INSERT INTO bookmarks (book_id, chapter_index, chapter_title, scroll_ratio, excerpt, note, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7);",
+            "INSERT INTO bookmarks (book_id, chapter_index, chapter_title, scroll_ratio, excerpt, note, created_at, sync_id, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?7);",
             params![
                 payload.book_id,
                 payload.chapter_index,
@@ -247,7 +276,8 @@ pub fn create_bookmark(
                 ratio,
                 final_excerpt,
                 note,
-                now
+                now,
+                sync_id
             ],
         )?;
         let id = conn.last_insert_rowid();
@@ -270,10 +300,11 @@ pub fn update_bookmark_note(
     note: &str,
 ) -> AppResult<BookmarkItem> {
     let trimmed = truncate_chars(note, 300);
+    let now = now_millis();
     db.with_write(|conn| {
         let affected = conn.execute(
-            "UPDATE bookmarks SET note = ?1 WHERE id = ?2;",
-            params![trimmed, bookmark_id],
+            "UPDATE bookmarks SET note = ?1, updated_at = ?2 WHERE id = ?3;",
+            params![trimmed, now, bookmark_id],
         )?;
         if affected == 0 {
             return Err(AppError::NotFound(format!("未找到书签：{bookmark_id}")));
@@ -300,11 +331,23 @@ pub fn update_bookmark_note(
 }
 
 pub fn delete_bookmark(db: &DbManager, bookmark_id: i64) -> AppResult<()> {
-    db.with_write(|conn| {
+    let now = now_millis();
+    db.with_transaction(|tx| {
+        let sync_id: Option<String> = tx
+            .query_row(
+                "SELECT sync_id FROM bookmarks WHERE id = ?1;",
+                params![bookmark_id],
+                |row| row.get(0),
+            )
+            .optional()?
+            .flatten();
         let affected =
-            conn.execute("DELETE FROM bookmarks WHERE id = ?1;", params![bookmark_id])?;
+            tx.execute("DELETE FROM bookmarks WHERE id = ?1;", params![bookmark_id])?;
         if affected == 0 {
             return Err(AppError::NotFound(format!("未找到书签：{bookmark_id}")));
+        }
+        if let Some(sid) = sync_id.as_deref() {
+            crate::db::record_sync_tombstone(tx, "bookmark", sid, now)?;
         }
         Ok(())
     })
@@ -436,14 +479,16 @@ pub fn update_book_highlight(
 }
 
 pub fn delete_book_highlight(db: &DbManager, highlight_id: &str) -> AppResult<()> {
-    db.with_write(|conn| {
-        let affected = conn.execute(
+    let now = now_millis();
+    db.with_transaction(|tx| {
+        let affected = tx.execute(
             "DELETE FROM book_highlights WHERE id = ?1;",
             params![highlight_id],
         )?;
         if affected == 0 {
             return Err(AppError::NotFound(format!("未找到高亮标注：{highlight_id}")));
         }
+        crate::db::record_sync_tombstone(tx, "highlight", highlight_id, now)?;
         Ok(())
     })
 }

@@ -3,6 +3,7 @@ use crate::provider::ProviderManager;
 use crate::system::ai::AiStreamManager;
 use crate::system::mini_window::MiniWindowManager;
 use crate::system::watcher::WatchFolderManager;
+use crate::system::webdav::WebDavSyncManager;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -17,6 +18,7 @@ pub struct AppState {
     pub watch_folder: WatchFolderManager,
     pub providers: ProviderManager,
     pub ai_streams: Arc<AiStreamManager>,
+    pub webdav: WebDavSyncManager,
 }
 
 impl AppState {
@@ -32,6 +34,7 @@ impl AppState {
             watch_folder: WatchFolderManager::new(),
             providers,
             ai_streams: Arc::new(AiStreamManager::new()),
+            webdav: WebDavSyncManager::new(),
         }
     }
 

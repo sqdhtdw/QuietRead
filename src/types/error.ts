@@ -35,5 +35,5 @@ export interface LibraryUpdatedEvent {
   title: string;
   action: "imported" | "updated" | "up_to_date" | "batch";
   totalChapters: number;
-  source: "watch_folder" | "watch_scan" | "provider";
+  source: "watch_folder" | "watch_scan" | "provider" | "webdav";
 }

@@ -57,6 +57,12 @@ export interface AppSettings {
   aiApiKey: string;
   aiModel: string;
   aiSystemPrompt: string;
+  webdavEnabled: boolean;
+  webdavUrl: string;
+  webdavUsername: string;
+  webdavPassword: string;
+  webdavSyncBooks: boolean;
+  webdavLastSyncAt: number;
 }
 
 export interface AppSettingsPatch {
@@ -109,6 +115,12 @@ export interface AppSettingsPatch {
   aiApiKey?: string;
   aiModel?: string;
   aiSystemPrompt?: string;
+  webdavEnabled?: boolean;
+  webdavUrl?: string;
+  webdavUsername?: string;
+  webdavPassword?: string;
+  webdavSyncBooks?: boolean;
+  webdavLastSyncAt?: number;
 }
 
 export interface SystemFont {

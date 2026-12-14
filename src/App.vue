@@ -4,6 +4,7 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { Upload } from "lucide-vue-next";
 import { getPendingOpenFiles } from "@/api/books";
+import { isWebDavAutoSyncReady, syncWebdavNow } from "@/api/webdav";
 import ToastHost from "@/components/layout/ToastHost.vue";
 import UpdateDialog from "@/components/settings/UpdateDialog.vue";
 import { useFileDrop } from "@/composables/useFileDrop";
@@ -19,6 +20,7 @@ import type {
   LibraryUpdatedEvent,
   OpenFilesEvent,
   TrayPinEvent,
+  WebDavSyncCompletedEvent,
 } from "@/types";
 import LibraryView from "@/views/LibraryView.vue";
 import ReaderView from "@/views/ReaderView.vue";
@@ -26,6 +28,47 @@ import ReaderView from "@/views/ReaderView.vue";
 const activeView = ref<"library" | "reader">("library");
 const unlisteners: UnlistenFn[] = [];
 let updateCheckTimer: number | null = null;
+let webdavStartupTimer: number | null = null;
+let webdavPushTimer: number | null = null;
+
+function clearWebDavTimers() {
+  if (webdavStartupTimer !== null) {
+    window.clearTimeout(webdavStartupTimer);
+    webdavStartupTimer = null;
+  }
+  if (webdavPushTimer !== null) {
+    window.clearTimeout(webdavPushTimer);
+    webdavPushTimer = null;
+  }
+}
+
+function scheduleSilentStartupWebDavSync() {
+  if (!isWebDavAutoSyncReady(settingsStore.state.data)) return;
+  if (webdavStartupTimer !== null) {
+    window.clearTimeout(webdavStartupTimer);
+  }
+  webdavStartupTimer = window.setTimeout(() => {
+    webdavStartupTimer = null;
+    if (!isWebDavAutoSyncReady(settingsStore.state.data)) return;
+    void syncWebdavNow(true).catch(() => {
+      // 启动后台静默同步遇离线或网络异常时不打扰阅读
+    });
+  }, 1200);
+}
+
+function scheduleDebouncedWebDavPush() {
+  if (!isWebDavAutoSyncReady(settingsStore.state.data)) return;
+  if (webdavPushTimer !== null) {
+    window.clearTimeout(webdavPushTimer);
+  }
+  webdavPushTimer = window.setTimeout(() => {
+    webdavPushTimer = null;
+    if (!isWebDavAutoSyncReady(settingsStore.state.data)) return;
+    void syncWebdavNow(true).catch(() => {
+      // 后台静默推送失败忽略，下次同步自动合并
+    });
+  }, 1800);
+}
 
 function scheduleSilentUpdateCheck() {
   if (updateCheckTimer !== null) {
@@ -38,6 +81,10 @@ function scheduleSilentUpdateCheck() {
 }
 
 async function openBookInReader(bookId: string) {
+  if (webdavPushTimer !== null) {
+    window.clearTimeout(webdavPushTimer);
+    webdavPushTimer = null;
+  }
   const ok = await readerStore.openBook(bookId);
   if (ok) {
     activeView.value = "reader";
@@ -48,6 +95,7 @@ function backToLibrary() {
   readerStore.closeBook();
   activeView.value = "library";
   void libraryStore.fetchBooks();
+  scheduleDebouncedWebDavPush();
 }
 
 async function handleIncomingExternalFiles(paths: string[], openImmediately: boolean) {
@@ -134,10 +182,39 @@ onMounted(async () => {
         }
         if (payload.source !== "watch_scan") {
           if (payload.action === "imported") {
-            const prefix = payload.source === "watch_folder" ? "监听目录已自动导入" : "已下载并导入";
+            const prefix =
+              payload.source === "watch_folder"
+                ? "监听目录已自动导入"
+                : payload.source === "webdav"
+                  ? "云同步已导入"
+                  : "已下载并导入";
             toastStore.success(`${prefix}《${payload.title}》`);
           } else if (payload.action === "updated") {
             toastStore.success(`《${payload.title}》已更新连载（共 ${payload.totalChapters} 章）`);
+          }
+        }
+      }),
+    );
+    unlisteners.push(
+      await listen<WebDavSyncCompletedEvent>("webdav://sync-completed", (event) => {
+        const payload = event.payload;
+        settingsStore.syncWebDavLastSyncAt(payload.syncedAt);
+        if (payload.booksImported > 0 || payload.updatedProgressBooks.length > 0) {
+          void libraryStore.fetchBooks();
+        }
+        const currentBookId = readerStore.state.book?.summary.id;
+        if (activeView.value === "reader" && currentBookId) {
+          const updatedCurrent = payload.updatedProgressBooks.find(
+            (item) => item.bookId === currentBookId,
+          );
+          if (updatedCurrent) {
+            void readerStore.applyRemoteProgressUpdate(updatedCurrent).then((applied) => {
+              if (applied) {
+                toastStore.info("已同步云端最新阅读进度");
+              }
+            });
+          } else if (payload.annotationsUpdatedBookIds.includes(currentBookId)) {
+            void readerStore.refreshCurrentAnnotations();
           }
         }
       }),
@@ -156,6 +233,7 @@ onMounted(async () => {
     const pending = await getPendingOpenFiles();
     if (pending.length > 0) {
       await handleIncomingExternalFiles(pending, true);
+      scheduleSilentStartupWebDavSync();
       return;
     }
   } catch {
@@ -170,6 +248,8 @@ onMounted(async () => {
   } catch {
     // 忽略恢复上次阅读书籍失败，保持书架可见
   }
+
+  scheduleSilentStartupWebDavSync();
 });
 
 onBeforeUnmount(() => {
@@ -177,6 +257,7 @@ onBeforeUnmount(() => {
     window.clearTimeout(updateCheckTimer);
     updateCheckTimer = null;
   }
+  clearWebDavTimers();
   while (unlisteners.length > 0) {
     unlisteners.pop()?.();
   }

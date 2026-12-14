@@ -148,6 +148,16 @@ pub fn get_app_settings_with_conn(conn: &Connection) -> AppResult<AppSettings> {
                 prompt
             }
         },
+        webdav_enabled: parse_key(&map, "webdavEnabled", d.webdav_enabled),
+        webdav_url: parse_key(&map, "webdavUrl", d.webdav_url),
+        webdav_username: parse_key(&map, "webdavUsername", d.webdav_username),
+        webdav_password: secret::decrypt_secret(&parse_key(
+            &map,
+            "webdavPassword",
+            d.webdav_password,
+        )),
+        webdav_sync_books: parse_key(&map, "webdavSyncBooks", d.webdav_sync_books),
+        webdav_last_sync_at: parse_key(&map, "webdavLastSyncAt", d.webdav_last_sync_at).max(0),
     })
 }
 
@@ -263,6 +273,17 @@ pub fn update_app_settings(db: &DbManager, patch: &AppSettingsPatch) -> AppResul
         {
             return Err(AppError::InvalidArgument(
                 "AI 接口地址需以 http:// 或 https:// 开头".to_string(),
+            ));
+        }
+    }
+    if let Some(url) = patch.webdav_url.as_deref() {
+        let trimmed = url.trim();
+        if !trimmed.is_empty()
+            && !trimmed.starts_with("http://")
+            && !trimmed.starts_with("https://")
+        {
+            return Err(AppError::InvalidArgument(
+                "WebDAV 服务器地址需以 http:// 或 https:// 开头".to_string(),
             ));
         }
     }
@@ -438,6 +459,25 @@ pub fn update_app_settings(db: &DbManager, patch: &AppSettingsPatch) -> AppResul
                 trimmed
             };
             upsert_json(tx, "aiSystemPrompt", &normalized, now)?;
+        }
+        if let Some(v) = patch.webdav_enabled {
+            upsert_json(tx, "webdavEnabled", &v, now)?;
+        }
+        if let Some(v) = &patch.webdav_url {
+            upsert_json(tx, "webdavUrl", &v.trim(), now)?;
+        }
+        if let Some(v) = &patch.webdav_username {
+            upsert_json(tx, "webdavUsername", &v.trim(), now)?;
+        }
+        if let Some(v) = &patch.webdav_password {
+            let protected = secret::encrypt_secret(v)?;
+            upsert_json(tx, "webdavPassword", &protected, now)?;
+        }
+        if let Some(v) = patch.webdav_sync_books {
+            upsert_json(tx, "webdavSyncBooks", &v, now)?;
+        }
+        if let Some(v) = patch.webdav_last_sync_at {
+            upsert_json(tx, "webdavLastSyncAt", &v.max(0), now)?;
         }
         get_app_settings_with_conn(tx)
     })

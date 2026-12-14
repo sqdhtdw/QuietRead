@@ -16,6 +16,11 @@ import { formatApiError } from "@/api/client";
 import { scanWatchFolder } from "@/api/provider";
 import { exportBackup, getAppInfo, importBackup, setBossKey } from "@/api/system";
 import { DEFAULT_EDGE_VOICES } from "@/api/tts";
+import {
+  WEBDAV_PRESETS,
+  syncWebdavNow,
+  testWebdavConnection,
+} from "@/api/webdav";
 import { providerStore } from "@/stores/provider";
 import { settingsStore } from "@/stores/settings";
 import { toastStore } from "@/stores/toast";
@@ -29,8 +34,9 @@ import {
   type TomatoBridgeMode,
   type TomatoOutputFormat,
   type TtsEngineId,
+  type WebDavPresetOption,
 } from "@/types";
-import { formatFileSize } from "@/utils/format";
+import { formatDateTime, formatFileSize } from "@/utils/format";
 
 const BOSS_KEY_PRESETS = ["Alt+Q", "Ctrl+Shift+H"] as const;
 const DAY_THEMES: { value: DayThemeId; label: string }[] = [
@@ -97,6 +103,14 @@ const aiTesting = ref(false);
 const aiNotice = ref<string | null>(null);
 const aiNoticeError = ref(false);
 
+const webdavUrlDraft = ref("");
+const webdavUsernameDraft = ref("");
+const webdavPasswordDraft = ref("");
+const webdavTesting = ref(false);
+const webdavSyncing = ref(false);
+const webdavNotice = ref<string | null>(null);
+const webdavNoticeError = ref(false);
+
 let opacityTimer: number | null = null;
 let pendingOpacity: number | null = null;
 
@@ -139,6 +153,9 @@ function syncBridgeDraftFromStore() {
   aiApiKeyDraft.value = s.data.aiApiKey || "";
   aiModelDraft.value = s.data.aiModel || "";
   aiSystemPromptDraft.value = s.data.aiSystemPrompt || DEFAULT_AI_SYSTEM_PROMPT;
+  webdavUrlDraft.value = s.data.webdavUrl || "";
+  webdavUsernameDraft.value = s.data.webdavUsername || "";
+  webdavPasswordDraft.value = s.data.webdavPassword || "";
 }
 
 async function pickWatchFolder() {
@@ -423,6 +440,102 @@ async function handleTestAiConnection() {
   }
 }
 
+async function saveWebDavDraft(silent = false): Promise<boolean> {
+  const nextUrl = webdavUrlDraft.value.trim();
+  const nextUser = webdavUsernameDraft.value.trim();
+  const nextPass = webdavPasswordDraft.value;
+  if (
+    nextUrl === s.data.webdavUrl &&
+    nextUser === s.data.webdavUsername &&
+    nextPass === s.data.webdavPassword
+  ) {
+    return true;
+  }
+  const saved = await settingsStore.patch(
+    {
+      webdavUrl: nextUrl,
+      webdavUsername: nextUser,
+      webdavPassword: nextPass,
+    },
+    silent,
+  );
+  if (saved) {
+    webdavUrlDraft.value = saved.webdavUrl;
+    webdavUsernameDraft.value = saved.webdavUsername;
+    webdavPasswordDraft.value = saved.webdavPassword;
+    return true;
+  }
+  return false;
+}
+
+function applyWebDavPreset(preset: WebDavPresetOption) {
+  webdavUrlDraft.value = preset.url;
+  webdavNotice.value = null;
+  webdavNoticeError.value = false;
+  void saveWebDavDraft();
+}
+
+async function handleTestWebDavConnection() {
+  if (webdavTesting.value || webdavSyncing.value) return;
+  webdavNotice.value = null;
+  webdavNoticeError.value = false;
+  const ok = await saveWebDavDraft(true);
+  if (!ok) {
+    webdavNotice.value = "WebDAV 服务器地址需以 http:// 或 https:// 开头";
+    webdavNoticeError.value = true;
+    return;
+  }
+  webdavTesting.value = true;
+  try {
+    const message = await testWebdavConnection();
+    webdavNotice.value = message;
+    webdavNoticeError.value = false;
+  } catch (err) {
+    webdavNotice.value = formatApiError(err, "WebDAV 连接测试失败");
+    webdavNoticeError.value = true;
+  } finally {
+    webdavTesting.value = false;
+  }
+}
+
+async function handleSyncWebDavNow() {
+  if (webdavSyncing.value || webdavTesting.value) return;
+  webdavNotice.value = null;
+  webdavNoticeError.value = false;
+  const ok = await saveWebDavDraft(true);
+  if (!ok) {
+    webdavNotice.value = "WebDAV 服务器地址需以 http:// 或 https:// 开头";
+    webdavNoticeError.value = true;
+    return;
+  }
+  webdavSyncing.value = true;
+  try {
+    const res = await syncWebdavNow(false);
+    settingsStore.syncWebDavLastSyncAt(res.syncedAt);
+    const details: string[] = [];
+    if (res.progressUpdated.length > 0) details.push(`更新 ${res.progressUpdated.length} 本进度`);
+    if (res.booksImported > 0) details.push(`拉取 ${res.booksImported} 本新书`);
+    if (res.booksUploaded > 0) details.push(`上传 ${res.booksUploaded} 本原书`);
+    const mergedItems =
+      res.bookmarksMerged + res.highlightsMerged + res.aiMessagesMerged + res.rulesMerged;
+    if (mergedItems > 0) details.push(`合并 ${mergedItems} 条标注/规则`);
+    if (res.statsMerged > 0) details.push(`合并 ${res.statsMerged} 天统计`);
+    if (details.length > 0) {
+      webdavNotice.value = `同步完成（${details.join("，")}）`;
+    } else if (res.uploadedSnapshot) {
+      webdavNotice.value = "同步完成，已推送本地最新状态至云端";
+    } else {
+      webdavNotice.value = "同步完成，云端与本地均已是最新状态";
+    }
+    webdavNoticeError.value = false;
+  } catch (err) {
+    webdavNotice.value = formatApiError(err, "WebDAV 同步失败");
+    webdavNoticeError.value = true;
+  } finally {
+    webdavSyncing.value = false;
+  }
+}
+
 function flushOpacity(explicit?: number) {
   if (opacityTimer !== null) {
     window.clearTimeout(opacityTimer);
@@ -630,6 +743,7 @@ watch(
     opdsNotice.value = null;
     ttsNotice.value = null;
     aiNotice.value = null;
+    webdavNotice.value = null;
     if (isOpen) {
       syncBossDraftFromStore();
       syncBridgeDraftFromStore();
@@ -642,6 +756,7 @@ watch(
       void saveOpdsDraft(true);
       void saveTtsCustomDraft(true);
       void saveAiDraft(true);
+      void saveWebDavDraft(true);
     }
   },
 );
@@ -1308,6 +1423,123 @@ onBeforeUnmount(() => {
           </p>
         </section>
 
+        <!-- WebDAV 云同步 -->
+        <section class="section">
+          <div class="section-head-row">
+            <h3 class="section-title">WebDAV 云同步</h3>
+            <div class="webdav-actions">
+              <button
+                type="button"
+                class="btn check-update-btn"
+                :disabled="webdavTesting || webdavSyncing"
+                @click="void handleTestWebDavConnection()"
+              >
+                <RefreshCw :size="13" :stroke-width="1.6" :class="{ 'is-spinning': webdavTesting }" />
+                <span>{{ webdavTesting ? "测试中…" : "测试连接" }}</span>
+              </button>
+              <button
+                type="button"
+                class="btn check-update-btn"
+                :disabled="webdavSyncing || webdavTesting"
+                @click="void handleSyncWebDavNow()"
+              >
+                <RefreshCw :size="13" :stroke-width="1.6" :class="{ 'is-spinning': webdavSyncing }" />
+                <span>{{ webdavSyncing ? "同步中…" : "立即同步" }}</span>
+              </button>
+            </div>
+          </div>
+
+          <div class="preset-row">
+            <span class="preset-label">快速填充：</span>
+            <button
+              v-for="preset in WEBDAV_PRESETS"
+              :key="preset.label"
+              type="button"
+              class="preset-chip"
+              :class="{ 'is-active': webdavUrlDraft.trim().replace(/\/+$/, '') === preset.url.replace(/\/+$/, '') }"
+              @click="applyWebDavPreset(preset)"
+            >
+              {{ preset.label }}
+            </button>
+          </div>
+
+          <div class="field-stack">
+            <label class="field-label" for="webdav-url">服务器地址</label>
+            <input
+              id="webdav-url"
+              v-model="webdavUrlDraft"
+              type="text"
+              class="text-input"
+              placeholder="https://webdav.123pan.cn/webdav"
+              @blur="void saveWebDavDraft()"
+              @keydown.enter.prevent="void saveWebDavDraft()"
+            />
+          </div>
+
+          <div class="field-grid-2">
+            <div class="field-stack">
+              <label class="field-label" for="webdav-username">账号</label>
+              <input
+                id="webdav-username"
+                v-model="webdavUsernameDraft"
+                type="text"
+                class="text-input"
+                placeholder="WebDAV 用户名或邮箱"
+                @blur="void saveWebDavDraft()"
+                @keydown.enter.prevent="void saveWebDavDraft()"
+              />
+            </div>
+            <div class="field-stack">
+              <label class="field-label" for="webdav-password">应用密码</label>
+              <input
+                id="webdav-password"
+                v-model="webdavPasswordDraft"
+                type="password"
+                class="text-input"
+                placeholder="DPAPI 加密存储，不上传云端"
+                @blur="void saveWebDavDraft()"
+                @keydown.enter.prevent="void saveWebDavDraft()"
+              />
+            </div>
+          </div>
+
+          <label class="setting-row is-clickable">
+            <span class="setting-label">启用自动同步（启动拉取、返回书架与退出前推送）</span>
+            <input
+              type="checkbox"
+              class="setting-check"
+              :checked="s.data.webdavEnabled"
+              @change="
+                settingsStore.patch({ webdavEnabled: ($event.target as HTMLInputElement).checked })
+              "
+            />
+          </label>
+
+          <label class="setting-row is-clickable">
+            <span class="setting-label">同步原书文件（小于 50 MiB 的 EPUB / TXT）</span>
+            <input
+              type="checkbox"
+              class="setting-check"
+              :checked="s.data.webdavSyncBooks"
+              @change="
+                settingsStore.patch({ webdavSyncBooks: ($event.target as HTMLInputElement).checked })
+              "
+            />
+          </label>
+
+          <div class="info-row">
+            <span class="info-key">最近同步时间</span>
+            <span class="info-val">{{ formatDateTime(s.data.webdavLastSyncAt) }}</span>
+          </div>
+
+          <p class="section-desc">
+            兼容 123云盘、坚果云及标准 WebDAV 服务，自动管理 /QuietRead/ 目录；云端仅同步进度、标注、对话、净化规则与统计，严禁上传任何密钥与本机路径。
+          </p>
+          <p v-if="webdavNotice" class="update-notice" :class="{ 'is-error': webdavNoticeError }">
+            {{ webdavNotice }}
+          </p>
+        </section>
+
         <!-- 数据备份与恢复 -->
         <section class="section">
           <h3 class="section-title">数据备份与恢复</h3>
@@ -1761,6 +1993,12 @@ onBeforeUnmount(() => {
 
 .section-head-row .section-title {
   margin: 0;
+}
+
+.webdav-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
 }
 
 .collapse-row {

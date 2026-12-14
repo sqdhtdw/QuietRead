@@ -9,6 +9,7 @@ pub mod startup_log;
 pub mod tray;
 pub mod tts;
 pub mod watcher;
+pub mod webdav;
 
 use crate::state::AppState;
 use tauri::{AppHandle, Manager};

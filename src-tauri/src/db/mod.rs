@@ -181,6 +181,45 @@ impl DbManager {
         collect_backup_summary(conn, dest_path, size_bytes)
     }
 
+    /// 写入或覆盖本地滚动备份（先清理并 VACUUM INTO 临时文件，再原子替换目标文件）
+    pub fn write_rolling_backup(&self, dest_path: &Path) -> AppResult<()> {
+        if dest_path.as_os_str().is_empty() {
+            return Err(AppError::InvalidArgument("备份路径不能为空".to_string()));
+        }
+        if dest_path == self.db_path {
+            return Err(AppError::InvalidArgument(
+                "备份路径不能与当前数据库文件相同".to_string(),
+            ));
+        }
+        if let Some(parent) = dest_path.parent() {
+            if !parent.as_os_str().is_empty() {
+                fs::create_dir_all(parent)?;
+            }
+        }
+
+        let tmp_path = sidecar_path(dest_path, ".tmp");
+        let tmp_str = tmp_path
+            .to_str()
+            .ok_or_else(|| AppError::InvalidArgument("备份临时路径编码无效".to_string()))?
+            .to_string();
+
+        self.with_write(|conn| {
+            // VACUUM INTO 在目标文件已存在时会报错，必须先清理残留临时文件
+            if tmp_path.exists() {
+                let _ = fs::remove_file(&tmp_path);
+            }
+            if let Err(err) = conn.execute("VACUUM INTO ?1;", rusqlite::params![tmp_str]) {
+                let _ = fs::remove_file(&tmp_path);
+                return Err(err.into());
+            }
+            if let Err(err) = replace_file(&tmp_path, dest_path) {
+                let _ = fs::remove_file(&tmp_path);
+                return Err(err.into());
+            }
+            Ok(())
+        })
+    }
+
     /// 校验并导入备份数据库，失败时自动从 .bak 回滚
     pub fn import_backup(&self, src_path: &Path) -> AppResult<BackupSummary> {
         if !src_path.is_file() {
@@ -329,16 +368,37 @@ fn sanitize_backup_file(path: &Path) -> AppResult<()> {
     {
         let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
         let conn = Connection::open_with_flags(path, flags)?;
-        // 移除外部下载器、OPDS 书库、自定义 TTS 与 AI 助手凭据，并通过 VACUUM 重写空闲页杜绝原始字节残留
+        // 移除外部下载器、OPDS 书库、自定义 TTS、AI 助手与 WebDAV 凭据，并通过 VACUUM 重写空闲页杜绝原始字节残留
         conn.execute_batch(
             "PRAGMA journal_mode = DELETE;
-             DELETE FROM app_settings WHERE key IN ('tomatoPassword', 'opdsPassword', 'ttsCustomKey', 'aiApiKey');
+             DELETE FROM app_settings WHERE key IN ('tomatoPassword', 'opdsPassword', 'ttsCustomKey', 'aiApiKey', 'webdavPassword');
              VACUUM;",
         )?;
     }
     let _ = fs::remove_file(sidecar_path(path, "-wal"));
     let _ = fs::remove_file(sidecar_path(path, "-shm"));
     let _ = fs::remove_file(sidecar_path(path, "-journal"));
+    Ok(())
+}
+
+/// 在当前连接或事务内写入同步删除墓碑（用于阻止跨设备同步复活已删条目）
+pub fn record_sync_tombstone(
+    conn: &Connection,
+    entity_type: &str,
+    entity_id: &str,
+    deleted_at: i64,
+) -> AppResult<()> {
+    let trimmed = entity_id.trim();
+    if trimmed.is_empty() {
+        return Ok(());
+    }
+    conn.execute(
+        "INSERT INTO sync_tombstones (entity_type, entity_id, deleted_at)
+         VALUES (?1, ?2, ?3)
+         ON CONFLICT(entity_type, entity_id) DO UPDATE SET
+             deleted_at = MAX(deleted_at, excluded.deleted_at);",
+        rusqlite::params![entity_type, trimmed, deleted_at],
+    )?;
     Ok(())
 }
 

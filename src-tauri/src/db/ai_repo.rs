@@ -107,11 +107,20 @@ pub fn clear_book_ai_messages(db: &DbManager, book_id: &str) -> AppResult<usize>
     if clean_book_id.is_empty() {
         return Err(AppError::InvalidArgument("书籍 ID 不能为空".to_string()));
     }
-    db.with_write(|conn| {
-        let affected = conn.execute(
+    let now = now_millis();
+    db.with_transaction(|tx| {
+        let ids: Vec<String> = {
+            let mut stmt = tx.prepare("SELECT id FROM book_ai_messages WHERE book_id = ?1;")?;
+            let rows = stmt.query_map(params![clean_book_id], |row| row.get::<_, String>(0))?;
+            rows.collect::<Result<Vec<_>, _>>()?
+        };
+        let affected = tx.execute(
             "DELETE FROM book_ai_messages WHERE book_id = ?1;",
             params![clean_book_id],
         )?;
+        for id in ids {
+            crate::db::record_sync_tombstone(tx, "ai_message", &id, now)?;
+        }
         Ok(affected)
     })
 }

@@ -492,6 +492,12 @@ pub struct AppSettings {
     pub ai_api_key: String,
     pub ai_model: String,
     pub ai_system_prompt: String,
+    pub webdav_enabled: bool,
+    pub webdav_url: String,
+    pub webdav_username: String,
+    pub webdav_password: String,
+    pub webdav_sync_books: bool,
+    pub webdav_last_sync_at: i64,
 }
 
 impl Default for AppSettings {
@@ -546,6 +552,12 @@ impl Default for AppSettings {
             ai_api_key: String::new(),
             ai_model: String::new(),
             ai_system_prompt: DEFAULT_AI_SYSTEM_PROMPT.to_string(),
+            webdav_enabled: false,
+            webdav_url: String::new(),
+            webdav_username: String::new(),
+            webdav_password: String::new(),
+            webdav_sync_books: false,
+            webdav_last_sync_at: 0,
         }
     }
 }
@@ -603,6 +615,12 @@ pub struct AppSettingsPatch {
     pub ai_api_key: Option<String>,
     pub ai_model: Option<String>,
     pub ai_system_prompt: Option<String>,
+    pub webdav_enabled: Option<bool>,
+    pub webdav_url: Option<String>,
+    pub webdav_username: Option<String>,
+    pub webdav_password: Option<String>,
+    pub webdav_sync_books: Option<bool>,
+    pub webdav_last_sync_at: Option<i64>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -666,4 +684,43 @@ pub struct WatchScanSummary {
     pub updated: usize,
     pub skipped: usize,
     pub failed: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct WebDavProgressUpdate {
+    pub book_id: String,
+    pub title: String,
+    pub chapter_index: i64,
+    pub scroll_ratio: f64,
+    pub anchor_snippet: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WebDavSyncSummary {
+    pub synced_at: i64,
+    pub books_matched: usize,
+    pub books_imported: usize,
+    pub books_uploaded: usize,
+    pub progress_updated: Vec<WebDavProgressUpdate>,
+    pub bookmarks_merged: usize,
+    pub highlights_merged: usize,
+    pub ai_messages_merged: usize,
+    pub rules_merged: usize,
+    pub stats_merged: usize,
+    pub remote_not_modified: bool,
+    pub uploaded_snapshot: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WebDavSyncCompletedEvent {
+    pub synced_at: i64,
+    pub silent: bool,
+    pub updated_progress_books: Vec<WebDavProgressUpdate>,
+    pub books_imported: usize,
+    pub annotations_updated_book_ids: Vec<String>,
+    pub rules_merged: usize,
+    pub stats_merged: usize,
 }

@@ -61,6 +61,12 @@ const DEFAULT_SETTINGS: AppSettings = {
   aiApiKey: "",
   aiModel: "",
   aiSystemPrompt: DEFAULT_AI_SYSTEM_PROMPT,
+  webdavEnabled: false,
+  webdavUrl: "",
+  webdavUsername: "",
+  webdavPassword: "",
+  webdavSyncBooks: false,
+  webdavLastSyncAt: 0,
 };
 
 const systemPrefersDark = ref(
@@ -237,6 +243,12 @@ function syncMiniWindowSize(width: number, height: number) {
   lastSaved.miniWindowHeight = height;
 }
 
+function syncWebDavLastSyncAt(timestampMs: number) {
+  const safe = Number.isFinite(timestampMs) ? Math.max(0, Math.round(timestampMs)) : 0;
+  state.data.webdavLastSyncAt = safe;
+  lastSaved.webdavLastSyncAt = safe;
+}
+
 function selectManualTheme(theme: ThemeId) {
   return patch({ theme, followSystemTheme: false });
 }
@@ -255,4 +267,5 @@ export const settingsStore = {
   ensureFontsLoaded,
   syncAlwaysOnTop,
   syncMiniWindowSize,
+  syncWebDavLastSyncAt,
 };

@@ -7,7 +7,7 @@
 ## 1. 项目定位与实测基准环境
 
 ### 1.1 产品定位
-- **项目名称**：QuietRead（当前版本：`1.2.0`）
+- **项目名称**：QuietRead（当前版本：`1.2.1`）
 - **目标平台**：Windows 10 / Windows 11（x86_64，WebView2）
 - **核心理念**：参考 **Typora** 与 **Apple Books**，打造安静、克制、高留白、低干扰的轻量级本地小说阅读器，让正文始终处于视觉绝对中心，同时兼顾大体积 TXT（数十 MB、上万章）与标准 EPUB 图文书的流畅阅读。
 - **数据原则**：本地优先、离线可读；个人书库、缓存与 SQLite 数据库仅存于本机应用数据目录，严禁上传或纳入 Git 版本控制（仅应用内更新按需请求 GitHub Releases 公开清单）。
@@ -228,7 +228,7 @@ com.quietread.app/
   - `db_path: PathBuf`
   - `write_conn: Mutex<Connection>`：所有写操作（导入入库、进度保存、书签/标签/净化规则/配置变更）通过 `with_write` / `with_transaction` 串行化，彻底消除多线程写锁冲突。
   - 轻量只读查询通过独立 `read_conn: Mutex<Connection>`（`SQLITE_OPEN_READ_ONLY`）执行；耗时后台任务（全文检索、后台重解析）在 `tokio::task::spawn_blocking` 内按需打开短期只读连接，充分利用 WAL 模式实现**读写并发互不阻塞**。
-- Schema 迁移：基于 `PRAGMA user_version` 在应用启动与备份恢复时于事务内顺序执行增量迁移（当前目标版本 `user_version = 3`：`v2` 为 `books` 表幂等新增 `external_source_key TEXT` 列及非空部分唯一索引 `idx_books_external_source_key`；`v3` 幂等新增 `book_highlights` 表及 `(book_id, chapter_index)` 索引、`daily_reading_stats` 表，并保持 `REQUIRED_TABLES` 为核心 8 表以兼容旧备份导入升级），并幂等写入内置默认净化规则与默认配置。
+- Schema 迁移：基于 `PRAGMA user_version` 在应用启动与备份恢复时于事务内顺序执行增量迁移（当前目标版本 `user_version = 5`：`v2` 为 `books` 表幂等新增 `external_source_key TEXT` 列及非空部分唯一索引 `idx_books_external_source_key`；`v3` 幂等新增 `book_highlights` 表及 `(book_id, chapter_index)` 索引、`daily_reading_stats` 表；`v4` 幂等新增 `book_ai_messages` 表；`v5` 幂等新增 `sync_tombstones` 删除墓碑表，并为 `bookmarks` 增补 `sync_id`/`updated_at`、为 `purify_rules` 增补 `sync_id` 以防跨设备自增主键冲突；并保持 `REQUIRED_TABLES` 为核心 8 表以兼容旧备份导入升级），并幂等写入内置默认净化规则与默认配置。
 
 ### 3.6 系统集成设计
 - **单实例与文件关联打开**：
@@ -462,7 +462,7 @@ QuietRead/
 
 ---
 
-## 6. SQLite 表结构设计（Schema v4）
+## 6. SQLite 表结构设计（Schema v5）
 
 时间字段统一采用 **UTC 毫秒 Unix 时间戳（`INTEGER`）**；布尔值采用 `INTEGER`（`0` / `1`）。
 
@@ -633,7 +633,20 @@ CREATE TABLE IF NOT EXISTS book_ai_messages (
 
 CREATE INDEX IF NOT EXISTS idx_book_ai_messages_book_created
     ON book_ai_messages (book_id, created_at);
+
+-- 12. 跨设备同步删除墓碑表（v5 新增，近 30 天内阻止已删书签/高亮/AI 对话/净化规则复活）
+CREATE TABLE IF NOT EXISTS sync_tombstones (
+    entity_type TEXT NOT NULL CHECK (entity_type IN ('bookmark', 'highlight', 'ai_message', 'purify_rule')),
+    entity_id   TEXT NOT NULL,
+    deleted_at  INTEGER NOT NULL,
+    PRIMARY KEY (entity_type, entity_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_sync_tombstones_deleted_at
+    ON sync_tombstones (deleted_at);
 ```
+
+> 注：Schema v5 同时为 `bookmarks` 幂等增补 `sync_id TEXT`（部分唯一索引）与 `updated_at INTEGER`，为 `purify_rules` 幂等增补 `sync_id TEXT`（内置规则采用固定哈希 ID），用于跨设备 WebDAV 同步按稳定 ID 合并而不影响本地自增主键 API。
 
 ### `app_settings` 默认键集合（反序列化映射为 `AppSettings`）
 | 键名 | 类型 | 默认值 | 说明 |
@@ -687,6 +700,12 @@ CREATE INDEX IF NOT EXISTS idx_book_ai_messages_book_created
 | `aiApiKey` | `string` | `""` | AI 接口 API Key（远程必填、回环地址可留空；Windows DPAPI `dpapi_hex:` 静态加密落盘，导出备份自动清除并 `VACUUM`） |
 | `aiModel` | `string` | `""` | AI 模型名称（用户自配，`reset_reader_settings` 保留） |
 | `aiSystemPrompt` | `string` | 内置克制阅读提示词 | AI 系统提示词（要求紧扣给定正文、不捏造未出现剧情、排版简洁；留空回退默认） |
+| `webdavEnabled` | `boolean` | `false` | 是否启用 WebDAV 轻量云同步（启动静默拉取、返回书架与退出前防抖推送，`reset_reader_settings` 保留） |
+| `webdavUrl` | `string` | `""` | WebDAV 服务器基础地址（兼容 123云盘 `https://webdav.123pan.cn/webdav`、坚果云 `https://dav.jianguoyun.com/dav/` 及标准服务，`reset_reader_settings` 保留） |
+| `webdavUsername` | `string` | `""` | WebDAV 登录账号（`reset_reader_settings` 保留） |
+| `webdavPassword` | `string` | `""` | WebDAV 应用密码（Windows DPAPI `dpapi_hex:` 静态加密落盘，导出备份与云端 `sync-state.json` 均严格清除/不上传，`reset_reader_settings` 保留） |
+| `webdavSyncBooks` | `boolean` | `false` | 开启后串行同步小于 `50 MiB` 的本地 EPUB/TXT 原书文件至 `/QuietRead/books/<hash>.<ext>`（`reset_reader_settings` 保留） |
+| `webdavLastSyncAt` | `number` | `0` | 最近一次 WebDAV 同步完成的 UTC 毫秒时间戳（`reset_reader_settings` 保留） |
 
 ---
 
@@ -729,6 +748,8 @@ pub struct CommandError {
 - `SystemFont { family: String, recommended: bool }`
 - `AppInfo { version: String, data_dir: String, db_size_bytes: u64, cache_size_bytes: u64 }`
 - `BackupSummary { path: String, size_bytes: u64, book_count: i64, bookmark_count: i64, tag_count: i64, rule_count: i64, exported_or_restored_at: i64 }`
+- `WebDavProgressUpdate { book_id, title, chapter_index, scroll_ratio, anchor_snippet }`
+- `WebDavSyncSummary { synced_at, books_matched, books_imported, books_uploaded, progress_updated: Vec<WebDavProgressUpdate>, bookmarks_merged, highlights_merged, ai_messages_merged, rules_merged, stats_merged, remote_not_modified, uploaded_snapshot }`
 
 ### 7.3 全部 Tauri Command 签名列表
 
@@ -942,6 +963,13 @@ pub fn ai_cancel_stream(state: State<'_, AppState>, request_id: String) -> bool;
 
 #[tauri::command]
 pub async fn test_ai_connection(state: State<'_, AppState>) -> Result<String, CommandError>;
+
+// WebDAV 轻量云同步（commands/webdav.rs）
+#[tauri::command]
+pub async fn test_webdav_connection(state: State<'_, AppState>) -> Result<String, CommandError>;
+
+#[tauri::command]
+pub async fn sync_webdav_now(app: AppHandle, state: State<'_, AppState>, silent: Option<bool>) -> Result<WebDavSyncSummary, CommandError>;
 ```
 
 ### 7.4 后端 → 前端事件约定
@@ -950,8 +978,9 @@ pub async fn test_ai_connection(state: State<'_, AppState>) -> Result<String, Co
 | `app://open-files` | `{ paths: string[] }` | 单实例拦截到二次启动传入的 `.txt` / `.epub` 文件路径 |
 | `app://import-progress` | `{ current: number, total: number, fileName: string, stage: "hashing" \| "normalizing" \| "indexing" \| "done" }` | 批量导入或大文件解析阶段进度上报 |
 | `app://tray-toggle-pin` | `{ alwaysOnTop: boolean }` | 用户从系统托盘菜单切换窗口置顶时同步 UI 图标 |
-| `app://library-updated` | `{ bookId: string, title: string, action: "imported" \| "updated" \| "up_to_date" \| "batch", totalChapters: number, source: "watch_folder" \| "watch_scan" \| "provider" }` | 监听目录或外部下载器完成入库/追更后通知刷新书架与当前阅读书籍 |
+| `app://library-updated` | `{ bookId: string, title: string, action: "imported" \| "updated" \| "up_to_date" \| "batch", totalChapters: number, source: "watch_folder" \| "watch_scan" \| "provider" \| "webdav" }` | 监听目录、外部下载器或 WebDAV 原书同步完成入库/追更后通知刷新书架与当前阅读书籍 |
 | `app://provider-job-updated` | `DownloadJob` | 本地串行下载队列任务排队、进度变化、导入或终态更新 |
+| `webdav://sync-completed` | `{ syncedAt: number, silent: boolean, updatedProgressBooks: WebDavProgressUpdate[], booksImported: number, annotationsUpdatedBookIds: string[], rulesMerged: number, statsMerged: number }` | WebDAV 双向同步完成后通知更新同步时间、刷新书架与标注，并在当前阅读书籍进度被远端更新时平滑定位与温和提示 |
 | `ai://stream-chunk` | `{ requestId: string, bookId: string, delta: string }` | AI 流式对话 SSE 增量内容片段推送 |
 | `ai://stream-done` | `{ requestId: string, bookId: string, canceled: boolean, message: BookAiMessage \| null }` | AI 流式对话正常完成或用户中止（如有非空片段则附持久化消息与停止标记） |
 | `ai://stream-error` | `{ requestId: string, bookId: string, message: string, partialMessage: BookAiMessage \| null }` | AI 流式对话请求失败、超时或接口返回错误（如有已生成非空片段则一并持久化返回） |

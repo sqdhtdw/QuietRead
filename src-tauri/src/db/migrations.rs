@@ -1,8 +1,9 @@
 use crate::error::AppResult;
 use crate::models::now_millis;
 use rusqlite::{params, Connection};
+use sha2::{Digest, Sha256};
 
-pub const CURRENT_SCHEMA_VERSION: i32 = 4;
+pub const CURRENT_SCHEMA_VERSION: i32 = 5;
 
 pub const REQUIRED_TABLES: &[&str] = &[
     "books",
@@ -237,11 +238,167 @@ pub fn run_migrations(conn: &mut Connection) -> AppResult<()> {
              CREATE INDEX IF NOT EXISTS idx_book_ai_messages_book_created
                  ON book_ai_messages (book_id, created_at);",
         )?;
+        tx.pragma_update(None, "user_version", 4)?;
+    }
+
+    if version < 5 {
+        tx.execute_batch(
+            "CREATE TABLE IF NOT EXISTS sync_tombstones (
+                 entity_type TEXT NOT NULL CHECK (entity_type IN ('bookmark', 'highlight', 'ai_message', 'purify_rule')),
+                 entity_id   TEXT NOT NULL,
+                 deleted_at  INTEGER NOT NULL,
+                 PRIMARY KEY (entity_type, entity_id)
+             );
+
+             CREATE INDEX IF NOT EXISTS idx_sync_tombstones_deleted_at
+                 ON sync_tombstones (deleted_at);",
+        )?;
+
+        if table_exists(&tx, "bookmarks")? {
+            if !column_exists(&tx, "bookmarks", "sync_id")? {
+                tx.execute_batch("ALTER TABLE bookmarks ADD COLUMN sync_id TEXT;")?;
+            }
+            if !column_exists(&tx, "bookmarks", "updated_at")? {
+                tx.execute_batch(
+                    "ALTER TABLE bookmarks ADD COLUMN updated_at INTEGER NOT NULL DEFAULT 0;",
+                )?;
+                tx.execute(
+                    "UPDATE bookmarks SET updated_at = created_at WHERE updated_at = 0;",
+                    [],
+                )?;
+            }
+            backfill_bookmark_sync_ids(&tx)?;
+            tx.execute_batch(
+                "CREATE UNIQUE INDEX IF NOT EXISTS idx_bookmarks_sync_id
+                 ON bookmarks (sync_id)
+                 WHERE sync_id IS NOT NULL;",
+            )?;
+        }
+
+        if table_exists(&tx, "purify_rules")? {
+            if !column_exists(&tx, "purify_rules", "sync_id")? {
+                tx.execute_batch("ALTER TABLE purify_rules ADD COLUMN sync_id TEXT;")?;
+            }
+            backfill_purify_rule_sync_ids(&tx)?;
+            tx.execute_batch(
+                "CREATE UNIQUE INDEX IF NOT EXISTS idx_purify_rules_sync_id
+                 ON purify_rules (sync_id)
+                 WHERE sync_id IS NOT NULL;",
+            )?;
+        }
+
         tx.pragma_update(None, "user_version", CURRENT_SCHEMA_VERSION)?;
     }
 
     tx.commit()?;
     Ok(())
+}
+
+pub fn builtin_purify_rule_sync_id(name: &str) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(b"builtin-purify:");
+    hasher.update(name.as_bytes());
+    let digest = hasher.finalize();
+    format!("builtin-{}", hex_prefix(&digest, 8))
+}
+
+fn hex_prefix(digest: &[u8], byte_len: usize) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(byte_len * 2);
+    for &b in digest.iter().take(byte_len) {
+        out.push(HEX[(b >> 4) as usize] as char);
+        out.push(HEX[(b & 0x0f) as usize] as char);
+    }
+    out
+}
+
+fn backfill_bookmark_sync_ids(conn: &Connection) -> AppResult<()> {
+    let rows: Vec<(i64, String, i64, i64, String)> = {
+        let mut stmt = conn.prepare(
+            "SELECT id, book_id, chapter_index, created_at, excerpt
+             FROM bookmarks
+             WHERE sync_id IS NULL OR sync_id = '';",
+        )?;
+        let iter = stmt.query_map([], |row| {
+            Ok((
+                row.get(0)?,
+                row.get(1)?,
+                row.get(2)?,
+                row.get(3)?,
+                row.get(4)?,
+            ))
+        })?;
+        iter.collect::<Result<Vec<_>, _>>()?
+    };
+    for (id, book_id, chapter_index, created_at, excerpt) in rows {
+        let mut hasher = Sha256::new();
+        hasher.update(b"bm-mig:");
+        hasher.update(id.to_le_bytes());
+        hasher.update(b":");
+        hasher.update(book_id.as_bytes());
+        hasher.update(b":");
+        hasher.update(chapter_index.to_le_bytes());
+        hasher.update(b":");
+        hasher.update(created_at.to_le_bytes());
+        hasher.update(b":");
+        hasher.update(excerpt.as_bytes());
+        let sync_id = hex_prefix(&hasher.finalize(), 12);
+        conn.execute(
+            "UPDATE bookmarks SET sync_id = ?1 WHERE id = ?2;",
+            params![sync_id, id],
+        )?;
+    }
+    Ok(())
+}
+
+fn backfill_purify_rule_sync_ids(conn: &Connection) -> AppResult<()> {
+    let rows: Vec<(i64, String, String, i64, i64)> = {
+        let mut stmt = conn.prepare(
+            "SELECT id, name, pattern, is_builtin, created_at
+             FROM purify_rules
+             WHERE sync_id IS NULL OR sync_id = '';",
+        )?;
+        let iter = stmt.query_map([], |row| {
+            Ok((
+                row.get(0)?,
+                row.get(1)?,
+                row.get(2)?,
+                row.get(3)?,
+                row.get(4)?,
+            ))
+        })?;
+        iter.collect::<Result<Vec<_>, _>>()?
+    };
+    for (id, name, pattern, is_builtin, created_at) in rows {
+        let sync_id = if is_builtin != 0 {
+            builtin_purify_rule_sync_id(&name)
+        } else {
+            let mut hasher = Sha256::new();
+            hasher.update(b"pr-mig:");
+            hasher.update(id.to_le_bytes());
+            hasher.update(b":");
+            hasher.update(name.as_bytes());
+            hasher.update(b":");
+            hasher.update(pattern.as_bytes());
+            hasher.update(b":");
+            hasher.update(created_at.to_le_bytes());
+            hex_prefix(&hasher.finalize(), 12)
+        };
+        conn.execute(
+            "UPDATE purify_rules SET sync_id = ?1 WHERE id = ?2;",
+            params![sync_id, id],
+        )?;
+    }
+    Ok(())
+}
+
+fn table_exists(conn: &Connection, table: &str) -> AppResult<bool> {
+    let count: i64 = conn.query_row(
+        "SELECT COUNT(1) FROM sqlite_master WHERE type = 'table' AND name = ?1;",
+        params![table],
+        |row| row.get(0),
+    )?;
+    Ok(count > 0)
 }
 
 fn column_exists(conn: &Connection, table: &str, column: &str) -> AppResult<bool> {

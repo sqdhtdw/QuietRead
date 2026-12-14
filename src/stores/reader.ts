@@ -25,6 +25,7 @@ import type {
   ChapterMeta,
   HighlightColor,
   ReadingProgress,
+  WebDavProgressUpdate,
   ZhConvertMode,
 } from "@/types";
 import { settingsStore } from "./settings";
@@ -391,15 +392,17 @@ async function reloadCurrentBook(): Promise<void> {
     const zhMode = detail.zhConvertOverride ?? settingsStore.state.data.zhConvert;
     const total = detail.summary.totalChapters;
     const targetIdx = total > 0 ? Math.min(Math.max(0, progress.chapterIndex), total - 1) : 0;
-    const [chapters, content, highlights] = await Promise.all([
+    const [chapters, content, bookmarks, highlights] = await Promise.all([
       getChapters(bookId, zhMode),
       total > 0 ? getChapterContent(bookId, targetIdx, zhMode) : Promise.resolve(null),
+      listBookmarks(bookId),
       listBookHighlights(bookId),
     ]);
     if (seq !== loadSeq || state.book?.summary.id !== bookId) return;
     state.chapters = chapters;
     state.chapter = content;
     state.chapterRenderSeq += 1;
+    state.bookmarks = bookmarks;
     state.highlights = highlights;
     state.chapterIndex = targetIdx;
     state.scrollRatio = progress.scrollRatio;
@@ -419,6 +422,86 @@ async function reloadCurrentBook(): Promise<void> {
     if (seq === loadSeq) {
       state.chapterLoading = false;
     }
+  }
+}
+
+/** 将 WebDAV 远端更新的阅读进度平滑应用到当前正在阅读的书籍（不反向写回覆盖远端时间戳） */
+async function applyRemoteProgressUpdate(update: WebDavProgressUpdate): Promise<boolean> {
+  const book = state.book;
+  if (!book || book.summary.id !== update.bookId) return false;
+  const total = book.summary.totalChapters;
+  if (total <= 0) return false;
+
+  const bookId = book.summary.id;
+  const targetIdx = Math.min(Math.max(0, update.chapterIndex), total - 1);
+  const targetRatio = Number.isFinite(update.scrollRatio)
+    ? Math.min(1, Math.max(0, update.scrollRatio))
+    : 0;
+  const targetSnippet = update.anchorSnippet ?? "";
+  const zhMode = effectiveZhMode();
+
+  const [bookmarks, highlights] = await Promise.all([
+    listBookmarks(bookId).catch(() => state.bookmarks),
+    listBookHighlights(bookId).catch(() => state.highlights),
+  ]);
+  if (state.book?.summary.id !== bookId) return false;
+  state.bookmarks = bookmarks;
+  state.highlights = highlights;
+
+  if (state.chapter && state.chapter.bookId === bookId && state.chapterIndex === targetIdx) {
+    state.scrollRatio = targetRatio;
+    state.readPercent = computeReadPercent(targetIdx, targetRatio, total);
+    state.restoreRequest = {
+      token: ++restoreToken,
+      anchorId: null,
+      anchorSnippet: targetSnippet,
+      scrollRatio: targetRatio,
+    };
+    return true;
+  }
+
+  const seq = ++loadSeq;
+  clearPrefetch();
+  state.chapterLoading = true;
+  try {
+    const content = await getChapterContent(bookId, targetIdx, zhMode);
+    if (seq !== loadSeq || state.book?.summary.id !== bookId) return false;
+    state.chapter = content;
+    state.chapterRenderSeq += 1;
+    state.chapterIndex = targetIdx;
+    state.scrollRatio = targetRatio;
+    state.readPercent = computeReadPercent(targetIdx, targetRatio, total);
+    state.restoreRequest = {
+      token: ++restoreToken,
+      anchorId: null,
+      anchorSnippet: targetSnippet,
+      scrollRatio: targetRatio,
+    };
+    schedulePrefetchNext(bookId, targetIdx, total);
+    return true;
+  } catch {
+    return false;
+  } finally {
+    if (seq === loadSeq) {
+      state.chapterLoading = false;
+    }
+  }
+}
+
+async function refreshCurrentAnnotations(): Promise<void> {
+  const bookId = state.book?.summary.id;
+  if (!bookId) return;
+  try {
+    const [bookmarks, highlights] = await Promise.all([
+      listBookmarks(bookId),
+      listBookHighlights(bookId),
+    ]);
+    if (state.book?.summary.id === bookId) {
+      state.bookmarks = bookmarks;
+      state.highlights = highlights;
+    }
+  } catch {
+    // 后台静默刷新失败不打扰阅读
   }
 }
 
@@ -545,6 +628,8 @@ export const readerStore = {
   goToChapter,
   reloadForZhConvert,
   reloadCurrentBook,
+  applyRemoteProgressUpdate,
+  refreshCurrentAnnotations,
   followEpubHref,
   updateLiveScroll,
   persistProgress,
