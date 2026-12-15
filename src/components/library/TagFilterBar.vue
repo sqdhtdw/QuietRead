@@ -134,13 +134,13 @@ onBeforeUnmount(() => {
 <template>
   <div class="filter-bar">
     <div class="filter-scroll">
-      <div class="filter-group" role="tablist" aria-label="阅读状态筛选">
+      <div class="segmented-control" role="tablist" aria-label="阅读状态筛选">
         <button
           v-for="opt in STATUS_OPTIONS"
           :key="opt.value"
           type="button"
           role="tab"
-          class="filter-chip"
+          class="segmented-item"
           :class="{ 'is-active': status === opt.value }"
           :aria-selected="status === opt.value"
           @click="selectStatus(opt.value)"
@@ -197,7 +197,7 @@ onBeforeUnmount(() => {
           aria-label="新建标签"
           @click="startCreate"
         >
-          <Plus :size="13" :stroke-width="1.7" />
+          <Plus :size="12.5" :stroke-width="1.7" />
           <span>标签</span>
         </button>
       </div>
@@ -224,48 +224,50 @@ onBeforeUnmount(() => {
         @click="emit('toggleBatch')"
       >
         <CheckSquare :size="13" :stroke-width="1.6" />
-        <span>{{ batchMode ? "完成整理" : "批量整理" }}</span>
+        <span>{{ batchMode ? "完成整理" : "整理" }}</span>
       </button>
 
       <div class="view-switch" role="group" aria-label="视图切换">
         <button
           type="button"
-          class="icon-btn view-btn"
+          class="view-btn"
           :class="{ 'is-active': viewMode === 'grid' }"
           title="网格视图"
           aria-label="网格视图"
           @click="emit('update:viewMode', 'grid')"
         >
-          <LayoutGrid :size="15" :stroke-width="1.6" />
+          <LayoutGrid :size="14" :stroke-width="1.6" />
         </button>
         <button
           type="button"
-          class="icon-btn view-btn"
+          class="view-btn"
           :class="{ 'is-active': viewMode === 'list' }"
           title="列表视图"
           aria-label="列表视图"
           @click="emit('update:viewMode', 'list')"
         >
-          <List :size="15" :stroke-width="1.6" />
+          <List :size="14" :stroke-width="1.6" />
         </button>
       </div>
     </div>
 
-    <div
-      v-if="tagMenu"
-      class="tag-menu"
-      :style="{ left: `${tagMenu.x}px`, top: `${tagMenu.y}px` }"
-      @click.stop
-    >
-      <button type="button" class="tag-menu-item" @click="startRename(tagMenu.tag)">
-        <Pencil :size="13" :stroke-width="1.6" />
-        <span>重命名</span>
-      </button>
-      <button type="button" class="tag-menu-item is-danger" @click="handleDeleteTag(tagMenu.tag)">
-        <Trash2 :size="13" :stroke-width="1.6" />
-        <span>删除标签</span>
-      </button>
-    </div>
+    <Teleport to="body">
+      <div
+        v-if="tagMenu"
+        class="tag-menu"
+        :style="{ left: `${tagMenu.x}px`, top: `${tagMenu.y}px` }"
+        @click.stop
+      >
+        <button type="button" class="tag-menu-item" @click="startRename(tagMenu.tag)">
+          <Pencil :size="13" :stroke-width="1.6" />
+          <span>重命名</span>
+        </button>
+        <button type="button" class="tag-menu-item is-danger" @click="handleDeleteTag(tagMenu.tag)">
+          <Trash2 :size="13" :stroke-width="1.6" />
+          <span>删除标签</span>
+        </button>
+      </div>
+    </Teleport>
   </div>
 </template>
 
@@ -274,10 +276,9 @@ onBeforeUnmount(() => {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 16px;
-  padding: 12px 32px;
-  border-bottom: 1px solid var(--border-subtle);
-  background-color: var(--bg-page);
+  gap: 14px;
+  padding: 4px 32px 9px;
+  background-color: transparent;
   flex-shrink: 0;
 }
 
@@ -294,10 +295,49 @@ onBeforeUnmount(() => {
   display: none;
 }
 
+/* iOS Segmented Control 胶囊分段器 */
+.segmented-control {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border-radius: var(--radius-pill);
+  background-color: var(--bg-surface);
+  flex-shrink: 0;
+}
+
+.segmented-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 24px;
+  padding: 0 11px;
+  border-radius: var(--radius-pill);
+  font-size: 12px;
+  font-weight: 450;
+  color: var(--text-secondary);
+  white-space: nowrap;
+  transition:
+    background-color var(--transition-fast),
+    color var(--transition-fast),
+    box-shadow var(--transition-fast);
+}
+
+.segmented-item:hover {
+  color: var(--text-primary);
+}
+
+.segmented-item.is-active {
+  background-color: var(--bg-elevated);
+  color: var(--text-primary);
+  font-weight: 600;
+  box-shadow: var(--shadow-segment);
+}
+
 .filter-group {
   display: flex;
   align-items: center;
-  gap: 4px;
+  gap: 5px;
   flex-shrink: 0;
 }
 
@@ -312,12 +352,16 @@ onBeforeUnmount(() => {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  height: 26px;
-  padding: 0 10px;
-  border-radius: var(--radius-sm);
-  font-size: 12.5px;
+  height: 25px;
+  padding: 0 11px;
+  border-radius: var(--radius-pill);
+  border: 1px solid transparent;
+  font-size: 12px;
   color: var(--text-secondary);
-  transition: background-color var(--transition-fast), color var(--transition-fast);
+  transition:
+    background-color var(--transition-fast),
+    color var(--transition-fast),
+    border-color var(--transition-fast);
 }
 
 .filter-chip:hover {
@@ -326,66 +370,73 @@ onBeforeUnmount(() => {
 }
 
 .filter-chip.is-active {
-  background-color: var(--bg-active);
-  color: var(--text-primary);
+  background-color: var(--accent-soft);
+  border-color: rgba(0, 122, 255, 0.2);
+  color: var(--accent);
   font-weight: 500;
 }
 
 .chip-count {
   font-size: 11px;
   color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.filter-chip.is-active .chip-count {
+  color: var(--accent);
+  opacity: 0.85;
 }
 
 .filter-add-btn {
   display: inline-flex;
   align-items: center;
   gap: 3px;
-  height: 26px;
-  padding: 0 8px;
-  border-radius: var(--radius-sm);
+  height: 25px;
+  padding: 0 9px;
+  border-radius: var(--radius-pill);
   border: 1px dashed var(--border-strong);
-  font-size: 12px;
+  font-size: 11.5px;
   color: var(--text-muted);
-  transition: color var(--transition-fast), border-color var(--transition-fast);
+  transition:
+    color var(--transition-fast),
+    border-color var(--transition-fast),
+    background-color var(--transition-fast);
 }
 
 .filter-add-btn:hover {
-  color: var(--text-primary);
+  color: var(--accent);
   border-color: var(--accent);
+  background-color: var(--accent-soft);
 }
 
 .tag-inline-input {
-  width: 92px;
-  height: 26px;
-  padding: 0 8px;
-  border-radius: var(--radius-sm);
+  width: 96px;
+  height: 25px;
+  padding: 0 10px;
+  border-radius: var(--radius-pill);
   border: 1px solid var(--accent);
   background-color: var(--bg-elevated);
-  font-size: 12.5px;
+  font-size: 12px;
   color: var(--text-primary);
 }
 
 .filter-controls {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
   flex-shrink: 0;
 }
 
-.book-total {
-  font-size: 12px;
-  color: var(--text-muted);
-}
-
 .sort-select {
-  height: 26px;
-  padding: 0 8px;
-  border-radius: var(--radius-sm);
+  height: 28px;
+  padding: 0 10px;
+  border-radius: var(--radius-pill);
   border: 1px solid var(--border-subtle);
-  background-color: var(--bg-page);
+  background-color: var(--bg-elevated);
   color: var(--text-secondary);
   font-size: 12px;
   cursor: pointer;
+  transition: border-color var(--transition-fast), color var(--transition-fast);
 }
 
 .sort-select:hover {
@@ -397,15 +448,17 @@ onBeforeUnmount(() => {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  height: 26px;
-  padding: 0 9px;
-  border-radius: var(--radius-sm);
+  height: 28px;
+  padding: 0 11px;
+  border-radius: var(--radius-pill);
   border: 1px solid var(--border-subtle);
-  background-color: var(--bg-page);
+  background-color: var(--bg-elevated);
   color: var(--text-secondary);
   font-size: 12px;
   white-space: nowrap;
-  transition: border-color var(--transition-fast), background-color var(--transition-fast),
+  transition:
+    border-color var(--transition-fast),
+    background-color var(--transition-fast),
     color var(--transition-fast);
 }
 
@@ -415,9 +468,9 @@ onBeforeUnmount(() => {
 }
 
 .batch-toggle-btn.is-active {
-  border-color: var(--accent);
-  background-color: var(--bg-active);
-  color: var(--text-primary);
+  border-color: transparent;
+  background-color: var(--accent);
+  color: var(--accent-contrast);
   font-weight: 500;
 }
 
@@ -425,22 +478,47 @@ onBeforeUnmount(() => {
   display: inline-flex;
   align-items: center;
   gap: 2px;
+  padding: 2px;
+  border-radius: var(--radius-pill);
+  background-color: var(--bg-surface);
 }
 
 .view-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   width: 26px;
-  height: 26px;
+  height: 24px;
+  border-radius: var(--radius-pill);
+  color: var(--text-secondary);
+  transition:
+    background-color var(--transition-fast),
+    color var(--transition-fast),
+    box-shadow var(--transition-fast);
+}
+
+.view-btn:hover {
+  color: var(--text-primary);
+}
+
+.view-btn.is-active {
+  background-color: var(--bg-elevated);
+  color: var(--text-primary);
+  box-shadow: var(--shadow-segment);
 }
 
 .tag-menu {
   position: fixed;
-  z-index: 60;
-  width: 124px;
-  padding: 4px;
+  z-index: var(--z-context-menu);
+  width: 132px;
+  padding: 5px;
   border-radius: var(--radius-md);
-  border: 1px solid var(--border-strong);
-  background-color: var(--bg-elevated);
-  box-shadow: var(--shadow-subtle);
+  border: 1px solid var(--glass-border);
+  background-color: var(--glass-bg-elevated);
+  backdrop-filter: var(--glass-filter);
+  -webkit-backdrop-filter: var(--glass-filter);
+  box-shadow: var(--shadow-float), var(--glass-inner-border);
+  overflow: hidden;
 }
 
 .tag-menu-item {
@@ -449,18 +527,25 @@ onBeforeUnmount(() => {
   gap: 8px;
   width: 100%;
   height: 30px;
-  padding: 0 8px;
-  border-radius: var(--radius-sm);
+  padding: 0 9px;
+  border-radius: var(--radius-xs);
   font-size: 12.5px;
   color: var(--text-primary);
   text-align: left;
+  transition: background-color var(--transition-fast), color var(--transition-fast);
 }
 
 .tag-menu-item:hover {
-  background-color: var(--bg-hover);
+  background-color: var(--accent);
+  color: var(--accent-contrast);
 }
 
 .tag-menu-item.is-danger {
   color: var(--danger);
+}
+
+.tag-menu-item.is-danger:hover {
+  background-color: var(--danger);
+  color: #ffffff;
 }
 </style>

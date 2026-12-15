@@ -113,13 +113,16 @@ const autoFlipWidth = computed(
 <style scoped>
 .status-bar {
   position: relative;
+  z-index: var(--z-reader-chrome);
   display: flex;
   align-items: center;
   gap: 16px;
-  height: 28px;
-  padding: 0 16px;
-  border-top: 1px solid var(--border-subtle);
-  background-color: var(--bg-page);
+  height: 32px;
+  padding: 0 18px;
+  border-top: 1px solid var(--glass-border);
+  background-color: var(--glass-bg-reader);
+  backdrop-filter: var(--glass-filter);
+  -webkit-backdrop-filter: var(--glass-filter);
   color: var(--text-muted);
   font-size: 11.5px;
   flex-shrink: 0;
@@ -129,7 +132,7 @@ const autoFlipWidth = computed(
   position: absolute;
   left: 0;
   top: -1px;
-  height: 1.5px;
+  height: 2px;
   background-color: var(--accent);
   pointer-events: none;
 }
@@ -145,10 +148,11 @@ const autoFlipWidth = computed(
   display: inline-flex;
   align-items: center;
   gap: 2px;
-  height: 22px;
-  padding: 0 6px;
-  border-radius: 3px;
+  height: 23px;
+  padding: 0 8px;
+  border-radius: var(--radius-pill);
   color: var(--text-secondary);
+  transition: background-color var(--transition-fast), color var(--transition-fast);
 }
 
 .status-btn:hover:not(:disabled) {
@@ -163,13 +167,15 @@ const autoFlipWidth = computed(
 
 .status-track {
   flex: 1;
-  height: 2px;
-  background-color: var(--border-subtle);
+  height: 3px;
+  border-radius: var(--radius-pill);
+  background-color: var(--bg-surface);
   overflow: hidden;
 }
 
 .status-fill {
   height: 100%;
+  border-radius: var(--radius-pill);
   background-color: var(--accent);
 }
 
@@ -183,11 +189,12 @@ const autoFlipWidth = computed(
 
 .status-mini-btn {
   margin-left: 8px;
-  padding: 0 4px;
+  padding: 0 6px;
 }
 
 .status-auto {
   color: var(--accent);
+  font-weight: 500;
 }
 
 .status-dot {

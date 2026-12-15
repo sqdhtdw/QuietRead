@@ -50,32 +50,35 @@ const emit = defineEmits<{
 .drawer-layer {
   position: fixed;
   inset: var(--titlebar-height) 0 0 0;
-  z-index: 40;
+  z-index: var(--z-drawer);
   display: flex;
   background-color: var(--backdrop-dim);
 }
 
 .drawer-panel {
   position: absolute;
-  top: 0;
-  bottom: 0;
+  top: 8px;
+  bottom: 8px;
   max-width: 88vw;
   display: flex;
   flex-direction: column;
-  background-color: var(--bg-elevated);
+  border-radius: var(--radius-lg);
+  border: 1px solid var(--glass-border);
+  background-color: var(--glass-bg-elevated);
+  backdrop-filter: var(--glass-filter);
+  -webkit-backdrop-filter: var(--glass-filter);
   color: var(--text-primary);
-  box-shadow: var(--shadow-subtle);
+  box-shadow: var(--shadow-modal), var(--glass-inner-border);
+  overflow: hidden;
   will-change: transform;
 }
 
 .drawer-panel.is-right {
-  right: 0;
-  border-left: 1px solid var(--border-subtle);
+  right: 8px;
 }
 
 .drawer-panel.is-left {
-  left: 0;
-  border-right: 1px solid var(--border-subtle);
+  left: 8px;
 }
 
 .drawer-header {
@@ -83,24 +86,24 @@ const emit = defineEmits<{
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  height: 44px;
-  padding: 0 10px 0 16px;
+  height: 46px;
+  padding: 0 12px 0 16px;
   border-bottom: 1px solid var(--border-subtle);
   flex-shrink: 0;
 }
 
 .drawer-title {
   margin: 0;
-  font-size: 13px;
-  font-weight: 500;
-  letter-spacing: 0.02em;
+  font-size: 13.5px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
   color: var(--text-primary);
 }
 
 .drawer-header-extra {
   display: flex;
   align-items: center;
-  gap: 2px;
+  gap: 4px;
 }
 
 .drawer-body {

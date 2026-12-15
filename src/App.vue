@@ -317,7 +317,7 @@ onBeforeUnmount(() => {
 .drop-overlay {
   position: fixed;
   inset: var(--titlebar-height) 0 0 0;
-  z-index: 75;
+  z-index: var(--z-drop-overlay);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -329,15 +329,18 @@ onBeforeUnmount(() => {
 .drop-box {
   width: 100%;
   height: 100%;
-  border: 1px dashed var(--accent);
-  border-radius: var(--radius-md);
-  background-color: var(--bg-elevated);
-  opacity: 0.96;
+  border: 1.5px dashed var(--accent);
+  border-radius: var(--radius-lg);
+  background-color: var(--glass-bg-elevated);
+  backdrop-filter: var(--glass-filter);
+  -webkit-backdrop-filter: var(--glass-filter);
+  box-shadow: var(--shadow-modal), var(--glass-inner-border);
+  overflow: hidden;
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 8px;
+  gap: 10px;
   color: var(--text-primary);
 }
 

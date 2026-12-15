@@ -165,14 +165,23 @@ onBeforeUnmount(() => {
 
 <style scoped>
 .batch-bar {
+  position: fixed;
+  left: 50%;
+  bottom: 18px;
+  transform: translateX(-50%);
+  z-index: var(--z-reader-chrome);
+  width: min(920px, calc(100vw - 48px));
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  padding: 10px 32px;
-  border-top: 1px solid var(--border-strong);
-  background-color: var(--bg-elevated);
-  flex-shrink: 0;
+  padding: 10px 16px;
+  border-radius: var(--radius-lg);
+  border: 1px solid var(--glass-border);
+  background-color: var(--glass-bg-elevated);
+  backdrop-filter: var(--glass-filter);
+  -webkit-backdrop-filter: var(--glass-filter);
+  box-shadow: var(--shadow-float), var(--glass-inner-border);
 }
 
 .batch-left {
@@ -184,7 +193,7 @@ onBeforeUnmount(() => {
 
 .batch-count {
   font-size: 12.5px;
-  font-weight: 500;
+  font-weight: 600;
   color: var(--text-primary);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
@@ -192,6 +201,7 @@ onBeforeUnmount(() => {
 
 .batch-link {
   font-size: 12px;
+  font-weight: 500;
   color: var(--accent);
   white-space: nowrap;
 }
@@ -216,13 +226,14 @@ onBeforeUnmount(() => {
 .batch-actions {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 7px;
   flex-shrink: 0;
 }
 
 .batch-btn {
   height: 28px;
-  padding: 0 10px;
+  padding: 0 11px;
+  border-radius: var(--radius-pill);
   font-size: 12px;
 }
 
@@ -237,6 +248,7 @@ onBeforeUnmount(() => {
 .batch-close {
   width: 28px;
   height: 28px;
+  border-radius: var(--radius-pill);
 }
 
 .popover-anchor {
@@ -246,16 +258,18 @@ onBeforeUnmount(() => {
 .group-popover {
   position: absolute;
   right: 0;
-  bottom: calc(100% + 6px);
-  z-index: 65;
-  width: 210px;
+  bottom: calc(100% + 10px);
+  z-index: var(--z-context-menu);
+  width: 216px;
   max-height: 260px;
   overflow-y: auto;
-  padding: 4px;
+  padding: 5px;
   border-radius: var(--radius-md);
-  border: 1px solid var(--border-strong);
-  background-color: var(--bg-elevated);
-  box-shadow: var(--shadow-subtle);
+  border: 1px solid var(--glass-border);
+  background-color: var(--glass-bg-elevated);
+  backdrop-filter: var(--glass-filter);
+  -webkit-backdrop-filter: var(--glass-filter);
+  box-shadow: var(--shadow-float), var(--glass-inner-border);
 }
 
 .popover-item {
@@ -265,15 +279,22 @@ onBeforeUnmount(() => {
   gap: 8px;
   width: 100%;
   height: 30px;
-  padding: 0 9px;
-  border-radius: var(--radius-sm);
+  padding: 0 10px;
+  border-radius: var(--radius-xs);
   font-size: 12.5px;
   color: var(--text-primary);
   text-align: left;
+  transition: background-color var(--transition-fast), color var(--transition-fast);
 }
 
 .popover-item:hover {
-  background-color: var(--bg-hover);
+  background-color: var(--accent);
+  color: var(--accent-contrast);
+}
+
+.popover-item:hover .popover-count {
+  color: var(--accent-contrast);
+  opacity: 0.85;
 }
 
 .popover-count {
@@ -299,7 +320,7 @@ onBeforeUnmount(() => {
   flex: 1;
   min-width: 0;
   height: 26px;
-  padding: 0 7px;
+  padding: 0 8px;
   border-radius: var(--radius-sm);
   border: 1px solid var(--border-subtle);
   background-color: var(--bg-page);
@@ -308,7 +329,7 @@ onBeforeUnmount(() => {
 }
 
 .popover-input:focus {
-  border-color: var(--border-strong);
+  border-color: var(--accent);
 }
 
 .popover-add-btn {

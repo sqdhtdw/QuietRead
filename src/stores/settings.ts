@@ -145,6 +145,7 @@ function initSystemThemeListener() {
 export function applySettingsToDom(settings: AppSettings) {
   const root = document.documentElement;
   root.setAttribute("data-theme", resolveEffectiveTheme(settings));
+  root.classList.toggle("is-window-translucent", (settings.windowOpacity ?? 1) < 0.999);
   root.style.setProperty("--reader-font-family", formatFontFamily(settings.fontFamily));
   root.style.setProperty("--reader-font-size", `${settings.fontSize}px`);
   root.style.setProperty("--reader-font-weight", String(settings.fontWeight));
@@ -204,8 +205,10 @@ async function applyOpacity(value: number) {
     const applied = await setWindowOpacity(value);
     state.data.windowOpacity = applied;
     lastSaved.windowOpacity = applied;
+    applySettingsToDom(state.data);
   } catch (err) {
     state.data.windowOpacity = lastSaved.windowOpacity;
+    applySettingsToDom(state.data);
     toastStore.error(formatApiError(err, "调整窗口透明度失败"));
   }
 }

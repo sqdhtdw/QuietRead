@@ -6,6 +6,7 @@ import { BookOpen, Copy, Minus, Square, X } from "lucide-vue-next";
 defineProps<{
   title?: string;
   subtle?: boolean;
+  glass?: boolean;
 }>();
 
 function getSafeCurrentWindow() {
@@ -75,7 +76,11 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <header class="titlebar" :class="{ 'is-subtle': subtle }" data-tauri-drag-region>
+  <header
+    class="titlebar"
+    :class="{ 'is-subtle': subtle, 'is-glass': glass }"
+    data-tauri-drag-region
+  >
     <div class="titlebar-left" data-tauri-drag-region>
       <slot name="left">
         <div class="titlebar-brand" data-tauri-drag-region>
@@ -134,11 +139,16 @@ onBeforeUnmount(() => {
   justify-content: space-between;
   gap: 12px;
   height: var(--titlebar-height);
-  padding-left: 14px;
+  padding-left: 16px;
   border-bottom: 1px solid var(--border-subtle);
   background-color: var(--bg-page);
   flex-shrink: 0;
   user-select: none;
+}
+
+.titlebar.is-glass {
+  background-color: transparent;
+  border-bottom-color: transparent;
 }
 
 .titlebar.is-subtle {
@@ -173,9 +183,9 @@ onBeforeUnmount(() => {
 .titlebar-tools {
   display: flex;
   align-items: center;
-  gap: 4px;
+  gap: 6px;
   height: 100%;
-  padding-right: 6px;
+  padding-right: 8px;
 }
 
 .titlebar-brand {
@@ -183,9 +193,9 @@ onBeforeUnmount(() => {
   align-items: center;
   gap: 8px;
   color: var(--text-primary);
-  font-size: 13px;
-  font-weight: 500;
-  letter-spacing: 0.03em;
+  font-size: 13.5px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
 }
 
 .titlebar-name {
@@ -203,7 +213,7 @@ onBeforeUnmount(() => {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 42px;
+  width: 44px;
   height: 100%;
   color: var(--text-secondary);
   transition: background-color var(--transition-fast), color var(--transition-fast);
@@ -216,6 +226,6 @@ onBeforeUnmount(() => {
 
 .win-btn-close:hover {
   background-color: var(--danger);
-  color: #faf9f6;
+  color: #ffffff;
 }
 </style>

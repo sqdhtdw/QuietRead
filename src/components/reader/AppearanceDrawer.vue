@@ -17,10 +17,10 @@ const emit = defineEmits<{
 const s = settingsStore.state;
 
 const THEMES: { id: ThemeId; label: string; bg: string; fg: string; border: string }[] = [
-  { id: "paper", label: "素白", bg: "#faf9f6", fg: "#262626", border: "#ddd8ce" },
-  { id: "sepia", label: "羊皮", bg: "#f4ecd8", fg: "#3a3124", border: "#d6c8a8" },
-  { id: "sage", label: "护眼", bg: "#e7efe6", fg: "#283329", border: "#c3d2c2" },
-  { id: "ink", label: "墨夜", bg: "#1c1d1f", fg: "#c9cdd1", border: "#373a40" },
+  { id: "paper", label: "素白", bg: "#fbfbfa", fg: "#1d1d1f", border: "rgba(0, 0, 0, 0.12)" },
+  { id: "sepia", label: "羊皮", bg: "#f4ecd8", fg: "#3a3124", border: "rgba(110, 88, 56, 0.22)" },
+  { id: "sage", label: "护眼", bg: "#e7efe6", fg: "#243126", border: "rgba(46, 74, 52, 0.2)" },
+  { id: "ink", label: "墨夜", bg: "#1e1e20", fg: "#f5f5f7", border: "rgba(255, 255, 255, 0.16)" },
 ];
 
 const DAY_THEMES: { value: DayThemeId; label: string }[] = [
@@ -362,10 +362,10 @@ async function handleReset() {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
-  padding: 16px;
+  padding: 14px 16px 20px;
   display: flex;
   flex-direction: column;
-  gap: 18px;
+  gap: 16px;
 }
 
 .group {
@@ -376,6 +376,7 @@ async function handleReset() {
 
 .group-title {
   font-size: 12px;
+  font-weight: 500;
   color: var(--text-secondary);
 }
 
@@ -389,18 +390,48 @@ async function handleReset() {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding-top: 4px;
+  padding-top: 6px;
   cursor: pointer;
 }
 
 .toggle-label {
-  font-size: 12px;
-  color: var(--text-secondary);
+  font-size: 12.5px;
+  color: var(--text-primary);
 }
 
+/* 苹果胶囊 Toggle */
 .toggle-check {
-  accent-color: var(--accent);
+  appearance: none;
+  -webkit-appearance: none;
+  position: relative;
+  width: 38px;
+  height: 22px;
+  border-radius: var(--radius-pill);
+  background-color: var(--toggle-track-off);
   cursor: pointer;
+  flex-shrink: 0;
+  transition: background-color 180ms ease;
+}
+
+.toggle-check::after {
+  content: "";
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background-color: var(--toggle-thumb);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.24);
+  transition: transform 180ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.toggle-check:checked {
+  background-color: var(--accent);
+}
+
+.toggle-check:checked::after {
+  transform: translateX(16px);
 }
 
 .sub-group {
@@ -422,7 +453,8 @@ async function handleReset() {
 
 .range-val {
   font-size: 11.5px;
-  color: var(--text-muted);
+  font-weight: 500;
+  color: var(--text-secondary);
   font-variant-numeric: tabular-nums;
 }
 
@@ -433,56 +465,99 @@ async function handleReset() {
 }
 
 .theme-swatch {
-  height: 36px;
-  border-radius: var(--radius-sm);
+  height: 38px;
+  border-radius: var(--radius-md);
   border: 1px solid transparent;
   font-size: 12.5px;
+  font-weight: 500;
+  box-shadow: var(--shadow-subtle);
+  transition: transform var(--transition-fast), box-shadow var(--transition-fast);
+}
+
+.theme-swatch:hover {
+  transform: translateY(-1px);
 }
 
 .theme-swatch.is-active {
-  border-width: 2px;
-  font-weight: 500;
+  border-width: 1.5px;
+  font-weight: 600;
+  box-shadow: 0 0 0 2px var(--accent-soft), var(--shadow-subtle);
 }
 
 .font-select {
   width: 100%;
-  height: 32px;
+  height: 34px;
   padding: 0 10px;
   border-radius: var(--radius-sm);
   border: 1px solid var(--border-subtle);
-  background-color: var(--bg-page);
+  background-color: var(--bg-elevated);
   color: var(--text-primary);
   font-size: 12.5px;
+  cursor: pointer;
 }
 
+/* 苹果风细轨道圆形高光拇指滑块 */
 .range-input {
+  appearance: none;
+  -webkit-appearance: none;
   width: 100%;
-  accent-color: var(--accent);
+  height: 20px;
+  background: transparent;
   cursor: pointer;
+}
+
+.range-input::-webkit-slider-runnable-track {
+  height: 4px;
+  border-radius: var(--radius-pill);
+  background-color: var(--slider-track);
+}
+
+.range-input::-webkit-slider-thumb {
+  appearance: none;
+  -webkit-appearance: none;
+  width: 16px;
+  height: 16px;
+  margin-top: -6px;
+  border-radius: 50%;
+  background-color: #ffffff;
+  border: 0.5px solid rgba(0, 0, 0, 0.12);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.24), inset 0 1px 0 rgba(255, 255, 255, 0.9);
+  transition: transform 120ms ease;
+}
+
+.range-input::-webkit-slider-thumb:hover {
+  transform: scale(1.1);
 }
 
 .seg-group {
   display: grid;
   grid-template-columns: repeat(3, 1fr);
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-sm);
-  overflow: hidden;
+  gap: 2px;
+  padding: 2px;
+  border-radius: var(--radius-pill);
+  background-color: var(--bg-surface);
 }
 
 .seg-btn {
-  height: 30px;
-  font-size: 12.5px;
+  height: 28px;
+  border-radius: var(--radius-pill);
+  font-size: 12px;
   color: var(--text-secondary);
-  background-color: var(--bg-page);
+  background-color: transparent;
+  transition:
+    background-color var(--transition-fast),
+    color var(--transition-fast),
+    box-shadow var(--transition-fast);
 }
 
-.seg-btn + .seg-btn {
-  border-left: 1px solid var(--border-subtle);
+.seg-btn:hover {
+  color: var(--text-primary);
 }
 
 .seg-btn.is-active {
-  background-color: var(--bg-active);
+  background-color: var(--bg-elevated);
   color: var(--text-primary);
-  font-weight: 500;
+  font-weight: 600;
+  box-shadow: var(--shadow-segment);
 }
 </style>

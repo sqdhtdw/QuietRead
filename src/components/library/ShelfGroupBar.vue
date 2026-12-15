@@ -180,44 +180,46 @@ onBeforeUnmount(() => {
       </button>
     </div>
 
-    <div
-      v-if="groupMenu"
-      class="group-menu"
-      :style="{ left: `${groupMenu.x}px`, top: `${groupMenu.y}px` }"
-      @click.stop
-    >
-      <button type="button" class="group-menu-item" @click="void startRename(groupMenu.group)">
-        <Pencil :size="13" :stroke-width="1.6" />
-        <span>重命名</span>
-      </button>
-      <button
-        type="button"
-        class="group-menu-item"
-        :disabled="groupMenu.index <= 0"
-        @click="moveGroup(groupMenu.group.name, -1)"
+    <Teleport to="body">
+      <div
+        v-if="groupMenu"
+        class="group-menu"
+        :style="{ left: `${groupMenu.x}px`, top: `${groupMenu.y}px` }"
+        @click.stop
       >
-        <ArrowLeft :size="13" :stroke-width="1.6" />
-        <span>向前移动</span>
-      </button>
-      <button
-        type="button"
-        class="group-menu-item"
-        :disabled="groupMenu.index >= groups.length - 1"
-        @click="moveGroup(groupMenu.group.name, 1)"
-      >
-        <ArrowRight :size="13" :stroke-width="1.6" />
-        <span>向后移动</span>
-      </button>
-      <div class="group-menu-sep" />
-      <button
-        type="button"
-        class="group-menu-item is-danger"
-        @click="handleDelete(groupMenu.group.name)"
-      >
-        <Trash2 :size="13" :stroke-width="1.6" />
-        <span>删除分组</span>
-      </button>
-    </div>
+        <button type="button" class="group-menu-item" @click="void startRename(groupMenu.group)">
+          <Pencil :size="13" :stroke-width="1.6" />
+          <span>重命名</span>
+        </button>
+        <button
+          type="button"
+          class="group-menu-item"
+          :disabled="groupMenu.index <= 0"
+          @click="moveGroup(groupMenu.group.name, -1)"
+        >
+          <ArrowLeft :size="13" :stroke-width="1.6" />
+          <span>向前移动</span>
+        </button>
+        <button
+          type="button"
+          class="group-menu-item"
+          :disabled="groupMenu.index >= groups.length - 1"
+          @click="moveGroup(groupMenu.group.name, 1)"
+        >
+          <ArrowRight :size="13" :stroke-width="1.6" />
+          <span>向后移动</span>
+        </button>
+        <div class="group-menu-sep" />
+        <button
+          type="button"
+          class="group-menu-item is-danger"
+          @click="handleDelete(groupMenu.group.name)"
+        >
+          <Trash2 :size="13" :stroke-width="1.6" />
+          <span>删除分组</span>
+        </button>
+      </div>
+    </Teleport>
   </div>
 </template>
 
@@ -225,20 +227,19 @@ onBeforeUnmount(() => {
 .group-bar {
   display: flex;
   align-items: center;
-  padding: 9px 32px 0;
-  border-bottom: 1px solid var(--border-subtle);
-  background-color: var(--bg-page);
+  padding: 4px 32px 2px;
+  background-color: transparent;
   flex-shrink: 0;
 }
 
 .group-scroll {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
   min-width: 0;
   overflow-x: auto;
   scrollbar-width: none;
-  padding-bottom: 8px;
+  padding: 2px 0;
 }
 
 .group-scroll::-webkit-scrollbar {
@@ -250,16 +251,18 @@ onBeforeUnmount(() => {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  height: 28px;
+  height: 26px;
   padding: 0 11px;
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-pill);
   border: 1px solid transparent;
-  font-size: 12.5px;
+  font-size: 12px;
   color: var(--text-secondary);
   white-space: nowrap;
   flex-shrink: 0;
-  transition: background-color var(--transition-fast), color var(--transition-fast),
-    border-color var(--transition-fast);
+  transition:
+    background-color var(--transition-fast),
+    color var(--transition-fast),
+    box-shadow var(--transition-fast);
 }
 
 .group-tab:hover {
@@ -268,10 +271,11 @@ onBeforeUnmount(() => {
 }
 
 .group-tab.is-active {
-  background-color: var(--bg-surface);
-  border-color: var(--border-strong);
+  background-color: var(--bg-elevated);
+  border-color: var(--border-subtle);
   color: var(--text-primary);
-  font-weight: 500;
+  font-weight: 600;
+  box-shadow: var(--shadow-segment);
 }
 
 .group-icon {
@@ -293,43 +297,50 @@ onBeforeUnmount(() => {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  height: 26px;
-  padding: 0 9px;
-  border-radius: var(--radius-sm);
+  height: 25px;
+  padding: 0 10px;
+  border-radius: var(--radius-pill);
   border: 1px dashed var(--border-strong);
-  font-size: 12px;
+  font-size: 11.5px;
   color: var(--text-muted);
   white-space: nowrap;
   flex-shrink: 0;
-  transition: color var(--transition-fast), border-color var(--transition-fast);
+  transition:
+    color var(--transition-fast),
+    border-color var(--transition-fast),
+    background-color var(--transition-fast);
 }
 
 .group-add-btn:hover {
-  color: var(--text-primary);
+  color: var(--accent);
   border-color: var(--accent);
+  background-color: var(--accent-soft);
 }
 
 .group-inline-input {
-  width: 108px;
+  width: 112px;
   height: 26px;
-  padding: 0 8px;
-  border-radius: var(--radius-sm);
+  padding: 0 10px;
+  border-radius: var(--radius-pill);
   border: 1px solid var(--accent);
   background-color: var(--bg-elevated);
-  font-size: 12.5px;
+  font-size: 12px;
   color: var(--text-primary);
   flex-shrink: 0;
 }
 
 .group-menu {
   position: fixed;
-  z-index: 60;
-  width: 138px;
-  padding: 4px;
+  z-index: var(--z-context-menu);
+  width: 146px;
+  padding: 5px;
   border-radius: var(--radius-md);
-  border: 1px solid var(--border-strong);
-  background-color: var(--bg-elevated);
-  box-shadow: var(--shadow-subtle);
+  border: 1px solid var(--glass-border);
+  background-color: var(--glass-bg-elevated);
+  backdrop-filter: var(--glass-filter);
+  -webkit-backdrop-filter: var(--glass-filter);
+  box-shadow: var(--shadow-float), var(--glass-inner-border);
+  overflow: hidden;
 }
 
 .group-menu-item {
@@ -338,24 +349,31 @@ onBeforeUnmount(() => {
   gap: 8px;
   width: 100%;
   height: 30px;
-  padding: 0 8px;
-  border-radius: var(--radius-sm);
+  padding: 0 9px;
+  border-radius: var(--radius-xs);
   font-size: 12.5px;
   color: var(--text-primary);
   text-align: left;
+  transition: background-color var(--transition-fast), color var(--transition-fast);
 }
 
 .group-menu-item:hover:not(:disabled) {
-  background-color: var(--bg-hover);
+  background-color: var(--accent);
+  color: var(--accent-contrast);
 }
 
 .group-menu-item:disabled {
-  opacity: 0.4;
+  opacity: 0.38;
   cursor: not-allowed;
 }
 
 .group-menu-item.is-danger {
   color: var(--danger);
+}
+
+.group-menu-item.is-danger:hover:not(:disabled) {
+  background-color: var(--danger);
+  color: #ffffff;
 }
 
 .group-menu-sep {

@@ -84,7 +84,7 @@ function handleMenuClick(event: MouseEvent) {
     @keydown.enter.prevent="handleCardKeyDown"
     @contextmenu.prevent="handleContextMenu"
   >
-    <div class="cover-frame" :style="hasCover ? undefined : { backgroundColor: toneVar }">
+    <div class="cover-frame" :style="hasCover ? undefined : { background: toneVar }">
       <img
         v-if="hasCover"
         class="cover-img"
@@ -96,12 +96,15 @@ function handleMenuClick(event: MouseEvent) {
       />
       <div v-else class="paper-cover">
         <div class="paper-cover-inner">
-          <span class="paper-spine-rule" aria-hidden="true" />
+          <span class="paper-top-rule" aria-hidden="true" />
           <div class="paper-cover-body">
             <span class="paper-title">{{ book.title }}</span>
             <span v-if="book.author" class="paper-author text-ellipsis">{{ book.author }}</span>
           </div>
-          <span class="paper-format">{{ formatLabel }}</span>
+          <div class="paper-cover-footer">
+            <span class="paper-bottom-rule" aria-hidden="true" />
+            <span class="paper-format">{{ formatLabel }}</span>
+          </div>
         </div>
       </div>
 
@@ -136,7 +139,7 @@ function handleMenuClick(event: MouseEvent) {
         <div class="card-sub text-ellipsis">
           <span v-if="book.author">{{ book.author }}</span>
           <span v-if="book.author" class="meta-dot">·</span>
-          <span>{{ progressText }}</span>
+          <span class="tabular-nums">{{ progressText }}</span>
         </div>
         <div class="card-foot text-ellipsis">{{ lastReadText }}</div>
         <div class="progress-track" aria-hidden="true">
@@ -167,7 +170,7 @@ function handleMenuClick(event: MouseEvent) {
       <Check v-if="selected" :size="12" :stroke-width="2.4" />
     </span>
 
-    <div class="list-thumb" :style="hasCover ? undefined : { backgroundColor: toneVar }">
+    <div class="list-thumb" :style="hasCover ? undefined : { background: toneVar }">
       <img
         v-if="hasCover"
         class="cover-img"
@@ -225,7 +228,7 @@ function handleMenuClick(event: MouseEvent) {
   display: flex;
   flex-direction: column;
   height: 100%;
-  gap: 10px;
+  gap: 11px;
   cursor: pointer;
   min-width: 0;
 }
@@ -235,15 +238,42 @@ function handleMenuClick(event: MouseEvent) {
   width: 100%;
   aspect-ratio: 3 / 4;
   flex-shrink: 0;
-  border-radius: var(--radius-sm);
-  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-cover);
+  border: 1px solid rgba(0, 0, 0, 0.08);
+  box-shadow: var(--shadow-cover);
   overflow: hidden;
-  transition: border-color var(--transition-fast), box-shadow var(--transition-fast);
+  transition:
+    transform var(--transition-spring),
+    box-shadow var(--transition-spring),
+    border-color var(--transition-fast);
+  will-change: transform;
+}
+
+/* Apple Books 实体精装书脊折痕遮罩 */
+.cover-frame::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: var(--cover-spine-shadow);
+  pointer-events: none;
+  z-index: 2;
+}
+
+/* 封面纸张微光泽与内高光边 */
+.cover-frame::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: var(--cover-paper-sheen);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.18);
+  border-radius: inherit;
+  pointer-events: none;
+  z-index: 3;
 }
 
 .card-grid:hover .cover-frame {
-  border-color: var(--border-strong);
-  box-shadow: var(--shadow-subtle);
+  transform: translateY(-3px) scale(1.015);
+  box-shadow: var(--shadow-cover-hover);
 }
 
 .cover-img {
@@ -256,28 +286,26 @@ function handleMenuClick(event: MouseEvent) {
 .paper-cover {
   width: 100%;
   height: 100%;
-  padding: 12px;
+  padding: 16px 14px 12px 20px;
   display: flex;
 }
 
 .paper-cover-inner {
   position: relative;
   flex: 1;
-  border: 1px solid var(--cover-rule);
-  padding: 16px 12px 10px 16px;
   display: flex;
   flex-direction: column;
   justify-content: space-between;
   min-width: 0;
 }
 
-.paper-spine-rule {
-  position: absolute;
-  left: 6px;
-  top: 0;
-  bottom: 0;
-  width: 1px;
+.paper-top-rule {
+  display: block;
+  width: 24px;
+  height: 1.5px;
+  border-radius: 1px;
   background-color: var(--cover-rule);
+  margin-bottom: 10px;
 }
 
 .paper-cover-body {
@@ -285,16 +313,18 @@ function handleMenuClick(event: MouseEvent) {
   flex-direction: column;
   gap: 8px;
   min-width: 0;
+  margin-bottom: auto;
 }
 
 .paper-title {
   font-family: var(--font-reader-default);
-  font-size: 15px;
-  font-weight: 500;
-  line-height: 1.48;
-  letter-spacing: 0.04em;
+  font-size: 15.5px;
+  font-weight: 600;
+  line-height: 1.45;
+  letter-spacing: 0.03em;
   color: var(--cover-ink);
   display: -webkit-box;
+  line-clamp: 4;
   -webkit-line-clamp: 4;
   -webkit-box-orient: vertical;
   overflow: hidden;
@@ -306,57 +336,83 @@ function handleMenuClick(event: MouseEvent) {
   color: var(--cover-ink-muted);
 }
 
+.paper-cover-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.paper-bottom-rule {
+  flex: 1;
+  height: 1px;
+  background-color: var(--cover-rule);
+}
+
 .paper-format {
-  align-self: flex-end;
-  font-size: 10px;
-  letter-spacing: 0.08em;
+  font-size: 9.5px;
+  font-weight: 600;
+  letter-spacing: 0.1em;
   color: var(--cover-ink-muted);
 }
 
 .format-badge {
   position: absolute;
-  left: 8px;
+  left: 10px;
   bottom: 8px;
-  padding: 1px 5px;
-  border-radius: 2px;
-  border: 1px solid var(--border-subtle);
-  background-color: var(--bg-elevated);
-  color: var(--text-secondary);
-  font-size: 10px;
+  z-index: 4;
+  padding: 2px 6px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--glass-border);
+  background-color: var(--glass-bg-elevated);
+  backdrop-filter: var(--glass-filter-soft);
+  -webkit-backdrop-filter: var(--glass-filter-soft);
+  color: var(--text-primary);
+  font-size: 9.5px;
+  font-weight: 600;
   letter-spacing: 0.06em;
-  line-height: 1.4;
+  line-height: 1.3;
 }
 
 .pin-badge {
   position: absolute;
-  left: 7px;
-  top: 7px;
+  left: 9px;
+  top: 8px;
+  z-index: 4;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 20px;
-  height: 20px;
-  border-radius: 3px;
-  background-color: var(--bg-elevated);
-  border: 1px solid var(--border-subtle);
-  color: var(--accent);
+  width: 22px;
+  height: 22px;
+  border-radius: var(--radius-pill);
+  background-color: var(--glass-bg-elevated);
+  backdrop-filter: var(--glass-filter-soft);
+  -webkit-backdrop-filter: var(--glass-filter-soft);
+  border: 1px solid var(--glass-border);
+  box-shadow: var(--shadow-subtle);
+  color: var(--accent-warm);
 }
 
 .more-trigger {
   position: absolute;
-  right: 7px;
-  top: 7px;
+  right: 8px;
+  top: 8px;
+  z-index: 4;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 24px;
-  height: 24px;
-  border-radius: 3px;
-  border: 1px solid var(--border-subtle);
-  background-color: var(--bg-elevated);
-  color: var(--text-secondary);
+  width: 26px;
+  height: 26px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--glass-border);
+  background-color: var(--glass-bg-elevated);
+  backdrop-filter: var(--glass-filter-soft);
+  -webkit-backdrop-filter: var(--glass-filter-soft);
+  box-shadow: var(--shadow-subtle);
+  color: var(--text-primary);
   opacity: 0;
-  transition: opacity var(--transition-fast), color var(--transition-fast);
+  transition: opacity var(--transition-fast), transform var(--transition-fast);
 }
 
 .card-grid:hover .more-trigger,
@@ -365,23 +421,24 @@ function handleMenuClick(event: MouseEvent) {
 }
 
 .more-trigger:hover {
-  color: var(--text-primary);
+  transform: scale(1.06);
 }
 
 .card-meta {
   display: flex;
   flex-direction: column;
   flex: 1;
-  gap: 6px;
+  gap: 5px;
   min-width: 0;
+  padding: 0 2px;
 }
 
 .card-title {
   margin: 0;
   font-size: 13.5px;
-  font-weight: 500;
-  line-height: 1.4;
-  height: 2.8em;
+  font-weight: 600;
+  line-height: 1.38;
+  height: 2.76em;
   color: var(--text-primary);
   display: -webkit-box;
   line-clamp: 2;
@@ -400,7 +457,7 @@ function handleMenuClick(event: MouseEvent) {
 }
 
 .card-sub {
-  font-size: 12px;
+  font-size: 11.5px;
   color: var(--text-secondary);
 }
 
@@ -417,13 +474,15 @@ function handleMenuClick(event: MouseEvent) {
 .progress-track {
   margin-top: 4px;
   width: 100%;
-  height: 2px;
-  background-color: var(--border-subtle);
+  height: 3px;
+  border-radius: var(--radius-pill);
+  background-color: var(--bg-surface);
   overflow: hidden;
 }
 
 .progress-fill {
   height: 100%;
+  border-radius: var(--radius-pill);
   background-color: var(--accent);
 }
 
@@ -432,22 +491,32 @@ function handleMenuClick(event: MouseEvent) {
   display: flex;
   align-items: center;
   gap: 14px;
-  padding: 11px 12px;
-  border-bottom: 1px solid var(--border-subtle);
-  border-radius: var(--radius-sm);
+  padding: 10px 14px;
+  border-radius: var(--radius-md);
+  border: 1px solid transparent;
+  background-color: var(--bg-elevated);
+  box-shadow: var(--shadow-subtle);
   cursor: pointer;
-  transition: background-color var(--transition-fast);
+  transition:
+    background-color var(--transition-fast),
+    border-color var(--transition-fast),
+    transform var(--transition-fast);
 }
 
 .card-list:hover {
-  background-color: var(--bg-hover);
+  border-color: var(--border-subtle);
+  background-color: var(--bg-elevated);
+  transform: translateY(-1px);
+  box-shadow: var(--shadow-card);
 }
 
 .list-thumb {
-  width: 34px;
-  height: 46px;
-  border-radius: 3px;
-  border: 1px solid var(--border-subtle);
+  position: relative;
+  width: 36px;
+  height: 48px;
+  border-radius: var(--radius-xs);
+  border: 1px solid rgba(0, 0, 0, 0.08);
+  box-shadow: 0 3px 8px rgba(0, 0, 0, 0.12);
   overflow: hidden;
   flex-shrink: 0;
   display: flex;
@@ -455,9 +524,18 @@ function handleMenuClick(event: MouseEvent) {
   justify-content: center;
 }
 
+.list-thumb::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: var(--cover-spine-shadow);
+  pointer-events: none;
+}
+
 .list-thumb-char {
   font-family: var(--font-reader-default);
   font-size: 15px;
+  font-weight: 600;
   color: var(--cover-ink);
 }
 
@@ -478,30 +556,32 @@ function handleMenuClick(event: MouseEvent) {
 
 .list-pin {
   flex-shrink: 0;
-  color: var(--accent);
+  color: var(--accent-warm);
 }
 
 .list-title {
   margin: 0;
   font-size: 14px;
-  font-weight: 500;
+  font-weight: 600;
   color: var(--text-primary);
 }
 
 .list-format {
   flex-shrink: 0;
-  padding: 0 5px;
-  border-radius: 2px;
-  border: 1px solid var(--border-subtle);
+  padding: 1px 6px;
+  border-radius: var(--radius-pill);
+  background-color: var(--bg-surface);
   font-size: 10px;
-  letter-spacing: 0.06em;
-  color: var(--text-muted);
-  line-height: 1.5;
+  font-weight: 600;
+  letter-spacing: 0.05em;
+  color: var(--text-secondary);
+  line-height: 1.4;
 }
 
 .list-sub {
   font-size: 12px;
   color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
 }
 
 .list-progress {
@@ -515,6 +595,7 @@ function handleMenuClick(event: MouseEvent) {
 
 .list-percent {
   font-size: 12px;
+  font-weight: 500;
   color: var(--text-secondary);
   font-variant-numeric: tabular-nums;
 }
@@ -529,6 +610,7 @@ function handleMenuClick(event: MouseEvent) {
   text-align: right;
   font-size: 12px;
   color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
 }
 
 .list-more {
@@ -542,22 +624,24 @@ function handleMenuClick(event: MouseEvent) {
 
 .card-grid.is-selected .cover-frame {
   border-color: var(--accent);
-  box-shadow: 0 0 0 1px var(--accent);
+  box-shadow: 0 0 0 2.5px var(--accent), var(--shadow-cover);
 }
 
 .select-box {
   position: absolute;
-  left: 8px;
-  top: 8px;
+  left: 9px;
+  top: 9px;
+  z-index: 4;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 18px;
-  height: 18px;
-  border-radius: 3px;
+  width: 20px;
+  height: 20px;
+  border-radius: var(--radius-pill);
   border: 1.5px solid var(--border-strong);
-  background-color: var(--bg-elevated);
+  background-color: var(--glass-bg-elevated);
   color: var(--accent-contrast);
+  box-shadow: var(--shadow-subtle);
   transition: background-color var(--transition-fast), border-color var(--transition-fast);
 }
 
@@ -576,19 +660,19 @@ function handleMenuClick(event: MouseEvent) {
 }
 
 .card-list.is-selected {
-  background-color: var(--bg-active);
+  border-color: var(--accent);
+  background-color: var(--accent-soft);
 }
 
 .list-group-tag {
   flex-shrink: 0;
   max-width: 110px;
-  padding: 0 6px;
-  border-radius: 2px;
-  border: 1px solid var(--border-subtle);
-  background-color: var(--bg-surface);
+  padding: 1px 7px;
+  border-radius: var(--radius-pill);
+  background-color: var(--accent-soft);
   font-size: 10.5px;
-  color: var(--text-secondary);
-  line-height: 1.55;
+  color: var(--accent);
+  line-height: 1.5;
 }
 
 .card-list:hover .list-more {

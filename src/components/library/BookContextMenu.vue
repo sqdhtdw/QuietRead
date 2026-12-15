@@ -136,8 +136,9 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div v-if="book" class="menu-backdrop" @click="handleClose" @contextmenu.prevent="handleClose">
-    <div class="context-menu" :style="menuStyle" role="menu" @click.stop>
+  <Teleport to="body">
+    <div v-if="book" class="menu-backdrop" @click="handleClose" @contextmenu.prevent="handleClose">
+      <div class="context-menu" :style="menuStyle" role="menu" @click.stop>
       <button type="button" class="menu-item" role="menuitem" @click="emit('open', book)">
         <BookOpen :size="14" :stroke-width="1.6" />
         <span>开始阅读</span>
@@ -231,34 +232,37 @@ onBeforeUnmount(() => {
         <span>打开源文件位置</span>
       </button>
       <div class="menu-sep" role="separator" />
-      <button
-        type="button"
-        class="menu-item is-danger"
-        role="menuitem"
-        @click="emit('delete', book)"
-      >
-        <Trash2 :size="14" :stroke-width="1.6" />
-        <span>移出书架</span>
-      </button>
+        <button
+          type="button"
+          class="menu-item is-danger"
+          role="menuitem"
+          @click="emit('delete', book)"
+        >
+          <Trash2 :size="14" :stroke-width="1.6" />
+          <span>移出书架</span>
+        </button>
+      </div>
     </div>
-  </div>
+  </Teleport>
 </template>
 
 <style scoped>
 .menu-backdrop {
   position: fixed;
   inset: 0;
-  z-index: 60;
+  z-index: var(--z-context-menu);
 }
 
 .context-menu {
   position: fixed;
-  width: 178px;
-  padding: 4px;
+  width: 184px;
+  padding: 5px;
   border-radius: var(--radius-md);
-  border: 1px solid var(--border-strong);
-  background-color: var(--bg-elevated);
-  box-shadow: var(--shadow-subtle);
+  border: 1px solid var(--glass-border);
+  background-color: var(--glass-bg-elevated);
+  backdrop-filter: var(--glass-filter);
+  -webkit-backdrop-filter: var(--glass-filter);
+  box-shadow: var(--shadow-float), var(--glass-inner-border);
 }
 
 .menu-sub-wrap {
@@ -281,10 +285,10 @@ onBeforeUnmount(() => {
 /* 透明桥接外层紧贴父菜单边缘，消除水平移入二级菜单时的悬停断层 */
 .submenu-bridge {
   position: absolute;
-  top: -4px;
+  top: -5px;
   left: calc(100% - 2px);
   padding-left: 10px;
-  z-index: 62;
+  z-index: 2;
 }
 
 .submenu-bridge.is-left {
@@ -295,14 +299,16 @@ onBeforeUnmount(() => {
 }
 
 .submenu {
-  width: 164px;
+  width: 168px;
   max-height: 240px;
   overflow-y: auto;
-  padding: 4px;
+  padding: 5px;
   border-radius: var(--radius-md);
-  border: 1px solid var(--border-strong);
-  background-color: var(--bg-elevated);
-  box-shadow: var(--shadow-subtle);
+  border: 1px solid var(--glass-border);
+  background-color: var(--glass-bg-elevated);
+  backdrop-filter: var(--glass-filter);
+  -webkit-backdrop-filter: var(--glass-filter);
+  box-shadow: var(--shadow-float), var(--glass-inner-border);
 }
 
 .sub-check-slot {
@@ -319,21 +325,32 @@ onBeforeUnmount(() => {
   align-items: center;
   gap: 9px;
   width: 100%;
-  height: 31px;
+  height: 30px;
   padding: 0 10px;
-  border-radius: var(--radius-sm);
-  font-size: 13px;
+  border-radius: var(--radius-xs);
+  font-size: 12.5px;
   color: var(--text-primary);
   text-align: left;
-  transition: background-color var(--transition-fast);
+  transition: background-color var(--transition-fast), color var(--transition-fast);
 }
 
 .menu-item:hover {
-  background-color: var(--bg-hover);
+  background-color: var(--accent);
+  color: var(--accent-contrast);
+}
+
+.menu-item:hover .menu-sub-arrow,
+.menu-item:hover .sub-check-slot {
+  color: var(--accent-contrast);
 }
 
 .menu-item.is-danger {
   color: var(--danger);
+}
+
+.menu-item.is-danger:hover {
+  background-color: var(--danger);
+  color: #ffffff;
 }
 
 .menu-sep {

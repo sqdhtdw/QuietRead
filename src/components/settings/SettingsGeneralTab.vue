@@ -490,6 +490,8 @@ defineExpose({
 
 <style scoped>
 .reset-row {
-  padding-top: 4px;
+  margin-top: 2px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border-subtle);
 }
 </style>

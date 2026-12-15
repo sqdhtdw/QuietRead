@@ -499,6 +499,14 @@ watch(
   },
 );
 
+watch(
+  miniMode,
+  (enabled) => {
+    document.documentElement.classList.toggle("is-mini-window", enabled);
+  },
+  { immediate: true },
+);
+
 let autoSpeakNextChapter = false;
 let ttsResumeRafId: number | null = null;
 
@@ -1201,6 +1209,7 @@ onMounted(() => {
 });
 
 onBeforeUnmount(() => {
+  document.documentElement.classList.remove("is-mini-window");
   autoRead.stop();
   flushAutoReadPatch();
   clearHideTimer();
@@ -1512,7 +1521,7 @@ onBeforeUnmount(() => {
   width: 100%;
   height: 100%;
   min-height: 0;
-  background-color: var(--bg-page);
+  background-color: var(--bg-reader);
 }
 
 /* 沉浸隐藏态及顶栏滑出过渡期内保留顶部边缘拖拽热区，层级低于顶栏且不阻断悬停唤出 */
@@ -1522,21 +1531,27 @@ onBeforeUnmount(() => {
   left: 0;
   right: 0;
   height: 14px;
-  z-index: 20;
+  z-index: var(--z-sticky);
   background: transparent;
   user-select: none;
 }
 
-/* 仅使用 opacity 与 transform 合成器属性过渡，避免正文跳动与 backdrop-filter 开销 */
+/* 仅使用 opacity 与 transform 合成器属性过渡；毛玻璃背景保持 0.84 不透明度保底可读性 */
 .reader-topbar-wrap {
   position: absolute;
   top: 0;
   left: 0;
   right: 0;
-  z-index: 30;
+  z-index: var(--z-reader-chrome);
+  background-color: var(--glass-bg-reader);
+  backdrop-filter: var(--glass-filter);
+  -webkit-backdrop-filter: var(--glass-filter);
+  border-bottom: 1px solid var(--glass-border);
+  box-shadow: 0 4px 18px rgba(0, 0, 0, 0.04);
   opacity: 1;
   transform: translateY(0);
-  transition: opacity 180ms ease, transform 180ms ease;
+  transition: opacity 180ms cubic-bezier(0.22, 1, 0.36, 1),
+    transform 180ms cubic-bezier(0.22, 1, 0.36, 1);
   will-change: opacity, transform;
 }
 
@@ -1552,7 +1567,7 @@ onBeforeUnmount(() => {
   left: 0;
   right: 0;
   height: 28px;
-  z-index: 35;
+  z-index: var(--z-reader-chrome);
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -1590,10 +1605,10 @@ onBeforeUnmount(() => {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 20px;
-  height: 20px;
+  width: 21px;
+  height: 21px;
   border: 1px solid var(--border-subtle);
-  border-radius: 3px;
+  border-radius: var(--radius-xs);
   background-color: var(--bg-page);
   color: var(--text-secondary);
   transition: background-color var(--transition-fast), border-color var(--transition-fast),
@@ -1607,19 +1622,19 @@ onBeforeUnmount(() => {
 }
 
 .mini-icon-btn.is-active {
-  background-color: var(--bg-active);
+  background-color: var(--accent-soft);
   border-color: var(--accent);
-  color: var(--text-primary);
+  color: var(--accent);
 }
 
 .mini-restore-btn {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  height: 20px;
-  padding: 0 7px;
+  height: 21px;
+  padding: 0 8px;
   border: 1px solid var(--border-subtle);
-  border-radius: 3px;
+  border-radius: var(--radius-xs);
   background-color: var(--bg-page);
   color: var(--text-primary);
   font-size: 11px;

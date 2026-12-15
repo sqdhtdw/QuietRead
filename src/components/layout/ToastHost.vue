@@ -47,7 +47,7 @@ function handleAction(item: ToastMessage) {
   left: 50%;
   bottom: 24px;
   transform: translateX(-50%);
-  z-index: 80;
+  z-index: var(--z-toast);
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -59,25 +59,29 @@ function handleAction(item: ToastMessage) {
   display: inline-flex;
   align-items: center;
   gap: 8px;
-  max-width: 440px;
-  padding: 8px 14px;
-  border-radius: var(--radius-md);
-  border: 1px solid var(--border-strong);
-  background-color: var(--bg-elevated);
+  max-width: 460px;
+  padding: 9px 16px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--glass-border);
+  background-color: var(--glass-bg-elevated);
+  backdrop-filter: var(--glass-filter);
+  -webkit-backdrop-filter: var(--glass-filter);
   color: var(--text-primary);
   font-size: 13px;
-  box-shadow: var(--shadow-subtle);
+  font-weight: 450;
+  box-shadow: var(--shadow-float), var(--glass-inner-border);
+  overflow: hidden;
   pointer-events: auto;
   cursor: pointer;
 }
 
 .toast-icon {
   flex-shrink: 0;
-  color: var(--text-secondary);
+  color: var(--accent);
 }
 
 .toast-item.is-error {
-  border-color: var(--danger);
+  border-color: rgba(255, 59, 48, 0.42);
 }
 
 .toast-item.is-error .toast-icon {
@@ -91,32 +95,33 @@ function handleAction(item: ToastMessage) {
 
 .toast-action-btn {
   flex-shrink: 0;
-  height: 22px;
-  padding: 0 8px;
-  margin-left: 2px;
-  border-radius: var(--radius-sm);
-  border: 1px solid var(--border-strong);
-  background-color: var(--bg-surface);
-  color: var(--text-primary);
+  height: 24px;
+  padding: 0 10px;
+  margin-left: 4px;
+  border-radius: var(--radius-pill);
+  border: none;
+  background-color: var(--accent);
+  color: var(--accent-contrast);
   font-size: 12px;
+  font-weight: 500;
   line-height: 1;
   white-space: nowrap;
-  transition: background-color var(--transition-fast), border-color var(--transition-fast);
+  transition: background-color var(--transition-fast), transform var(--transition-fast);
 }
 
 .toast-action-btn:hover {
-  background-color: var(--bg-active);
-  border-color: var(--accent);
+  background-color: var(--accent-hover);
 }
 
 .toast-enter-active,
 .toast-leave-active {
-  transition: opacity 150ms ease, transform 150ms ease;
+  transition: opacity 180ms cubic-bezier(0.22, 1, 0.36, 1),
+    transform 180ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .toast-enter-from,
 .toast-leave-to {
   opacity: 0;
-  transform: translateY(6px);
+  transform: translateY(8px) scale(0.96);
 }
 </style>

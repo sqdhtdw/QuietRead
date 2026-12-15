@@ -936,7 +936,16 @@ onBeforeUnmount(() => {
       >
         <!-- TXT 单章段落渲染 -->
         <template v-if="chapter.format === 'txt'">
-          <h1 class="chapter-heading">
+          <header v-if="!isStealthCode && !miniMode" class="chapter-header">
+            <div class="chapter-kicker">
+              <span>CHAPTER {{ String(chapter.chapterIndex + 1).padStart(2, "0") }}</span>
+              <span v-if="chapter.totalChapters > 1" class="chapter-kicker-sep">·</span>
+              <span v-if="chapter.totalChapters > 1">{{ chapter.chapterIndex + 1 }} / {{ chapter.totalChapters }}</span>
+            </div>
+            <h1 class="chapter-heading">{{ chapter.title }}</h1>
+            <span class="chapter-rule" aria-hidden="true" />
+          </header>
+          <h1 v-else class="chapter-heading">
             {{ isStealthCode ? `// ${chapter.title}` : chapter.title }}
           </h1>
           <div class="txt-body">
@@ -1008,7 +1017,7 @@ onBeforeUnmount(() => {
   flex: 1;
   min-height: 0;
   overflow: hidden;
-  background-color: var(--bg-page);
+  background-color: var(--bg-reader);
 }
 
 /* 高刷流畅度红线：滚动容器严禁 backdrop-filter、filter blur 与重阴影 */
@@ -1019,7 +1028,7 @@ onBeforeUnmount(() => {
   overflow-x: hidden;
   overscroll-behavior-y: contain;
   scrollbar-gutter: stable;
-  background-color: var(--bg-page);
+  background-color: var(--bg-reader);
   contain: layout style paint;
 }
 
@@ -1177,6 +1186,7 @@ onBeforeUnmount(() => {
   pointer-events: none;
 }
 
+.reader-article.is-paginated .chapter-header,
 .reader-article.is-paginated .chapter-heading,
 .reader-article.is-paginated .epub-body :deep(h1),
 .reader-article.is-paginated .epub-body :deep(h2),
@@ -1269,23 +1279,28 @@ onBeforeUnmount(() => {
 .edge-switch-hint {
   position: absolute;
   left: 50%;
-  z-index: 15;
+  z-index: var(--z-popover);
   transform: translate(-50%, 0);
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  padding: 6px 14px;
-  border: 1px solid var(--border-strong);
-  border-radius: var(--radius-md);
-  background-color: var(--bg-elevated);
-  color: var(--text-secondary);
+  padding: 7px 16px;
+  border: 1px solid var(--glass-border);
+  border-radius: var(--radius-pill);
+  background-color: var(--glass-bg-reader);
+  backdrop-filter: var(--glass-filter);
+  -webkit-backdrop-filter: var(--glass-filter);
+  box-shadow: var(--shadow-float), var(--glass-inner-border);
+  overflow: hidden;
+  color: var(--text-primary);
   font-family: var(--font-ui);
   font-size: 12.5px;
+  font-weight: 500;
   line-height: 1.3;
   white-space: nowrap;
   pointer-events: none;
   user-select: none;
-  transition: opacity 140ms ease, transform 140ms ease;
+  transition: opacity 150ms ease, transform 150ms ease;
 }
 
 .edge-switch-hint.is-top {
@@ -1320,19 +1335,65 @@ onBeforeUnmount(() => {
   transform: translate(-50%, 6px);
 }
 
+/* 刊物级章节页眉：精致眉题 + 优雅字距 + 短横线分隔 */
+.chapter-header {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin: 0 0 36px;
+}
+
+.chapter-kicker {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-family: var(--font-ui);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-muted);
+  user-select: none;
+}
+
+.chapter-kicker-sep {
+  opacity: 0.65;
+}
+
 .chapter-heading {
   margin: 0 0 32px;
-  font-size: 1.38em;
+  font-size: 1.44em;
   font-weight: 600;
-  line-height: 1.4;
-  letter-spacing: 0.02em;
+  line-height: 1.38;
+  letter-spacing: 0.04em;
   color: var(--text-primary);
+}
+
+.chapter-header .chapter-heading {
+  margin: 0;
+}
+
+.chapter-rule {
+  display: block;
+  width: 36px;
+  height: 2px;
+  margin-top: 8px;
+  border-radius: var(--radius-pill);
+  background-color: var(--accent-warm);
+  opacity: 0.72;
+}
+
+.reader-article.is-paginated .chapter-header {
+  margin-bottom: 26px;
+  gap: 8px;
 }
 
 .txt-paragraph {
   margin: 0 0 var(--reader-paragraph-spacing);
   text-indent: var(--reader-first-line-indent);
   text-align: justify;
+  letter-spacing: 0.015em;
   word-break: break-word;
   overflow-wrap: anywhere;
 }
@@ -1341,38 +1402,44 @@ onBeforeUnmount(() => {
 .epub-body :deep(h2),
 .epub-body :deep(h3),
 .epub-body :deep(h4) {
-  margin: 1.4em 0 0.8em;
-  line-height: 1.4;
+  margin: 1.5em 0 0.85em;
+  line-height: 1.38;
   font-weight: 600;
+  letter-spacing: 0.03em;
   color: var(--text-primary);
   text-indent: 0;
 }
 
 .epub-body :deep(h1) {
   margin-top: 0;
-  font-size: 1.38em;
+  padding-bottom: 14px;
+  border-bottom: 1px solid var(--border-subtle);
+  font-size: 1.44em;
 }
 
 .epub-body :deep(h2) {
-  font-size: 1.22em;
+  font-size: 1.24em;
 }
 
 .epub-body :deep(h3) {
-  font-size: 1.08em;
+  font-size: 1.1em;
 }
 
 .epub-body :deep(p) {
   margin: 0 0 var(--reader-paragraph-spacing);
   text-indent: var(--reader-first-line-indent);
   text-align: justify;
+  letter-spacing: 0.015em;
   word-break: break-word;
   overflow-wrap: anywhere;
 }
 
 .epub-body :deep(blockquote) {
-  margin: 1em 0;
-  padding: 2px 0 2px 16px;
-  border-left: 2px solid var(--border-strong);
+  margin: 1.2em 0;
+  padding: 10px 16px;
+  border-left: 3px solid var(--accent-warm);
+  border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
+  background-color: var(--bg-hover);
   color: var(--text-secondary);
 }
 
@@ -1386,7 +1453,9 @@ onBeforeUnmount(() => {
   max-height: 78vh;
   width: auto;
   height: auto;
-  margin: 22px auto;
+  margin: 24px auto;
+  border-radius: var(--radius-sm);
+  box-shadow: var(--shadow-card);
   cursor: zoom-in;
 }
 
@@ -1449,7 +1518,7 @@ onBeforeUnmount(() => {
   justify-content: space-between;
   gap: 16px;
   margin-top: 56px;
-  padding-top: 24px;
+  padding-top: 26px;
   border-top: 1px solid var(--border-subtle);
   font-family: var(--font-ui);
   font-size: 13px;
@@ -1461,22 +1530,32 @@ onBeforeUnmount(() => {
   align-items: center;
   gap: 6px;
   height: 36px;
-  padding: 0 18px;
-  border-radius: var(--radius-sm);
+  padding: 0 20px;
+  border-radius: var(--radius-pill);
   border: 1px solid var(--border-subtle);
+  background-color: var(--bg-elevated);
+  box-shadow: var(--shadow-subtle);
   color: var(--text-primary);
-  transition: background-color var(--transition-fast), border-color var(--transition-fast);
+  font-weight: 500;
+  transition:
+    background-color var(--transition-fast),
+    border-color var(--transition-fast),
+    transform var(--transition-fast),
+    box-shadow var(--transition-fast);
 }
 
 .chapter-nav-btn:hover:not(:disabled) {
-  background-color: var(--bg-hover);
+  background-color: var(--bg-elevated);
   border-color: var(--border-strong);
+  transform: translateY(-1px);
+  box-shadow: var(--shadow-card);
 }
 
 .chapter-nav-btn:disabled {
   color: var(--text-muted);
-  opacity: 0.45;
+  opacity: 0.42;
   cursor: not-allowed;
+  box-shadow: none;
 }
 
 .reader-state {

@@ -210,48 +210,52 @@ const segmentLabel = computed(() =>
 </template>
 
 <style scoped>
-/* 严禁使用 backdrop-filter 与重投影 */
 .tts-bar {
   position: absolute;
   left: 50%;
-  bottom: 40px;
+  bottom: 44px;
   transform: translateX(-50%);
-  z-index: 25;
+  z-index: var(--z-reader-chrome);
   display: inline-flex;
   align-items: center;
   gap: 8px;
   max-width: calc(100% - 32px);
-  height: 40px;
-  padding: 0 10px;
-  border-radius: var(--radius-md);
-  border: 1px solid var(--border-strong);
-  background-color: var(--bg-elevated);
-  box-shadow: var(--shadow-subtle);
+  height: 44px;
+  padding: 0 12px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--glass-border);
+  background-color: var(--glass-bg-reader);
+  backdrop-filter: var(--glass-filter);
+  -webkit-backdrop-filter: var(--glass-filter);
+  box-shadow: var(--shadow-float), var(--glass-inner-border);
+  overflow: hidden;
   will-change: transform, opacity;
 }
 
 .tts-controls {
   display: inline-flex;
   align-items: center;
-  gap: 2px;
+  gap: 4px;
 }
 
 .tts-btn {
-  width: 26px;
-  height: 26px;
+  width: 28px;
+  height: 28px;
+  border-radius: var(--radius-pill);
 }
 
 .tts-play-btn {
-  width: 28px;
-  height: 28px;
+  width: 30px;
+  height: 30px;
+  border-radius: var(--radius-pill);
   background-color: var(--accent);
   color: var(--accent-contrast);
+  box-shadow: 0 2px 6px rgba(0, 122, 255, 0.28);
 }
 
 .tts-play-btn:hover {
-  background-color: var(--accent);
+  background-color: var(--accent-hover);
   color: var(--accent-contrast);
-  opacity: 0.9;
 }
 
 .tts-divider {
@@ -261,23 +265,23 @@ const segmentLabel = computed(() =>
 }
 
 .tts-select {
-  height: 26px;
-  padding: 0 6px;
-  border-radius: var(--radius-sm);
+  height: 28px;
+  padding: 0 8px;
+  border-radius: var(--radius-pill);
   border: 1px solid var(--border-subtle);
-  background-color: var(--bg-page);
+  background-color: var(--bg-elevated);
   color: var(--text-primary);
   font-size: 12px;
   cursor: pointer;
 }
 
 .tts-rate {
-  width: 62px;
+  width: 64px;
   font-variant-numeric: tabular-nums;
 }
 
 .tts-engine {
-  width: 82px;
+  width: 84px;
   flex-shrink: 0;
 }
 
@@ -290,11 +294,11 @@ const segmentLabel = computed(() =>
   display: inline-flex;
   align-items: center;
   max-width: 138px;
-  height: 26px;
-  padding: 0 8px;
-  border-radius: var(--radius-sm);
+  height: 28px;
+  padding: 0 10px;
+  border-radius: var(--radius-pill);
   border: 1px solid var(--border-subtle);
-  background-color: var(--bg-page);
+  background-color: var(--bg-elevated);
   color: var(--text-secondary);
   font-size: 12px;
   cursor: pointer;
@@ -307,14 +311,14 @@ const segmentLabel = computed(() =>
 
 .tts-fallback-badge {
   font-size: 11px;
-  color: var(--text-secondary);
+  color: var(--accent-warm);
   white-space: nowrap;
-  padding: 0 5px;
-  height: 20px;
-  line-height: 18px;
-  border-radius: var(--radius-sm);
-  border: 1px solid var(--border-subtle);
-  background-color: var(--bg-surface);
+  padding: 0 7px;
+  height: 22px;
+  line-height: 20px;
+  border-radius: var(--radius-pill);
+  border: 1px solid rgba(230, 126, 34, 0.35);
+  background-color: rgba(230, 126, 34, 0.1);
   flex-shrink: 0;
 }
 
@@ -331,11 +335,12 @@ const segmentLabel = computed(() =>
 }
 
 .tts-sleep-select {
-  width: 106px;
+  width: 108px;
 }
 
 .tts-sleep-badge {
   font-size: 11.5px;
+  font-weight: 500;
   color: var(--accent);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
@@ -351,7 +356,7 @@ const segmentLabel = computed(() =>
 
 .tts-bar-enter-active,
 .tts-bar-leave-active {
-  transition: opacity var(--transition-fast), transform var(--transition-fast);
+  transition: opacity var(--transition-spring), transform var(--transition-spring);
 }
 
 .tts-bar-enter-from,

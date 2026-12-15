@@ -939,12 +939,12 @@ onBeforeUnmount(() => {
 .mini-link {
   font-size: 11.5px;
   color: var(--text-secondary);
-  padding: 2px 4px;
-  border-radius: var(--radius-sm);
+  padding: 3px 8px;
+  border-radius: var(--radius-pill);
 }
 
 .mini-link:hover:not(:disabled) {
-  background-color: var(--bg-surface);
+  background-color: var(--bg-hover);
   color: var(--text-primary);
 }
 
@@ -971,16 +971,17 @@ onBeforeUnmount(() => {
   align-items: flex-start;
   gap: 10px;
   width: 100%;
-  padding: 16px;
+  padding: 18px;
   border-radius: var(--radius-md);
   border: 1px solid var(--border-subtle);
-  background-color: var(--bg-page);
+  background-color: var(--bg-elevated);
+  box-shadow: var(--shadow-card);
 }
 
 .guide-title {
   margin: 0;
-  font-size: 13.5px;
-  font-weight: 500;
+  font-size: 14px;
+  font-weight: 600;
   color: var(--text-primary);
 }
 
@@ -994,7 +995,7 @@ onBeforeUnmount(() => {
 .guide-reason {
   margin: 0;
   font-size: 12px;
-  color: var(--text-primary);
+  color: var(--accent);
 }
 
 .ai-shell {
@@ -1008,7 +1009,7 @@ onBeforeUnmount(() => {
   display: flex;
   flex-direction: column;
   gap: 8px;
-  padding: 10px 14px;
+  padding: 8px 14px 10px;
   border-bottom: 1px solid var(--border-subtle);
   flex-shrink: 0;
 }
@@ -1022,20 +1023,23 @@ onBeforeUnmount(() => {
 
 .quick-chip {
   height: 26px;
-  padding: 0 10px;
-  border-radius: var(--radius-sm);
+  padding: 0 11px;
+  border-radius: var(--radius-pill);
   border: 1px solid var(--border-subtle);
-  background-color: var(--bg-page);
+  background-color: var(--bg-elevated);
   color: var(--text-secondary);
   font-size: 12px;
-  transition: background-color var(--transition-fast), color var(--transition-fast),
+  box-shadow: var(--shadow-subtle);
+  transition:
+    background-color var(--transition-fast),
+    color var(--transition-fast),
     border-color var(--transition-fast);
 }
 
 .quick-chip:hover:not(:disabled) {
-  border-color: var(--border-strong);
-  background-color: var(--bg-surface);
-  color: var(--text-primary);
+  border-color: var(--accent);
+  background-color: var(--accent-soft);
+  color: var(--accent);
 }
 
 .quick-chip:disabled {
@@ -1052,25 +1056,28 @@ onBeforeUnmount(() => {
 
 .seg-group {
   display: inline-flex;
+  gap: 2px;
   padding: 2px;
-  border-radius: var(--radius-sm);
-  border: 1px solid var(--border-subtle);
-  background-color: var(--bg-page);
+  border-radius: var(--radius-pill);
+  background-color: var(--bg-surface);
   flex-shrink: 0;
 }
 
 .seg-btn {
   height: 22px;
-  padding: 0 8px;
-  border-radius: 3px;
+  padding: 0 9px;
+  border-radius: var(--radius-pill);
   font-size: 11.5px;
   color: var(--text-secondary);
+  transition: background-color var(--transition-fast), color var(--transition-fast),
+    box-shadow var(--transition-fast);
 }
 
 .seg-btn.is-active {
-  background-color: var(--bg-surface);
+  background-color: var(--bg-elevated);
   color: var(--text-primary);
-  font-weight: 500;
+  font-weight: 600;
+  box-shadow: var(--shadow-segment);
 }
 
 .seg-btn:disabled {
@@ -1090,6 +1097,7 @@ onBeforeUnmount(() => {
   font-size: 11.5px;
   line-height: 1.45;
   color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
 }
 
 .msg-list {
@@ -1111,6 +1119,7 @@ onBeforeUnmount(() => {
 .empty-text {
   margin: 0;
   font-size: 13px;
+  font-weight: 500;
   color: var(--text-secondary);
 }
 
@@ -1125,18 +1134,20 @@ onBeforeUnmount(() => {
   display: flex;
   flex-direction: column;
   gap: 6px;
-  padding: 10px 12px;
-  border-radius: var(--radius-sm);
+  padding: 11px 13px;
+  border-radius: var(--radius-md);
   border: 1px solid var(--border-subtle);
+  box-shadow: var(--shadow-subtle);
   user-select: text;
 }
 
 .msg-item.is-user {
-  background-color: var(--bg-surface);
+  background-color: var(--accent-soft);
+  border-color: rgba(0, 122, 255, 0.16);
 }
 
 .msg-item.is-assistant {
-  background-color: var(--bg-page);
+  background-color: var(--bg-elevated);
 }
 
 .msg-meta {
@@ -1154,6 +1165,10 @@ onBeforeUnmount(() => {
   flex-shrink: 0;
 }
 
+.msg-item.is-user .msg-role {
+  color: var(--accent);
+}
+
 .msg-chapter {
   flex: 1;
   min-width: 0;
@@ -1163,21 +1178,24 @@ onBeforeUnmount(() => {
 
 .stream-state {
   font-size: 11px;
+  font-weight: 500;
   color: var(--accent);
   flex-shrink: 0;
 }
 
 .copy-btn {
-  width: 22px;
-  height: 22px;
+  width: 24px;
+  height: 24px;
+  border-radius: var(--radius-pill);
   flex-shrink: 0;
 }
 
 .msg-quote {
   margin: 0;
-  padding: 5px 8px;
-  border-left: 2px solid var(--border-strong);
-  background-color: var(--bg-elevated);
+  padding: 6px 10px;
+  border-left: 2.5px solid var(--accent-warm);
+  border-radius: 0 var(--radius-xs) var(--radius-xs) 0;
+  background-color: var(--bg-page);
   color: var(--text-secondary);
   font-size: 11.5px;
   line-height: 1.55;
@@ -1194,10 +1212,10 @@ onBeforeUnmount(() => {
 
 .error-banner {
   margin: 2px 0 0;
-  padding: 8px 10px;
+  padding: 8px 11px;
   border-radius: var(--radius-sm);
-  border: 1px solid var(--border-strong);
-  background-color: var(--bg-page);
+  border: 1px solid rgba(255, 59, 48, 0.35);
+  background-color: rgba(255, 59, 48, 0.08);
   color: var(--danger);
   font-size: 12px;
   line-height: 1.5;
@@ -1210,7 +1228,7 @@ onBeforeUnmount(() => {
   gap: 8px;
   padding: 10px 14px 12px;
   border-top: 1px solid var(--border-subtle);
-  background-color: var(--bg-elevated);
+  background-color: transparent;
   flex-shrink: 0;
 }
 
@@ -1219,10 +1237,10 @@ onBeforeUnmount(() => {
   grid-template-columns: 1fr auto;
   align-items: center;
   gap: 4px 6px;
-  padding: 6px 8px;
+  padding: 7px 10px;
   border-radius: var(--radius-sm);
   border: 1px solid var(--border-subtle);
-  background-color: var(--bg-page);
+  background-color: var(--bg-elevated);
 }
 
 .quote-toggle {
@@ -1263,20 +1281,22 @@ onBeforeUnmount(() => {
   min-width: 0;
   min-height: 54px;
   max-height: 132px;
-  padding: 7px 9px;
-  border-radius: var(--radius-sm);
+  padding: 8px 10px;
+  border-radius: var(--radius-md);
   border: 1px solid var(--border-subtle);
-  background-color: var(--bg-page);
+  background-color: var(--bg-elevated);
   color: var(--text-primary);
   font-family: var(--font-ui);
   font-size: 12.5px;
   line-height: 1.5;
   resize: vertical;
+  transition: border-color var(--transition-fast), box-shadow var(--transition-fast);
 }
 
 .composer-input:focus {
   outline: none;
-  border-color: var(--border-strong);
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
 }
 
 .composer-input:disabled {
@@ -1285,14 +1305,19 @@ onBeforeUnmount(() => {
 
 .send-btn {
   height: 32px;
-  padding: 0 11px;
+  padding: 0 13px;
+  border-radius: var(--radius-pill);
   flex-shrink: 0;
 }
 
+/* iOS Segmented Control 模式切换 */
 .mode-tabs {
   display: grid;
   grid-template-columns: repeat(2, 1fr);
-  border-bottom: 1px solid var(--border-subtle);
+  gap: 2px;
+  margin: 10px 14px 4px;
+  padding: 3px;
+  border-radius: var(--radius-pill);
   background-color: var(--bg-surface);
   flex-shrink: 0;
 }
@@ -1302,24 +1327,25 @@ onBeforeUnmount(() => {
   align-items: center;
   justify-content: center;
   gap: 6px;
-  height: 34px;
-  font-size: 12.5px;
+  height: 28px;
+  border-radius: var(--radius-pill);
+  font-size: 12px;
   color: var(--text-secondary);
-  border-bottom: 2px solid transparent;
-  transition: color var(--transition-fast), background-color var(--transition-fast),
-    border-color var(--transition-fast);
+  transition:
+    color var(--transition-fast),
+    background-color var(--transition-fast),
+    box-shadow var(--transition-fast);
 }
 
 .mode-tab:hover {
   color: var(--text-primary);
-  background-color: var(--bg-hover);
 }
 
 .mode-tab.is-active {
   color: var(--text-primary);
-  font-weight: 500;
-  border-bottom-color: var(--accent);
+  font-weight: 600;
   background-color: var(--bg-elevated);
+  box-shadow: var(--shadow-segment);
 }
 
 .recap-pane {
@@ -1333,7 +1359,7 @@ onBeforeUnmount(() => {
   display: flex;
   flex-direction: column;
   gap: 8px;
-  padding: 10px 14px;
+  padding: 8px 14px 10px;
   border-bottom: 1px solid var(--border-subtle);
   flex-shrink: 0;
 }
@@ -1346,7 +1372,7 @@ onBeforeUnmount(() => {
 
 .recap-progress {
   font-size: 12px;
-  font-weight: 500;
+  font-weight: 600;
   color: var(--text-primary);
 }
 
@@ -1371,7 +1397,8 @@ onBeforeUnmount(() => {
 
 .recap-action-btn {
   height: 28px;
-  padding: 0 10px;
+  padding: 0 12px;
+  border-radius: var(--radius-pill);
   font-size: 12px;
 }
 
@@ -1386,10 +1413,10 @@ onBeforeUnmount(() => {
 }
 
 .recap-loading-card {
-  padding: 10px 12px;
+  padding: 11px 13px;
   border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-sm);
-  background-color: var(--bg-surface);
+  border-radius: var(--radius-md);
+  background-color: var(--bg-elevated);
   font-size: 12px;
   line-height: 1.55;
   color: var(--text-secondary);
@@ -1399,10 +1426,11 @@ onBeforeUnmount(() => {
   display: flex;
   flex-direction: column;
   gap: 8px;
-  padding: 11px 12px;
+  padding: 12px 14px;
   border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-sm);
-  background-color: var(--bg-page);
+  border-radius: var(--radius-md);
+  background-color: var(--bg-elevated);
+  box-shadow: var(--shadow-subtle);
   user-select: text;
 }
 
@@ -1440,10 +1468,10 @@ onBeforeUnmount(() => {
   display: flex;
   flex-direction: column;
   gap: 4px;
-  padding: 8px 10px;
+  padding: 9px 11px;
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-sm);
-  background-color: var(--bg-elevated);
+  background-color: var(--bg-page);
 }
 
 .character-head {
@@ -1462,11 +1490,11 @@ onBeforeUnmount(() => {
 
 .character-role {
   font-size: 11px;
-  padding: 1px 6px;
-  border: 1px solid var(--border-subtle);
-  border-radius: 3px;
-  background-color: var(--bg-surface);
-  color: var(--text-secondary);
+  font-weight: 500;
+  padding: 1px 8px;
+  border-radius: var(--radius-pill);
+  background-color: var(--accent-soft);
+  color: var(--accent);
 }
 
 .character-field {

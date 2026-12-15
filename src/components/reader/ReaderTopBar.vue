@@ -38,7 +38,7 @@ const emit = defineEmits<{
 </script>
 
 <template>
-  <TitleBar subtle>
+  <TitleBar glass>
     <template #left>
       <div class="reader-left" data-tauri-drag-region>
         <button
@@ -183,7 +183,7 @@ const emit = defineEmits<{
 
 .reader-book-title {
   font-size: 13px;
-  font-weight: 500;
+  font-weight: 600;
   color: var(--text-primary);
   max-width: 240px;
   flex-shrink: 1;

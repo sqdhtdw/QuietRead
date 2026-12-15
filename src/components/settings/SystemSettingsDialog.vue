@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import {
   Cloud,
   Globe,
@@ -43,6 +43,9 @@ const NAV_ITEMS: { id: SettingsTabId; label: string; icon: typeof SlidersHorizon
 ];
 
 const activeTab = ref<SettingsTabId>(props.initialTab);
+const activeTabLabel = computed(
+  () => NAV_ITEMS.find((item) => item.id === activeTab.value)?.label ?? "设置",
+);
 const recordingShortcut = ref(false);
 const activePanelRef = ref<{ flushDrafts?: () => void } | null>(null);
 const scrollEl = ref<HTMLElement | null>(null);
@@ -104,51 +107,66 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div v-if="open" class="modal-backdrop" @click.self="handleClose">
-    <section class="modal-card" role="dialog" aria-modal="true" aria-label="系统设置">
-      <header class="modal-header">
-        <h2 class="modal-title">设置</h2>
-        <button type="button" class="icon-btn" title="关闭 (Esc)" aria-label="关闭" @click="handleClose">
-          <X :size="15" :stroke-width="1.6" />
-        </button>
-      </header>
+  <Teleport to="body">
+    <div v-if="open" class="modal-backdrop" @click.self="handleClose">
+      <section class="modal-card" role="dialog" aria-modal="true" aria-label="系统设置">
+        <div class="modal-body-split">
+          <aside class="settings-sidebar">
+            <div class="sidebar-header">
+              <h2 class="modal-title">设置</h2>
+            </div>
+            <nav class="settings-nav" role="tablist" aria-label="设置分类">
+              <button
+                v-for="item in NAV_ITEMS"
+                :key="item.id"
+                type="button"
+                role="tab"
+                class="nav-item"
+                :class="{ 'is-active': activeTab === item.id }"
+                :aria-selected="activeTab === item.id"
+                @click="switchTab(item.id)"
+              >
+                <component :is="item.icon" :size="14.5" :stroke-width="1.65" class="nav-icon" />
+                <span>{{ item.label }}</span>
+              </button>
+            </nav>
+          </aside>
 
-      <div class="modal-body-split">
-        <nav class="settings-nav" role="tablist" aria-label="设置分类">
-          <button
-            v-for="item in NAV_ITEMS"
-            :key="item.id"
-            type="button"
-            role="tab"
-            class="nav-item"
-            :class="{ 'is-active': activeTab === item.id }"
-            :aria-selected="activeTab === item.id"
-            @click="switchTab(item.id)"
-          >
-            <component :is="item.icon" :size="14" :stroke-width="1.6" class="nav-icon" />
-            <span>{{ item.label }}</span>
-          </button>
-        </nav>
+          <div class="settings-main">
+            <header class="modal-header">
+              <span class="active-tab-heading">{{ activeTabLabel }}</span>
+              <button
+                type="button"
+                class="icon-btn close-btn"
+                title="关闭 (Esc)"
+                aria-label="关闭"
+                @click="handleClose"
+              >
+                <X :size="15" :stroke-width="1.6" />
+              </button>
+            </header>
 
-        <div ref="scrollEl" class="modal-scroll">
-          <SettingsGeneralTab
-            v-if="activeTab === 'general'"
-            ref="activePanelRef"
-            @recording-change="(val) => (recordingShortcut = val)"
-          />
-          <SettingsSourcesTab v-else-if="activeTab === 'sources'" ref="activePanelRef" />
-          <SettingsTtsTab v-else-if="activeTab === 'tts'" ref="activePanelRef" />
-          <SettingsAiTab v-else-if="activeTab === 'ai'" ref="activePanelRef" />
-          <SettingsSyncTab
-            v-else-if="activeTab === 'sync'"
-            ref="activePanelRef"
-            @restored="emit('restored')"
-          />
-          <SettingsAboutTab v-else ref="activePanelRef" />
+            <div ref="scrollEl" class="modal-scroll">
+              <SettingsGeneralTab
+                v-if="activeTab === 'general'"
+                ref="activePanelRef"
+                @recording-change="(val) => (recordingShortcut = val)"
+              />
+              <SettingsSourcesTab v-else-if="activeTab === 'sources'" ref="activePanelRef" />
+              <SettingsTtsTab v-else-if="activeTab === 'tts'" ref="activePanelRef" />
+              <SettingsAiTab v-else-if="activeTab === 'ai'" ref="activePanelRef" />
+              <SettingsSyncTab
+                v-else-if="activeTab === 'sync'"
+                ref="activePanelRef"
+                @restored="emit('restored')"
+              />
+              <SettingsAboutTab v-else ref="activePanelRef" />
+            </div>
+          </div>
         </div>
-      </div>
-    </section>
-  </div>
+      </section>
+    </div>
+  </Teleport>
 </template>
 
 <style scoped>
@@ -167,30 +185,14 @@ onBeforeUnmount(() => {
   display: flex;
   flex-direction: column;
   width: 100%;
-  max-width: 720px;
-  height: 560px;
-  max-height: 84vh;
-  border-radius: var(--radius-md);
-  border: 1px solid var(--border-strong);
-  background-color: var(--bg-elevated);
-  box-shadow: var(--shadow-subtle);
+  max-width: 760px;
+  height: 580px;
+  max-height: 85vh;
+  border-radius: var(--radius-lg);
+  border: 1px solid var(--glass-border);
+  background-color: var(--bg-page);
+  box-shadow: var(--shadow-modal), var(--glass-inner-border);
   overflow: hidden;
-}
-
-.modal-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  height: 44px;
-  padding: 0 10px 0 18px;
-  border-bottom: 1px solid var(--border-subtle);
-  flex-shrink: 0;
-}
-
-.modal-title {
-  margin: 0;
-  font-size: 14px;
-  font-weight: 500;
 }
 
 .modal-body-split {
@@ -199,27 +201,54 @@ onBeforeUnmount(() => {
   display: flex;
 }
 
-.settings-nav {
-  flex: 0 0 148px;
-  width: 148px;
-  padding: 12px 8px;
-  border-right: 1px solid var(--border-subtle);
-  background-color: var(--bg-surface);
+/* 左侧 macOS 毛玻璃侧边导航栏 */
+.settings-sidebar {
+  flex: 0 0 172px;
+  width: 172px;
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  border-right: 1px solid var(--glass-border);
+  background-color: var(--glass-bg-sidebar);
+  backdrop-filter: var(--glass-filter);
+  -webkit-backdrop-filter: var(--glass-filter);
+}
+
+.sidebar-header {
+  display: flex;
+  align-items: center;
+  height: 48px;
+  padding: 0 18px;
+  flex-shrink: 0;
+}
+
+.modal-title {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  color: var(--text-primary);
+}
+
+.settings-nav {
+  flex: 1;
+  min-height: 0;
+  padding: 2px 10px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
   overflow-y: auto;
 }
 
 .nav-item {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 9px;
   width: 100%;
   height: 34px;
-  padding: 0 10px;
+  padding: 0 11px;
   border-radius: var(--radius-sm);
-  font-size: 12.5px;
+  font-size: 13px;
+  font-weight: 450;
   color: var(--text-secondary);
   text-align: left;
   transition: background-color var(--transition-fast), color var(--transition-fast);
@@ -231,13 +260,43 @@ onBeforeUnmount(() => {
 }
 
 .nav-item.is-active {
-  background-color: var(--bg-active);
-  color: var(--text-primary);
+  background-color: var(--accent);
+  color: var(--accent-contrast);
   font-weight: 500;
+  box-shadow: 0 1px 4px rgba(0, 122, 255, 0.24);
 }
 
 .nav-icon {
   flex-shrink: 0;
+}
+
+.settings-main {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  background-color: var(--bg-page);
+}
+
+.modal-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  height: 48px;
+  padding: 0 14px 0 22px;
+  border-bottom: 1px solid var(--border-subtle);
+  flex-shrink: 0;
+}
+
+.active-tab-heading {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.close-btn {
+  border-radius: var(--radius-pill);
 }
 
 .modal-scroll {
@@ -245,40 +304,39 @@ onBeforeUnmount(() => {
   min-width: 0;
   min-height: 0;
   overflow-y: auto;
-  padding: 6px 22px 22px;
+  padding: 16px 22px 24px;
 }
 
-/* 共享给 6 个设置分类子组件的克制表单基础样式 */
+/* 共享给 6 个设置分类子组件的 iOS/macOS Inset Grouped 卡片与表单样式 */
 .modal-scroll :deep(.tab-panel) {
   display: flex;
   flex-direction: column;
+  gap: 14px;
 }
 
 .modal-scroll :deep(.section) {
   display: flex;
   flex-direction: column;
-  gap: 11px;
-  padding: 16px 0;
-  border-bottom: 1px solid var(--border-subtle);
-}
-
-.modal-scroll :deep(.section:last-child) {
-  border-bottom: none;
-  padding-bottom: 4px;
+  gap: 12px;
+  padding: 16px 18px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-subtle);
+  background-color: var(--bg-elevated);
+  box-shadow: var(--shadow-subtle);
 }
 
 .modal-scroll :deep(.section-title) {
   margin: 0;
-  font-size: 12px;
-  font-weight: 500;
-  letter-spacing: 0.03em;
+  font-size: 12.5px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
   color: var(--text-secondary);
 }
 
 .modal-scroll :deep(.section-desc) {
   margin: 0;
   font-size: 12px;
-  line-height: 1.5;
+  line-height: 1.55;
   color: var(--text-muted);
 }
 
@@ -287,7 +345,7 @@ onBeforeUnmount(() => {
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  min-height: 26px;
+  min-height: 28px;
 }
 
 .modal-scroll :deep(.setting-row.is-clickable) {
@@ -297,7 +355,7 @@ onBeforeUnmount(() => {
 .modal-scroll :deep(.setting-stack) {
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 6px;
 }
 
 .modal-scroll :deep(.setting-label) {
@@ -307,45 +365,116 @@ onBeforeUnmount(() => {
 
 .modal-scroll :deep(.setting-value) {
   font-size: 12px;
-  color: var(--text-muted);
+  font-weight: 500;
+  color: var(--text-secondary);
   font-variant-numeric: tabular-nums;
 }
 
+/* 苹果胶囊 Toggle */
 .modal-scroll :deep(.setting-check) {
-  accent-color: var(--accent);
+  appearance: none;
+  -webkit-appearance: none;
+  position: relative;
+  width: 38px;
+  height: 22px;
+  border-radius: var(--radius-pill);
+  background-color: var(--toggle-track-off);
   cursor: pointer;
+  flex-shrink: 0;
+  transition: background-color 180ms ease;
 }
 
+.modal-scroll :deep(.setting-check::after) {
+  content: "";
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background-color: var(--toggle-thumb);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.24);
+  transition: transform 180ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.modal-scroll :deep(.setting-check:checked) {
+  background-color: var(--accent);
+}
+
+.modal-scroll :deep(.setting-check:checked::after) {
+  transform: translateX(16px);
+}
+
+.modal-scroll :deep(.setting-check:disabled) {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+/* 苹果圆形高光拇指滑块 */
 .modal-scroll :deep(.setting-range) {
+  appearance: none;
+  -webkit-appearance: none;
   width: 100%;
-  accent-color: var(--accent);
+  height: 20px;
+  background: transparent;
   cursor: pointer;
 }
 
+.modal-scroll :deep(.setting-range::-webkit-slider-runnable-track) {
+  height: 4px;
+  border-radius: var(--radius-pill);
+  background-color: var(--slider-track);
+}
+
+.modal-scroll :deep(.setting-range::-webkit-slider-thumb) {
+  appearance: none;
+  -webkit-appearance: none;
+  width: 16px;
+  height: 16px;
+  margin-top: -6px;
+  border-radius: 50%;
+  background-color: #ffffff;
+  border: 0.5px solid rgba(0, 0, 0, 0.12);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.24), inset 0 1px 0 rgba(255, 255, 255, 0.9);
+  transition: transform 120ms ease;
+}
+
+.modal-scroll :deep(.setting-range::-webkit-slider-thumb:hover) {
+  transform: scale(1.1);
+}
+
+/* iOS Segmented Control 胶囊分段器 */
 .modal-scroll :deep(.seg-group) {
   display: inline-flex;
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-sm);
-  overflow: hidden;
+  gap: 2px;
+  padding: 2px;
+  border-radius: var(--radius-pill);
+  background-color: var(--bg-surface);
   flex-shrink: 0;
 }
 
 .modal-scroll :deep(.seg-btn) {
-  height: 26px;
-  padding: 0 10px;
+  height: 25px;
+  padding: 0 11px;
+  border-radius: var(--radius-pill);
   font-size: 12px;
   color: var(--text-secondary);
-  background-color: var(--bg-page);
+  background-color: transparent;
+  transition:
+    background-color var(--transition-fast),
+    color var(--transition-fast),
+    box-shadow var(--transition-fast);
 }
 
-.modal-scroll :deep(.seg-btn + .seg-btn) {
-  border-left: 1px solid var(--border-subtle);
+.modal-scroll :deep(.seg-btn:hover) {
+  color: var(--text-primary);
 }
 
 .modal-scroll :deep(.seg-btn.is-active) {
-  background-color: var(--bg-active);
+  background-color: var(--bg-elevated);
   color: var(--text-primary);
-  font-weight: 500;
+  font-weight: 600;
+  box-shadow: var(--shadow-segment);
 }
 
 .modal-scroll :deep(.boss-row) {
@@ -356,8 +485,8 @@ onBeforeUnmount(() => {
 
 .modal-scroll :deep(.shortcut-input) {
   flex: 1;
-  height: 30px;
-  padding: 0 10px;
+  height: 32px;
+  padding: 0 11px;
   border-radius: var(--radius-sm);
   border: 1px solid var(--border-subtle);
   background-color: var(--bg-page);
@@ -365,11 +494,13 @@ onBeforeUnmount(() => {
   font-family: Consolas, "Cascadia Mono", monospace;
   font-size: 12.5px;
   cursor: pointer;
+  transition: border-color var(--transition-fast), box-shadow var(--transition-fast);
 }
 
 .modal-scroll :deep(.shortcut-input.is-recording) {
   border-color: var(--accent);
-  color: var(--text-secondary);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+  color: var(--accent);
 }
 
 .modal-scroll :deep(.preset-row) {
@@ -385,13 +516,18 @@ onBeforeUnmount(() => {
 }
 
 .modal-scroll :deep(.preset-chip) {
-  height: 23px;
-  padding: 0 8px;
-  border-radius: var(--radius-sm);
+  height: 24px;
+  padding: 0 10px;
+  border-radius: var(--radius-pill);
   border: 1px solid var(--border-subtle);
+  background-color: var(--bg-page);
   font-family: Consolas, "Cascadia Mono", monospace;
   font-size: 11px;
   color: var(--text-secondary);
+  transition:
+    border-color var(--transition-fast),
+    background-color var(--transition-fast),
+    color var(--transition-fast);
 }
 
 .modal-scroll :deep(.preset-chip:hover) {
@@ -400,9 +536,10 @@ onBeforeUnmount(() => {
 }
 
 .modal-scroll :deep(.preset-chip.is-active) {
-  border-color: var(--accent);
-  background-color: var(--bg-active);
-  color: var(--text-primary);
+  border-color: rgba(0, 122, 255, 0.25);
+  background-color: var(--accent-soft);
+  color: var(--accent);
+  font-weight: 500;
 }
 
 .modal-scroll :deep(.backup-actions) {
@@ -414,13 +551,13 @@ onBeforeUnmount(() => {
 .modal-scroll :deep(.path-picker-row) {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
 }
 
 .modal-scroll :deep(.path-grow) {
   flex: 1;
   min-width: 0;
-  height: 30px;
+  height: 32px;
 }
 
 .modal-scroll :deep(.info-path.is-placeholder) {
@@ -430,8 +567,9 @@ onBeforeUnmount(() => {
 }
 
 .modal-scroll :deep(.compact-btn) {
-  height: 30px;
-  padding: 0 10px;
+  height: 32px;
+  padding: 0 12px;
+  border-radius: var(--radius-sm);
   font-size: 12px;
   flex-shrink: 0;
 }
@@ -439,28 +577,35 @@ onBeforeUnmount(() => {
 .modal-scroll :deep(.field-stack) {
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 5px;
 }
 
 .modal-scroll :deep(.field-label) {
   font-size: 12px;
+  font-weight: 500;
   color: var(--text-secondary);
 }
 
 .modal-scroll :deep(.text-input) {
   width: 100%;
-  height: 30px;
-  padding: 0 10px;
+  height: 32px;
+  padding: 0 11px;
   border-radius: var(--radius-sm);
   border: 1px solid var(--border-subtle);
   background-color: var(--bg-page);
   color: var(--text-primary);
   font-size: 12.5px;
+  transition:
+    border-color var(--transition-fast),
+    background-color var(--transition-fast),
+    box-shadow var(--transition-fast);
 }
 
 .modal-scroll :deep(.text-input:focus) {
-  border-color: var(--border-strong);
+  outline: none;
+  border-color: var(--accent);
   background-color: var(--bg-elevated);
+  box-shadow: 0 0 0 3px var(--accent-soft);
 }
 
 .modal-scroll :deep(.bridge-footer-controls) {
@@ -472,7 +617,7 @@ onBeforeUnmount(() => {
 .modal-scroll :deep(.info-list) {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 10px;
 }
 
 .modal-scroll :deep(.info-row) {
@@ -489,6 +634,7 @@ onBeforeUnmount(() => {
 
 .modal-scroll :deep(.info-val) {
   color: var(--text-primary);
+  font-weight: 500;
   font-variant-numeric: tabular-nums;
 }
 
@@ -499,8 +645,9 @@ onBeforeUnmount(() => {
 }
 
 .modal-scroll :deep(.check-update-btn) {
-  height: 26px;
-  padding: 0 10px;
+  height: 28px;
+  padding: 0 12px;
+  border-radius: var(--radius-pill);
   font-size: 12px;
   flex-shrink: 0;
 }
@@ -532,7 +679,7 @@ onBeforeUnmount(() => {
 .modal-scroll :deep(.info-path-row) {
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 5px;
   padding-top: 2px;
 }
 
@@ -540,7 +687,7 @@ onBeforeUnmount(() => {
   display: flex;
   align-items: center;
   gap: 4px;
-  padding: 4px 4px 4px 9px;
+  padding: 4px 5px 4px 11px;
   border-radius: var(--radius-sm);
   border: 1px solid var(--border-subtle);
   background-color: var(--bg-page);
@@ -564,7 +711,7 @@ onBeforeUnmount(() => {
 .modal-scroll :deep(.field-grid-2) {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 8px;
+  gap: 10px;
 }
 
 .modal-scroll :deep(.section-head-row) {
@@ -596,6 +743,7 @@ onBeforeUnmount(() => {
   align-items: center;
   gap: 4px;
   font-size: 12px;
+  font-weight: 500;
   color: var(--text-secondary);
   padding: 2px 0;
 }
@@ -606,17 +754,18 @@ onBeforeUnmount(() => {
 
 .modal-scroll :deep(.reset-inline-btn) {
   font-size: 11.5px;
-  color: var(--text-muted);
-  padding: 2px 4px;
+  color: var(--accent);
+  padding: 2px 6px;
+  border-radius: var(--radius-pill);
 }
 
 .modal-scroll :deep(.reset-inline-btn:hover) {
-  color: var(--text-primary);
+  background-color: var(--accent-soft);
 }
 
 .modal-scroll :deep(.prompt-textarea) {
   width: 100%;
-  padding: 7px 9px;
+  padding: 8px 10px;
   border-radius: var(--radius-sm);
   border: 1px solid var(--border-subtle);
   background-color: var(--bg-page);
@@ -625,10 +774,12 @@ onBeforeUnmount(() => {
   font-size: 12px;
   line-height: 1.55;
   resize: vertical;
+  transition: border-color var(--transition-fast), box-shadow var(--transition-fast);
 }
 
 .modal-scroll :deep(.prompt-textarea:focus) {
   outline: none;
-  border-color: var(--border-strong);
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
 }
 </style>

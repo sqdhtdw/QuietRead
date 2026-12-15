@@ -1,12 +1,34 @@
 :root {
-  --font-ui: "Segoe UI Variable", "Segoe UI", "Microsoft YaHei UI", sans-serif;
+  --font-ui: "SF Pro Text", "Segoe UI Variable", "Segoe UI", "PingFang SC", "Microsoft YaHei UI", sans-serif;
   --font-reader-default: "LXGW WenKai", "Source Han Serif SC", "Noto Serif SC", "Songti SC", "SimSun", serif;
-  --titlebar-height: 40px;
-  --radius-sm: 4px;
-  --radius-md: 6px;
-  --shadow-subtle: 0 2px 8px rgba(0, 0, 0, 0.06);
-  --transition-fast: 150ms ease;
-  --transition-drawer: 180ms cubic-bezier(0.22, 1, 0.36, 1);
+  --titlebar-height: 44px;
+
+  /* 连续圆角阶梯 */
+  --radius-xs: 6px;
+  --radius-sm: 8px;
+  --radius-cover: 10px;
+  --radius-md: 12px;
+  --radius-lg: 16px;
+  --radius-pill: 9999px;
+
+  /* 毛玻璃滤镜 */
+  --glass-filter: blur(18px) saturate(160%);
+  --glass-filter-soft: blur(14px) saturate(145%);
+
+  /* 动效曲线 */
+  --transition-fast: 160ms cubic-bezier(0.25, 0.46, 0.45, 0.94);
+  --transition-spring: 180ms cubic-bezier(0.22, 1, 0.36, 1);
+  --transition-drawer: 200ms cubic-bezier(0.22, 1, 0.36, 1);
+
+  /* 全局层叠顺序阶梯（避免 backdrop-filter 层叠上下文冲突） */
+  --z-sticky: 20;
+  --z-reader-chrome: 25;
+  --z-popover: 35;
+  --z-drawer: 45;
+  --z-modal: 60;
+  --z-context-menu: 75;
+  --z-drop-overlay: 85;
+  --z-toast: 100;
 
   /* 正文动态排版默认值（由 settings store 实时同步） */
   --reader-font-family: var(--font-reader-default);
@@ -18,77 +40,143 @@
   --reader-content-width: 760px;
   --reader-page-padding-x: 48px;
 
-  /* 素白（默认） */
-  --bg-page: #faf9f6;
-  --bg-surface: #f2f0ea;
-  --bg-elevated: #fdfcf9;
-  --bg-hover: rgba(92, 83, 70, 0.065);
-  --bg-active: rgba(92, 83, 70, 0.12);
-  --text-primary: #262626;
-  --text-secondary: #73706a;
-  --text-muted: #98938a;
-  --border-subtle: #e5e1d8;
-  --border-strong: #d3cdc0;
-  --accent: #5c5346;
-  --accent-contrast: #faf9f6;
-  --danger: #9f3a38;
-  --mark-bg: #ebe0c2;
-  --mark-text: #262626;
-  /* 低饱和纸感划词高亮色 */
-  --hl-amber: rgba(217, 179, 98, 0.34);
-  --hl-amber-line: #bfa05a;
-  --hl-sage: rgba(132, 169, 138, 0.32);
-  --hl-sage-line: #6f9576;
-  --hl-rose: rgba(203, 141, 141, 0.30);
-  --hl-rose-line: #b27272;
-  --backdrop-dim: rgba(24, 22, 19, 0.18);
-  --scrollbar-thumb: rgba(115, 112, 106, 0.22);
-  --scrollbar-thumb-hover: rgba(115, 112, 106, 0.42);
+  /* 素白（默认亮色：Apple Books / macOS 珍珠白美学） */
+  --bg-page: #f5f5f7;
+  --bg-reader: #fbfbfa;
+  --bg-surface: #e8e8ed;
+  --bg-elevated: #ffffff;
+  --bg-hover: rgba(0, 0, 0, 0.052);
+  --bg-active: rgba(0, 122, 255, 0.12);
+  --text-primary: #1d1d1f;
+  --text-secondary: #6e6e73;
+  --text-muted: #8e8e93;
+  --border-subtle: rgba(0, 0, 0, 0.08);
+  --border-strong: rgba(0, 0, 0, 0.15);
+  --accent: #007aff;
+  --accent-hover: #0066d6;
+  --accent-soft: rgba(0, 122, 255, 0.12);
+  --accent-warm: #e67e22;
+  --accent-contrast: #ffffff;
+  --danger: #ff3b30;
+  --mark-bg: rgba(255, 214, 102, 0.45);
+  --mark-text: #1d1d1f;
 
-  /* 素雅纯色纸质封面色板（禁止渐变） */
-  --cover-bg-0: #efeae0;
-  --cover-bg-1: #e4ebe6;
-  --cover-bg-2: #e7eaef;
-  --cover-bg-3: #efe6e4;
-  --cover-bg-4: #ebe7dc;
-  --cover-bg-5: #e6e7e2;
-  --cover-ink: #322f2a;
-  --cover-ink-muted: #6f6a61;
-  --cover-rule: rgba(50, 47, 42, 0.14);
+  /* 毛玻璃材质（正文上方悬浮组件不透明度严格保持 0.80 ~ 0.86） */
+  --glass-bg: rgba(245, 245, 247, 0.8);
+  --glass-bg-reader: rgba(251, 251, 250, 0.84);
+  --glass-bg-elevated: rgba(255, 255, 255, 0.85);
+  --glass-bg-sidebar: rgba(242, 242, 247, 0.82);
+  --glass-border: rgba(0, 0, 0, 0.08);
+  --glass-inner-border: inset 0 0 0 1px rgba(255, 255, 255, 0.68);
+
+  /* 多层级柔和弥散投影 */
+  --shadow-subtle: 0 2px 8px rgba(0, 0, 0, 0.05), 0 1px 2px rgba(0, 0, 0, 0.03);
+  --shadow-card: 0 4px 16px rgba(0, 0, 0, 0.06), 0 1px 3px rgba(0, 0, 0, 0.04);
+  --shadow-cover: 0 8px 20px rgba(0, 0, 0, 0.14), 0 2px 6px rgba(0, 0, 0, 0.07);
+  --shadow-cover-hover: 0 14px 28px rgba(0, 0, 0, 0.18), 0 4px 10px rgba(0, 0, 0, 0.09);
+  --shadow-float: 0 10px 30px rgba(0, 0, 0, 0.12), 0 2px 8px rgba(0, 0, 0, 0.06);
+  --shadow-modal: 0 22px 60px rgba(0, 0, 0, 0.18), 0 4px 16px rgba(0, 0, 0, 0.08);
+  --shadow-segment: 0 1px 3px rgba(0, 0, 0, 0.1), 0 1px 2px rgba(0, 0, 0, 0.06);
+
+  /* 控件细节色 */
+  --toggle-track-off: rgba(120, 120, 128, 0.28);
+  --toggle-thumb: #ffffff;
+  --slider-track: rgba(120, 120, 128, 0.22);
+
+  /* 低饱和纸感划词高亮色 */
+  --hl-amber: rgba(245, 196, 81, 0.34);
+  --hl-amber-line: #d49b27;
+  --hl-sage: rgba(114, 179, 130, 0.32);
+  --hl-sage-line: #4f9460;
+  --hl-rose: rgba(232, 132, 138, 0.3);
+  --hl-rose-line: #cf636c;
+  --backdrop-dim: rgba(0, 0, 0, 0.2);
+  --scrollbar-thumb: rgba(110, 110, 115, 0.22);
+  --scrollbar-thumb-hover: rgba(110, 110, 115, 0.42);
+
+  /* 6 组低饱和苹果风缎面微渐变书封色板 */
+  --cover-bg-0: linear-gradient(155deg, #f3ede2 0%, #e5dbca 100%);
+  --cover-bg-1: linear-gradient(155deg, #e4efe9 0%, #d1e2d9 100%);
+  --cover-bg-2: linear-gradient(155deg, #e4ecf6 0%, #cfdceb 100%);
+  --cover-bg-3: linear-gradient(155deg, #f3e6e8 0%, #e4d1d5 100%);
+  --cover-bg-4: linear-gradient(155deg, #ece8f3 0%, #dcd4e8 100%);
+  --cover-bg-5: linear-gradient(155deg, #e8ecee 0%, #d5dce0 100%);
+  --cover-ink: #2c2c2e;
+  --cover-ink-muted: #636366;
+  --cover-rule: rgba(44, 44, 46, 0.14);
+  --cover-spine-shadow: linear-gradient(
+    90deg,
+    rgba(0, 0, 0, 0.17) 0%,
+    rgba(0, 0, 0, 0.06) 3.5%,
+    rgba(255, 255, 255, 0.34) 5.5%,
+    rgba(0, 0, 0, 0.06) 8%,
+    rgba(255, 255, 255, 0.08) 12%,
+    rgba(255, 255, 255, 0) 24%
+  );
+  --cover-paper-sheen: linear-gradient(
+    135deg,
+    rgba(255, 255, 255, 0.24) 0%,
+    rgba(255, 255, 255, 0.04) 38%,
+    rgba(0, 0, 0, 0.06) 100%
+  );
 }
 
 :root[data-theme="sepia"] {
   --bg-page: #f4ecd8;
-  --bg-surface: #eae0c7;
-  --bg-elevated: #f8f2e2;
-  --bg-hover: rgba(124, 92, 54, 0.075);
-  --bg-active: rgba(124, 92, 54, 0.14);
+  --bg-reader: #f7f0df;
+  --bg-surface: #e8dec4;
+  --bg-elevated: #faf5e8;
+  --bg-hover: rgba(124, 92, 54, 0.08);
+  --bg-active: rgba(154, 107, 50, 0.14);
   --text-primary: #3a3124;
   --text-secondary: #7a6d5b;
   --text-muted: #9c8f7b;
-  --border-subtle: #ddd1b4;
-  --border-strong: #cabba0;
-  --accent: #7c5c36;
-  --accent-contrast: #f8f2e2;
-  --danger: #9c3832;
-  --mark-bg: #dfcca0;
+  --border-subtle: rgba(110, 88, 56, 0.13);
+  --border-strong: rgba(110, 88, 56, 0.24);
+  --accent: #9a6b32;
+  --accent-hover: #835926;
+  --accent-soft: rgba(154, 107, 50, 0.14);
+  --accent-warm: #c96f28;
+  --accent-contrast: #faf5e8;
+  --danger: #b53d34;
+  --mark-bg: rgba(219, 187, 114, 0.48);
   --mark-text: #2f261b;
+
+  --glass-bg: rgba(244, 236, 216, 0.82);
+  --glass-bg-reader: rgba(247, 240, 223, 0.84);
+  --glass-bg-elevated: rgba(250, 245, 232, 0.86);
+  --glass-bg-sidebar: rgba(238, 229, 206, 0.84);
+  --glass-border: rgba(110, 88, 56, 0.13);
+  --glass-inner-border: inset 0 0 0 1px rgba(255, 251, 242, 0.62);
+
+  --shadow-subtle: 0 2px 8px rgba(58, 44, 24, 0.06), 0 1px 2px rgba(58, 44, 24, 0.04);
+  --shadow-card: 0 4px 16px rgba(58, 44, 24, 0.07), 0 1px 3px rgba(58, 44, 24, 0.04);
+  --shadow-cover: 0 8px 20px rgba(48, 36, 18, 0.15), 0 2px 6px rgba(48, 36, 18, 0.08);
+  --shadow-cover-hover: 0 14px 28px rgba(48, 36, 18, 0.2), 0 4px 10px rgba(48, 36, 18, 0.1);
+  --shadow-float: 0 10px 30px rgba(48, 36, 18, 0.14), 0 2px 8px rgba(48, 36, 18, 0.07);
+  --shadow-modal: 0 22px 60px rgba(48, 36, 18, 0.2), 0 4px 16px rgba(48, 36, 18, 0.09);
+  --shadow-segment: 0 1px 3px rgba(58, 44, 24, 0.12);
+
+  --toggle-track-off: rgba(122, 109, 91, 0.3);
+  --toggle-thumb: #fffcf5;
+  --slider-track: rgba(122, 109, 91, 0.24);
+
   --hl-amber: rgba(206, 165, 82, 0.36);
   --hl-amber-line: #a9863f;
   --hl-sage: rgba(120, 158, 124, 0.32);
   --hl-sage-line: #618565;
   --hl-rose: rgba(194, 130, 124, 0.32);
   --hl-rose-line: #a4645e;
-  --backdrop-dim: rgba(42, 33, 21, 0.2);
-  --scrollbar-thumb: rgba(122, 109, 91, 0.25);
-  --scrollbar-thumb-hover: rgba(122, 109, 91, 0.44);
+  --backdrop-dim: rgba(42, 33, 21, 0.22);
+  --scrollbar-thumb: rgba(122, 109, 91, 0.26);
+  --scrollbar-thumb-hover: rgba(122, 109, 91, 0.45);
 
-  --cover-bg-0: #e9dec4;
-  --cover-bg-1: #dfe5d5;
-  --cover-bg-2: #e2e2d8;
-  --cover-bg-3: #eadad0;
-  --cover-bg-4: #e7dab8;
-  --cover-bg-5: #e2decb;
+  --cover-bg-0: linear-gradient(155deg, #efe4ca 0%, #dfd0ae 100%);
+  --cover-bg-1: linear-gradient(155deg, #e4ead9 0%, #d2dcc3 100%);
+  --cover-bg-2: linear-gradient(155deg, #e7e5d9 0%, #d6d3c2 100%);
+  --cover-bg-3: linear-gradient(155deg, #efe0d4 0%, #dfcab9 100%);
+  --cover-bg-4: linear-gradient(155deg, #ece0c2 0%, #dccaa2 100%);
+  --cover-bg-5: linear-gradient(155deg, #e7e2cf 0%, #d6cfb8 100%);
   --cover-ink: #3a3124;
   --cover-ink-muted: #766855;
   --cover-rule: rgba(58, 49, 36, 0.15);
@@ -96,74 +184,150 @@
 
 :root[data-theme="sage"] {
   --bg-page: #e7efe6;
-  --bg-surface: #dce6db;
-  --bg-elevated: #eef4ed;
-  --bg-hover: rgba(66, 99, 71, 0.075);
-  --bg-active: rgba(66, 99, 71, 0.14);
-  --text-primary: #283329;
-  --text-secondary: #637365;
-  --text-muted: #869688;
-  --border-subtle: #cddacc;
-  --border-strong: #b8c9b7;
-  --accent: #426347;
-  --accent-contrast: #eef4ed;
-  --danger: #9b3d3b;
-  --mark-bg: #c9ddc8;
-  --mark-text: #1f2a20;
+  --bg-reader: #edf4ec;
+  --bg-surface: #d7e3d6;
+  --bg-elevated: #f1f7f0;
+  --bg-hover: rgba(54, 122, 75, 0.08);
+  --bg-active: rgba(54, 122, 75, 0.14);
+  --text-primary: #243126;
+  --text-secondary: #5e6f60;
+  --text-muted: #809282;
+  --border-subtle: rgba(46, 74, 52, 0.12);
+  --border-strong: rgba(46, 74, 52, 0.22);
+  --accent: #367a4b;
+  --accent-hover: #2b643c;
+  --accent-soft: rgba(54, 122, 75, 0.14);
+  --accent-warm: #c47a2c;
+  --accent-contrast: #f4faf4;
+  --danger: #b54240;
+  --mark-bg: rgba(164, 206, 170, 0.48);
+  --mark-text: #1c281e;
+
+  --glass-bg: rgba(231, 239, 230, 0.82);
+  --glass-bg-reader: rgba(237, 244, 236, 0.84);
+  --glass-bg-elevated: rgba(241, 247, 240, 0.86);
+  --glass-bg-sidebar: rgba(223, 234, 222, 0.84);
+  --glass-border: rgba(46, 74, 52, 0.12);
+  --glass-inner-border: inset 0 0 0 1px rgba(248, 253, 248, 0.65);
+
+  --shadow-subtle: 0 2px 8px rgba(24, 44, 28, 0.06), 0 1px 2px rgba(24, 44, 28, 0.04);
+  --shadow-card: 0 4px 16px rgba(24, 44, 28, 0.07), 0 1px 3px rgba(24, 44, 28, 0.04);
+  --shadow-cover: 0 8px 20px rgba(20, 38, 24, 0.14), 0 2px 6px rgba(20, 38, 24, 0.08);
+  --shadow-cover-hover: 0 14px 28px rgba(20, 38, 24, 0.19), 0 4px 10px rgba(20, 38, 24, 0.1);
+  --shadow-float: 0 10px 30px rgba(20, 38, 24, 0.13), 0 2px 8px rgba(20, 38, 24, 0.07);
+  --shadow-modal: 0 22px 60px rgba(20, 38, 24, 0.19), 0 4px 16px rgba(20, 38, 24, 0.08);
+  --shadow-segment: 0 1px 3px rgba(24, 44, 28, 0.11);
+
+  --toggle-track-off: rgba(94, 111, 96, 0.3);
+  --toggle-thumb: #f8fcf8;
+  --slider-track: rgba(94, 111, 96, 0.24);
+
   --hl-amber: rgba(204, 174, 102, 0.34);
   --hl-amber-line: #a68b47;
   --hl-sage: rgba(108, 154, 117, 0.32);
   --hl-sage-line: #54825d;
-  --hl-rose: rgba(193, 138, 138, 0.30);
+  --hl-rose: rgba(193, 138, 138, 0.3);
   --hl-rose-line: #a26969;
-  --backdrop-dim: rgba(24, 34, 25, 0.2);
-  --scrollbar-thumb: rgba(99, 115, 101, 0.25);
-  --scrollbar-thumb-hover: rgba(99, 115, 101, 0.44);
+  --backdrop-dim: rgba(24, 34, 25, 0.22);
+  --scrollbar-thumb: rgba(94, 111, 96, 0.25);
+  --scrollbar-thumb-hover: rgba(94, 111, 96, 0.44);
 
-  --cover-bg-0: #dae4d8;
-  --cover-bg-1: #d4e0d8;
-  --cover-bg-2: #dae2e0;
-  --cover-bg-3: #e1e3d8;
-  --cover-bg-4: #d8e1d2;
-  --cover-bg-5: #dce3dc;
-  --cover-ink: #273228;
-  --cover-ink-muted: #5d6e60;
-  --cover-rule: rgba(39, 50, 40, 0.15);
+  --cover-bg-0: linear-gradient(155deg, #e0eadf 0%, #cddbcc 100%);
+  --cover-bg-1: linear-gradient(155deg, #dae6df 0%, #c6d7ce 100%);
+  --cover-bg-2: linear-gradient(155deg, #dfe7e6 0%, #ccd8d6 100%);
+  --cover-bg-3: linear-gradient(155deg, #e7e8dc 0%, #d5d7c6 100%);
+  --cover-bg-4: linear-gradient(155deg, #dde6d8 0%, #cad6c3 100%);
+  --cover-bg-5: linear-gradient(155deg, #e2e8e2 0%, #cfd8cf 100%);
+  --cover-ink: #243126;
+  --cover-ink-muted: #5b6d5e;
+  --cover-rule: rgba(36, 49, 38, 0.15);
 }
 
 :root[data-theme="ink"] {
-  --bg-page: #1c1d1f;
-  --bg-surface: #242629;
-  --bg-elevated: #282a2e;
-  --bg-hover: rgba(201, 205, 209, 0.075);
-  --bg-active: rgba(201, 205, 209, 0.14);
-  --text-primary: #c9cdd1;
-  --text-secondary: #838991;
-  --text-muted: #666c74;
-  --border-subtle: #2f3236;
-  --border-strong: #3e4248;
-  --accent: #b2a89b;
-  --accent-contrast: #1c1d1f;
-  --danger: #c86462;
-  --mark-bg: #4a4336;
-  --mark-text: #ece7de;
-  --hl-amber: rgba(176, 144, 78, 0.32);
-  --hl-amber-line: #b49352;
-  --hl-sage: rgba(96, 138, 105, 0.32);
-  --hl-sage-line: #73a07c;
-  --hl-rose: rgba(168, 106, 106, 0.32);
-  --hl-rose-line: #b87b7b;
-  --backdrop-dim: rgba(0, 0, 0, 0.46);
-  --scrollbar-thumb: rgba(131, 137, 145, 0.24);
-  --scrollbar-thumb-hover: rgba(131, 137, 145, 0.44);
+  /* 墨夜（暗色：macOS 深空灰阶梯美学） */
+  --bg-page: #141415;
+  --bg-reader: #161618;
+  --bg-surface: #2c2c2e;
+  --bg-elevated: #1e1e20;
+  --bg-hover: #3a3a3c;
+  --bg-active: rgba(10, 132, 255, 0.22);
+  --text-primary: #f5f5f7;
+  --text-secondary: #aeaeb2;
+  --text-muted: #6e6e73;
+  --border-subtle: rgba(255, 255, 255, 0.09);
+  --border-strong: rgba(255, 255, 255, 0.18);
+  --accent: #0a84ff;
+  --accent-hover: #409cff;
+  --accent-soft: rgba(10, 132, 255, 0.2);
+  --accent-warm: #ff9f0a;
+  --accent-contrast: #ffffff;
+  --danger: #ff453a;
+  --mark-bg: rgba(255, 198, 72, 0.28);
+  --mark-text: #f5f5f7;
 
-  --cover-bg-0: #262523;
-  --cover-bg-1: #232825;
-  --cover-bg-2: #23262a;
-  --cover-bg-3: #2a2424;
-  --cover-bg-4: #292721;
-  --cover-bg-5: #252726;
-  --cover-ink: #cfd2d6;
-  --cover-ink-muted: #848a92;
-  --cover-rule: rgba(207, 210, 214, 0.12);
+  /* 暗色毛玻璃材质（正文上方浮层不透明度 0.80 ~ 0.86 保底） */
+  --glass-bg: rgba(20, 20, 21, 0.82);
+  --glass-bg-reader: rgba(22, 22, 24, 0.84);
+  --glass-bg-elevated: rgba(30, 30, 32, 0.85);
+  --glass-bg-sidebar: rgba(26, 26, 28, 0.84);
+  --glass-border: rgba(255, 255, 255, 0.1);
+  --glass-inner-border: inset 0 0 0 1px rgba(255, 255, 255, 0.1);
+
+  --shadow-subtle: 0 2px 10px rgba(0, 0, 0, 0.3);
+  --shadow-card: 0 6px 18px rgba(0, 0, 0, 0.34);
+  --shadow-cover: 0 8px 20px rgba(0, 0, 0, 0.44), 0 2px 6px rgba(0, 0, 0, 0.28);
+  --shadow-cover-hover: 0 14px 30px rgba(0, 0, 0, 0.56), 0 4px 12px rgba(0, 0, 0, 0.36);
+  --shadow-float: 0 12px 34px rgba(0, 0, 0, 0.5), 0 2px 10px rgba(0, 0, 0, 0.32);
+  --shadow-modal: 0 24px 68px rgba(0, 0, 0, 0.64), 0 6px 20px rgba(0, 0, 0, 0.4);
+  --shadow-segment: 0 1px 4px rgba(0, 0, 0, 0.42);
+
+  --toggle-track-off: rgba(142, 142, 147, 0.34);
+  --toggle-thumb: #ffffff;
+  --slider-track: rgba(255, 255, 255, 0.16);
+
+  --hl-amber: rgba(204, 165, 82, 0.3);
+  --hl-amber-line: #d4a64a;
+  --hl-sage: rgba(96, 152, 108, 0.32);
+  --hl-sage-line: #6cb47b;
+  --hl-rose: rgba(196, 114, 118, 0.32);
+  --hl-rose-line: #d6787e;
+  --backdrop-dim: rgba(0, 0, 0, 0.48);
+  --scrollbar-thumb: rgba(174, 174, 178, 0.24);
+  --scrollbar-thumb-hover: rgba(174, 174, 178, 0.44);
+
+  --cover-bg-0: linear-gradient(155deg, #2e2b27 0%, #22201d 100%);
+  --cover-bg-1: linear-gradient(155deg, #242e29 0%, #1b231f 100%);
+  --cover-bg-2: linear-gradient(155deg, #242a34 0%, #1b2028 100%);
+  --cover-bg-3: linear-gradient(155deg, #312528 0%, #241b1e 100%);
+  --cover-bg-4: linear-gradient(155deg, #2b2733 0%, #201d27 100%);
+  --cover-bg-5: linear-gradient(155deg, #282b2e 0%, #1e2023 100%);
+  --cover-ink: #f0f0f3;
+  --cover-ink-muted: #98989f;
+  --cover-rule: rgba(255, 255, 255, 0.14);
+  --cover-spine-shadow: linear-gradient(
+    90deg,
+    rgba(0, 0, 0, 0.48) 0%,
+    rgba(0, 0, 0, 0.18) 3.5%,
+    rgba(255, 255, 255, 0.11) 5.5%,
+    rgba(0, 0, 0, 0.22) 8%,
+    rgba(255, 255, 255, 0.04) 12%,
+    rgba(255, 255, 255, 0) 24%
+  );
+  --cover-paper-sheen: linear-gradient(
+    135deg,
+    rgba(255, 255, 255, 0.08) 0%,
+    rgba(255, 255, 255, 0.02) 40%,
+    rgba(0, 0, 0, 0.2) 100%
+  );
+}
+
+/* 透明窗口与摸鱼小窗保护：关闭 backdrop-filter 并回退不透明纯色，防止 WebView2 模糊渲染异常 */
+:root.is-window-translucent,
+:root.is-mini-window {
+  --glass-filter: none;
+  --glass-filter-soft: none;
+  --glass-bg: var(--bg-page);
+  --glass-bg-reader: var(--bg-reader);
+  --glass-bg-elevated: var(--bg-elevated);
+  --glass-bg-sidebar: var(--bg-surface);
 }

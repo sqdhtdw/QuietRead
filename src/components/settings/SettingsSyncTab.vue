@@ -224,7 +224,7 @@ defineExpose({ flushDrafts });
           </button>
           <button
             type="button"
-            class="btn check-update-btn"
+            class="btn btn-primary check-update-btn"
             :disabled="webdavSyncing || webdavTesting"
             @click="void handleSyncWebDavNow()"
           >

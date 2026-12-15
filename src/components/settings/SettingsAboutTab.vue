@@ -271,7 +271,7 @@ defineExpose({ reloadInfo: loadInfo });
   display: flex;
   flex-direction: column;
   gap: 8px;
-  padding: 10px 12px;
+  padding: 12px 14px;
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-sm);
   background-color: var(--bg-page);
@@ -280,7 +280,7 @@ defineExpose({ reloadInfo: loadInfo });
 .cache-clean-grid {
   display: flex;
   flex-direction: column;
-  gap: 5px;
+  gap: 6px;
 }
 
 .cache-clean-row {
@@ -292,9 +292,9 @@ defineExpose({ reloadInfo: loadInfo });
 }
 
 .cache-clean-row.is-total {
-  padding-top: 5px;
+  padding-top: 6px;
   border-top: 1px solid var(--border-subtle);
-  font-weight: 500;
+  font-weight: 600;
 }
 
 .cache-clean-label {
@@ -309,7 +309,7 @@ defineExpose({ reloadInfo: loadInfo });
 .cache-clean-hint {
   margin: 0;
   font-size: 11.5px;
-  line-height: 1.45;
+  line-height: 1.5;
   color: var(--text-muted);
 }
 
@@ -327,6 +327,7 @@ defineExpose({ reloadInfo: loadInfo });
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-sm);
   background-color: var(--bg-page);
+  overflow: hidden;
 }
 
 .shortcut-item {
@@ -334,7 +335,7 @@ defineExpose({ reloadInfo: loadInfo });
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  padding: 7px 10px;
+  padding: 8px 12px;
   font-size: 12px;
 }
 
@@ -344,13 +345,15 @@ defineExpose({ reloadInfo: loadInfo });
 
 .shortcut-kbd {
   flex-shrink: 0;
-  padding: 1px 6px;
-  border-radius: 3px;
+  padding: 2px 7px;
+  border-radius: var(--radius-xs);
   border: 1px solid var(--border-subtle);
-  background-color: var(--bg-surface);
+  background-color: var(--bg-elevated);
+  box-shadow: 0 1px 0 var(--border-subtle);
   color: var(--text-primary);
   font-family: Consolas, "Cascadia Mono", monospace;
   font-size: 11px;
+  font-variant-numeric: tabular-nums;
 }
 
 .shortcut-desc {

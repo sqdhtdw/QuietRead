@@ -322,15 +322,24 @@ function handleChangeColor(color: HighlightColor) {
 <style scoped>
 .sel-popover {
   position: fixed;
-  z-index: 65;
-  background-color: var(--bg-elevated);
-  border: 1px solid var(--border-strong);
-  border-radius: var(--radius-md);
+  z-index: var(--z-popover);
+  background-color: var(--glass-bg-reader);
+  backdrop-filter: var(--glass-filter);
+  -webkit-backdrop-filter: var(--glass-filter);
+  border: 1px solid var(--glass-border);
+  border-radius: var(--radius-pill);
+  box-shadow: var(--shadow-float), var(--glass-inner-border);
+  overflow: hidden;
   color: var(--text-primary);
   font-family: var(--font-ui);
   opacity: 0;
   pointer-events: auto;
   user-select: none;
+  transition: opacity 140ms ease;
+}
+
+.sel-popover.is-card {
+  border-radius: var(--radius-md);
 }
 
 .sel-popover.is-ready {
@@ -341,47 +350,49 @@ function handleChangeColor(color: HighlightColor) {
   display: inline-flex;
   align-items: center;
   gap: 2px;
-  height: 34px;
-  padding: 0 6px;
+  height: 38px;
+  padding: 0 8px;
   white-space: nowrap;
 }
 
 .swatch-row {
   display: inline-flex;
   align-items: center;
-  gap: 2px;
+  gap: 3px;
 }
 
 .swatch-btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 24px;
-  height: 24px;
-  border-radius: var(--radius-sm);
+  width: 26px;
+  height: 26px;
+  border-radius: var(--radius-pill);
+  transition: background-color var(--transition-fast), transform var(--transition-fast);
 }
 
 .swatch-btn:hover {
   background-color: var(--bg-hover);
+  transform: scale(1.08);
 }
 
 .swatch-dot {
-  width: 13px;
-  height: 13px;
+  width: 14px;
+  height: 14px;
   border-radius: 50%;
-  border: 1px solid transparent;
+  border: 1.5px solid transparent;
   display: block;
 }
 
 .swatch-btn.is-active .swatch-dot {
-  width: 15px;
-  height: 15px;
+  width: 16px;
+  height: 16px;
   border-width: 2px;
 }
 
 .bar-sep {
   width: 1px;
-  height: 14px;
+  height: 15px;
   margin: 0 4px;
   background-color: var(--border-subtle);
 }
@@ -390,24 +401,26 @@ function handleChangeColor(color: HighlightColor) {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  height: 26px;
-  padding: 0 8px;
-  border-radius: var(--radius-sm);
+  height: 28px;
+  padding: 0 9px;
+  border-radius: var(--radius-pill);
   font-size: 12px;
-  color: var(--text-secondary);
+  font-weight: 500;
+  color: var(--text-primary);
+  transition: background-color var(--transition-fast), color var(--transition-fast);
 }
 
 .bar-action:hover {
   background-color: var(--bg-hover);
-  color: var(--text-primary);
+  color: var(--accent);
 }
 
 .pop-card {
-  width: 288px;
-  padding: 10px 12px;
+  width: 296px;
+  padding: 12px 14px;
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 10px;
 }
 
 .pop-head {
@@ -418,8 +431,8 @@ function handleChangeColor(color: HighlightColor) {
 }
 
 .pop-title {
-  font-size: 12.5px;
-  font-weight: 500;
+  font-size: 13px;
+  font-weight: 600;
   color: var(--text-primary);
 }
 
@@ -433,10 +446,11 @@ function handleChangeColor(color: HighlightColor) {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 24px;
-  height: 24px;
-  border-radius: var(--radius-sm);
+  width: 26px;
+  height: 26px;
+  border-radius: var(--radius-pill);
   color: var(--text-secondary);
+  transition: background-color var(--transition-fast), color var(--transition-fast);
 }
 
 .pop-icon-btn:hover:not(:disabled) {
@@ -450,7 +464,7 @@ function handleChangeColor(color: HighlightColor) {
 
 .purify-preview {
   margin: 0;
-  padding: 6px 8px;
+  padding: 8px 10px;
   border-radius: var(--radius-sm);
   border: 1px solid var(--border-subtle);
   background-color: var(--bg-page);
@@ -458,7 +472,7 @@ function handleChangeColor(color: HighlightColor) {
   line-height: 1.5;
   color: var(--text-secondary);
   word-break: break-word;
-  max-height: 52px;
+  max-height: 54px;
   overflow: hidden;
   user-select: text;
 }
@@ -466,37 +480,38 @@ function handleChangeColor(color: HighlightColor) {
 .scope-seg {
   display: grid;
   grid-template-columns: repeat(2, 1fr);
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-sm);
-  overflow: hidden;
+  gap: 2px;
+  padding: 2px;
+  border-radius: var(--radius-pill);
+  background-color: var(--bg-surface);
 }
 
 .scope-btn {
-  height: 28px;
+  height: 26px;
+  border-radius: var(--radius-pill);
   font-size: 12px;
   color: var(--text-secondary);
-  background-color: var(--bg-page);
-}
-
-.scope-btn + .scope-btn {
-  border-left: 1px solid var(--border-subtle);
+  background-color: transparent;
+  transition: background-color var(--transition-fast), color var(--transition-fast),
+    box-shadow var(--transition-fast);
 }
 
 .scope-btn.is-active {
-  background-color: var(--bg-active);
+  background-color: var(--bg-elevated);
   color: var(--text-primary);
-  font-weight: 500;
+  font-weight: 600;
+  box-shadow: var(--shadow-segment);
 }
 
 .note-input {
   width: 100%;
-  min-height: 58px;
-  padding: 6px 8px;
+  min-height: 62px;
+  padding: 8px 10px;
   border-radius: var(--radius-sm);
   border: 1px solid var(--border-subtle);
   background-color: var(--bg-page);
   color: var(--text-primary);
-  font-size: 12px;
+  font-size: 12.5px;
   line-height: 1.5;
   resize: vertical;
   user-select: text;
@@ -517,8 +532,9 @@ function handleChangeColor(color: HighlightColor) {
 }
 
 .pop-btn {
-  height: 26px;
-  padding: 0 10px;
+  height: 28px;
+  padding: 0 12px;
+  border-radius: var(--radius-pill);
   font-size: 12px;
 }
 </style>

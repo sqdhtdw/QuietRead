@@ -222,182 +222,188 @@ onBeforeUnmount(() => {
 
 <template>
   <div class="library-page">
-    <TitleBar title="QuietRead">
-      <template #center>
-        <div class="search-box">
-          <Search :size="13" :stroke-width="1.6" class="search-icon" />
-          <input
-            v-model="searchDraft"
-            type="text"
-            class="search-input"
-            placeholder="搜索书名或作者"
-            aria-label="搜索书名或作者"
+    <div class="library-scroll-host">
+      <div class="library-sticky-chrome">
+        <TitleBar title="QuietRead" glass>
+          <template #center>
+            <div class="search-box">
+              <Search :size="13.5" :stroke-width="1.7" class="search-icon" />
+              <input
+                v-model="searchDraft"
+                type="text"
+                class="search-input"
+                placeholder="搜索书名或作者"
+                aria-label="搜索书名或作者"
+              />
+              <button
+                v-if="searchDraft"
+                type="button"
+                class="search-clear"
+                aria-label="清空搜索"
+                @click="clearSearch"
+              >
+                <X :size="12" :stroke-width="1.8" />
+              </button>
+            </div>
+          </template>
+
+          <template #right>
+            <button
+              type="button"
+              class="icon-btn"
+              :title="isDark ? '切换素白纸色' : '切换墨夜模式'"
+              :aria-label="isDark ? '切换素白纸色' : '切换墨夜模式'"
+              @click="toggleQuickTheme"
+            >
+              <Sun v-if="isDark" :size="15" :stroke-width="1.6" />
+              <Moon v-else :size="15" :stroke-width="1.6" />
+            </button>
+            <button
+              type="button"
+              class="icon-btn"
+              title="阅读统计"
+              aria-label="阅读统计"
+              @click="statsOpen = true"
+            >
+              <BarChart2 :size="15" :stroke-width="1.6" />
+            </button>
+            <button
+              type="button"
+              class="icon-btn"
+              title="系统设置"
+              aria-label="系统设置"
+              @click="openSettingsAt('general')"
+            >
+              <Settings :size="15" :stroke-width="1.6" />
+            </button>
+            <button
+              type="button"
+              class="btn import-btn"
+              @click="searchDialogOpen = true"
+            >
+              <Search :size="13" :stroke-width="1.7" />
+              <span>搜书</span>
+            </button>
+            <button
+              type="button"
+              class="btn btn-primary import-btn"
+              :disabled="lib.importing"
+              @click="libraryStore.pickAndImportFiles()"
+            >
+              <FolderPlus :size="13.5" :stroke-width="1.7" />
+              <span>{{ lib.importing ? "导入中…" : "导入" }}</span>
+            </button>
+          </template>
+        </TitleBar>
+
+        <div v-if="lib.importing" class="import-banner text-ellipsis">
+          {{ importStageText }}
+        </div>
+
+        <div class="library-controls-stack">
+          <ShelfGroupBar
+            :groups="lib.groups"
+            :active-filter="lib.groupFilter"
+            :all-count="lib.allBooksCount"
+            :ungrouped-count="lib.ungroupedCount"
+            @select="libraryStore.setGroupFilter"
+            @create-group="(name) => void libraryStore.addGroup(name)"
+            @rename-group="(oldName, newName) => void libraryStore.editGroup(oldName, newName)"
+            @reorder-group="(name, dir) => void libraryStore.moveGroupOrder(name, dir)"
+            @delete-group="(name) => void handleDeleteGroup(name)"
           />
+
+          <TagFilterBar
+            :status="lib.statusFilter"
+            :status-counts="lib.statusCounts"
+            :tag-id="lib.tagIdFilter"
+            :tags="lib.tags"
+            :sort-by="lib.sortBy"
+            :view-mode="lib.viewMode"
+            :batch-mode="lib.batchMode"
+            @update:status="
+              (val) => {
+                lib.statusFilter = val;
+                void libraryStore.fetchBooks();
+              }
+            "
+            @update:tag-id="
+              (val) => {
+                lib.tagIdFilter = val;
+                void libraryStore.fetchBooks();
+              }
+            "
+            @update:sort-by="
+              (val) => {
+                lib.sortBy = val;
+                void libraryStore.fetchBooks();
+              }
+            "
+            @update:view-mode="libraryStore.setViewMode"
+            @toggle-batch="handleToggleBatch"
+            @create-tag="libraryStore.addTag"
+            @rename-tag="(tag, name) => libraryStore.editTag(tag.id, name)"
+            @delete-tag="handleDeleteTag"
+          />
+        </div>
+      </div>
+
+      <main class="shelf-scroll" :class="{ 'has-batch-bar': lib.batchMode }">
+        <div v-if="lib.loading && lib.books.length === 0" class="empty-state">
+          <p class="empty-desc">正在加载书架…</p>
+        </div>
+
+        <div v-else-if="lib.books.length === 0 && !hasActiveFilter" class="empty-state">
+          <BookOpen :size="32" :stroke-width="1.3" class="empty-icon" />
+          <h2 class="empty-title">书架尚空</h2>
+          <p class="empty-desc">将本地 TXT、EPUB 文件或文件夹拖入窗口，或点击下方按钮导入。</p>
           <button
-            v-if="searchDraft"
             type="button"
-            class="search-clear"
-            aria-label="清空搜索"
-            @click="clearSearch"
+            class="btn btn-primary empty-action"
+            :disabled="lib.importing"
+            @click="libraryStore.pickAndImportFiles()"
           >
-            <X :size="12" :stroke-width="1.7" />
+            <Upload :size="14" :stroke-width="1.6" />
+            <span>导入本地书籍</span>
           </button>
         </div>
-      </template>
 
-      <template #right>
-        <button
-          type="button"
-          class="icon-btn"
-          :title="isDark ? '切换素白纸色' : '切换墨夜模式'"
-          :aria-label="isDark ? '切换素白纸色' : '切换墨夜模式'"
-          @click="toggleQuickTheme"
-        >
-          <Sun v-if="isDark" :size="15" :stroke-width="1.6" />
-          <Moon v-else :size="15" :stroke-width="1.6" />
-        </button>
-        <button
-          type="button"
-          class="icon-btn"
-          title="阅读统计"
-          aria-label="阅读统计"
-          @click="statsOpen = true"
-        >
-          <BarChart2 :size="15" :stroke-width="1.6" />
-        </button>
-        <button
-          type="button"
-          class="icon-btn"
-          title="系统设置"
-          aria-label="系统设置"
-          @click="openSettingsAt('general')"
-        >
-          <Settings :size="15" :stroke-width="1.6" />
-        </button>
-        <button
-          type="button"
-          class="btn import-btn"
-          @click="searchDialogOpen = true"
-        >
-          <Search :size="13" :stroke-width="1.6" />
-          <span>搜书</span>
-        </button>
-        <button
-          type="button"
-          class="btn import-btn"
-          :disabled="lib.importing"
-          @click="libraryStore.pickAndImportFiles()"
-        >
-          <FolderPlus :size="14" :stroke-width="1.6" />
-          <span>{{ lib.importing ? "导入中…" : "导入" }}</span>
-        </button>
-      </template>
-    </TitleBar>
+        <div v-else-if="lib.books.length === 0" class="empty-state">
+          <p class="empty-title">没有符合条件的书籍</p>
+          <button type="button" class="btn empty-action" @click="resetFilters">清除筛选条件</button>
+        </div>
 
-    <div v-if="lib.importing" class="import-banner text-ellipsis">
-      {{ importStageText }}
+        <div v-else-if="lib.viewMode === 'grid'" class="shelf-grid">
+          <BookCard
+            v-for="book in lib.books"
+            :key="book.id"
+            :book="book"
+            view-mode="grid"
+            :tag-names="resolveTagNames(book.tagIds)"
+            :batch-mode="lib.batchMode"
+            :selected="selectedSet.has(book.id)"
+            @open="handleOpenBook"
+            @menu="openMenu"
+            @toggle-select="(b, shift) => libraryStore.toggleSelectBook(b.id, shift)"
+          />
+        </div>
+
+        <div v-else class="shelf-list">
+          <BookCard
+            v-for="book in lib.books"
+            :key="book.id"
+            :book="book"
+            view-mode="list"
+            :tag-names="resolveTagNames(book.tagIds)"
+            :batch-mode="lib.batchMode"
+            :selected="selectedSet.has(book.id)"
+            @open="handleOpenBook"
+            @menu="openMenu"
+            @toggle-select="(b, shift) => libraryStore.toggleSelectBook(b.id, shift)"
+          />
+        </div>
+      </main>
     </div>
-
-    <ShelfGroupBar
-      :groups="lib.groups"
-      :active-filter="lib.groupFilter"
-      :all-count="lib.allBooksCount"
-      :ungrouped-count="lib.ungroupedCount"
-      @select="libraryStore.setGroupFilter"
-      @create-group="(name) => void libraryStore.addGroup(name)"
-      @rename-group="(oldName, newName) => void libraryStore.editGroup(oldName, newName)"
-      @reorder-group="(name, dir) => void libraryStore.moveGroupOrder(name, dir)"
-      @delete-group="(name) => void handleDeleteGroup(name)"
-    />
-
-    <TagFilterBar
-      :status="lib.statusFilter"
-      :status-counts="lib.statusCounts"
-      :tag-id="lib.tagIdFilter"
-      :tags="lib.tags"
-      :sort-by="lib.sortBy"
-      :view-mode="lib.viewMode"
-      :batch-mode="lib.batchMode"
-      @update:status="
-        (val) => {
-          lib.statusFilter = val;
-          void libraryStore.fetchBooks();
-        }
-      "
-      @update:tag-id="
-        (val) => {
-          lib.tagIdFilter = val;
-          void libraryStore.fetchBooks();
-        }
-      "
-      @update:sort-by="
-        (val) => {
-          lib.sortBy = val;
-          void libraryStore.fetchBooks();
-        }
-      "
-      @update:view-mode="libraryStore.setViewMode"
-      @toggle-batch="handleToggleBatch"
-      @create-tag="libraryStore.addTag"
-      @rename-tag="(tag, name) => libraryStore.editTag(tag.id, name)"
-      @delete-tag="handleDeleteTag"
-    />
-
-    <main class="shelf-scroll">
-      <div v-if="lib.loading && lib.books.length === 0" class="empty-state">
-        <p class="empty-desc">正在加载书架…</p>
-      </div>
-
-      <div v-else-if="lib.books.length === 0 && !hasActiveFilter" class="empty-state">
-        <BookOpen :size="30" :stroke-width="1.25" class="empty-icon" />
-        <h2 class="empty-title">书架尚空</h2>
-        <p class="empty-desc">将本地 TXT、EPUB 文件或文件夹拖入窗口，或点击下方按钮导入。</p>
-        <button
-          type="button"
-          class="btn btn-primary empty-action"
-          :disabled="lib.importing"
-          @click="libraryStore.pickAndImportFiles()"
-        >
-          <Upload :size="14" :stroke-width="1.6" />
-          <span>导入本地书籍</span>
-        </button>
-      </div>
-
-      <div v-else-if="lib.books.length === 0" class="empty-state">
-        <p class="empty-title">没有符合条件的书籍</p>
-        <button type="button" class="btn empty-action" @click="resetFilters">清除筛选条件</button>
-      </div>
-
-      <div v-else-if="lib.viewMode === 'grid'" class="shelf-grid">
-        <BookCard
-          v-for="book in lib.books"
-          :key="book.id"
-          :book="book"
-          view-mode="grid"
-          :tag-names="resolveTagNames(book.tagIds)"
-          :batch-mode="lib.batchMode"
-          :selected="selectedSet.has(book.id)"
-          @open="handleOpenBook"
-          @menu="openMenu"
-          @toggle-select="(b, shift) => libraryStore.toggleSelectBook(b.id, shift)"
-        />
-      </div>
-
-      <div v-else class="shelf-list">
-        <BookCard
-          v-for="book in lib.books"
-          :key="book.id"
-          :book="book"
-          view-mode="list"
-          :tag-names="resolveTagNames(book.tagIds)"
-          :batch-mode="lib.batchMode"
-          :selected="selectedSet.has(book.id)"
-          @open="handleOpenBook"
-          @menu="openMenu"
-          @toggle-select="(b, shift) => libraryStore.toggleSelectBook(b.id, shift)"
-        />
-      </div>
-    </main>
 
     <BatchActionBar
       v-if="lib.batchMode"
@@ -516,38 +522,73 @@ onBeforeUnmount(() => {
 
 <style scoped>
 .library-page {
+  position: relative;
   display: flex;
   flex-direction: column;
   width: 100%;
   height: 100%;
   min-height: 0;
+  background-color: var(--bg-page);
+}
+
+.library-scroll-host {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
+.library-scroll-host::-webkit-scrollbar-track {
+  margin-top: var(--titlebar-height);
+}
+
+.library-sticky-chrome {
+  position: sticky;
+  top: 0;
+  z-index: var(--z-sticky);
+  background-color: var(--glass-bg);
+  backdrop-filter: var(--glass-filter);
+  -webkit-backdrop-filter: var(--glass-filter);
+  border-bottom: 1px solid var(--glass-border);
+  box-shadow: 0 1px 0 var(--glass-border);
+  flex-shrink: 0;
+}
+
+.library-controls-stack {
+  display: flex;
+  flex-direction: column;
 }
 
 .search-box {
   position: relative;
   display: flex;
   align-items: center;
-  width: 248px;
+  width: 280px;
   max-width: 34vw;
 }
 
 .search-icon {
   position: absolute;
-  left: 9px;
+  left: 11px;
   color: var(--text-muted);
   pointer-events: none;
 }
 
 .search-input {
   width: 100%;
-  height: 26px;
-  padding: 0 26px 0 28px;
-  border-radius: var(--radius-sm);
+  height: 29px;
+  padding: 0 28px 0 31px;
+  border-radius: var(--radius-pill);
   border: 1px solid var(--border-subtle);
   background-color: var(--bg-surface);
   font-size: 12.5px;
   color: var(--text-primary);
-  transition: border-color var(--transition-fast), background-color var(--transition-fast);
+  transition:
+    border-color var(--transition-fast),
+    background-color var(--transition-fast),
+    box-shadow var(--transition-fast);
 }
 
 .search-input::placeholder {
@@ -555,52 +596,61 @@ onBeforeUnmount(() => {
 }
 
 .search-input:focus {
+  outline: none;
   background-color: var(--bg-elevated);
-  border-color: var(--border-strong);
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
 }
 
 .search-clear {
   position: absolute;
-  right: 5px;
+  right: 6px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   width: 18px;
   height: 18px;
+  border-radius: var(--radius-pill);
   color: var(--text-muted);
+  transition: background-color var(--transition-fast), color var(--transition-fast);
 }
 
 .search-clear:hover {
+  background-color: var(--bg-hover);
   color: var(--text-primary);
 }
 
 .import-btn {
-  height: 26px;
-  padding: 0 10px;
+  height: 28px;
+  padding: 0 12px;
+  border-radius: var(--radius-pill);
   font-size: 12.5px;
 }
 
 .import-banner {
-  padding: 6px 32px;
-  border-bottom: 1px solid var(--border-subtle);
-  background-color: var(--bg-surface);
+  padding: 5px 32px;
+  border-top: 1px solid var(--border-subtle);
+  background-color: var(--accent-soft);
   font-size: 12px;
-  color: var(--text-secondary);
+  color: var(--accent);
+  font-variant-numeric: tabular-nums;
   flex-shrink: 0;
 }
 
 .shelf-scroll {
   flex: 1;
-  min-height: 0;
-  overflow-y: auto;
-  padding: 28px 32px 48px;
+  padding: 26px 32px 48px;
+}
+
+.shelf-scroll.has-batch-bar {
+  padding-bottom: 84px;
 }
 
 .shelf-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(136px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));
   align-items: stretch;
-  gap: 30px 26px;
+  gap: 32px 26px;
   max-width: 1240px;
   margin: 0 auto;
 }
@@ -608,6 +658,7 @@ onBeforeUnmount(() => {
 .shelf-list {
   display: flex;
   flex-direction: column;
+  gap: 4px;
   max-width: 960px;
   margin: 0 auto;
 }
@@ -644,5 +695,7 @@ onBeforeUnmount(() => {
 
 .empty-action {
   margin-top: 8px;
+  border-radius: var(--radius-pill);
+  padding: 0 18px;
 }
 </style>

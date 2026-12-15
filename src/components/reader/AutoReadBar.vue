@@ -93,26 +93,31 @@ const emit = defineEmits<{
 .auto-read-bar {
   position: absolute;
   left: 50%;
-  bottom: 14px;
-  z-index: 25;
+  bottom: 16px;
+  z-index: var(--z-reader-chrome);
   transform: translate(-50%, 0);
   display: inline-flex;
   align-items: center;
   gap: 8px;
-  height: 34px;
-  padding: 0 8px 0 12px;
-  border: 1px solid var(--border-strong);
-  border-radius: var(--radius-md);
-  background-color: var(--bg-elevated);
+  height: 36px;
+  padding: 0 10px 0 14px;
+  border: 1px solid var(--glass-border);
+  border-radius: var(--radius-pill);
+  background-color: var(--glass-bg-reader);
+  backdrop-filter: var(--glass-filter);
+  -webkit-backdrop-filter: var(--glass-filter);
+  box-shadow: var(--shadow-float), var(--glass-inner-border);
+  overflow: hidden;
   color: var(--text-primary);
   font-family: var(--font-ui);
   font-size: 12px;
   white-space: nowrap;
   user-select: none;
-  transition: opacity 140ms ease, transform 140ms ease;
+  transition: opacity 150ms ease, transform 150ms ease;
 }
 
 .bar-label {
+  font-weight: 500;
   color: var(--text-secondary);
 }
 
@@ -129,8 +134,9 @@ const emit = defineEmits<{
 }
 
 .bar-value {
-  min-width: 62px;
+  min-width: 64px;
   text-align: center;
+  font-weight: 500;
   font-variant-numeric: tabular-nums;
   color: var(--text-primary);
 }
@@ -145,8 +151,9 @@ const emit = defineEmits<{
   justify-content: center;
   width: 24px;
   height: 24px;
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-pill);
   color: var(--text-secondary);
+  transition: background-color var(--transition-fast), color var(--transition-fast);
 }
 
 .bar-icon-btn:hover:not(:disabled) {

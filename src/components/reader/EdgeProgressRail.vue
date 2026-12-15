@@ -198,10 +198,10 @@ function handleClickTick(tick: RailTick) {
 .edge-rail {
   position: absolute;
   top: calc(var(--titlebar-height) + 12px);
-  bottom: 38px;
+  bottom: 42px;
   right: 6px;
   width: 10px;
-  z-index: 16;
+  z-index: var(--z-sticky);
   user-select: none;
 }
 
@@ -234,13 +234,14 @@ function handleClickTick(tick: RailTick) {
   display: block;
   width: 6px;
   height: 2px;
-  border-radius: 1px;
-  transition: width 120ms ease, opacity 120ms ease;
+  border-radius: var(--radius-pill);
+  transition: width 130ms ease, opacity 130ms ease;
 }
 
 .rail-tick.is-hovered .tick-bar,
 .rail-tick:focus-visible .tick-bar {
   width: 9px;
+  height: 2.5px;
 }
 
 .rail-tick.is-bookmark .tick-bar {
@@ -261,14 +262,17 @@ function handleClickTick(tick: RailTick) {
 
 .rail-tooltip {
   position: absolute;
-  right: 16px;
-  width: 224px;
-  padding: 8px 10px;
+  right: 18px;
+  width: 236px;
+  padding: 10px 12px;
   transform: translateY(-50%);
-  border: 1px solid var(--border-strong);
-  border-radius: var(--radius-sm);
-  background-color: var(--bg-elevated);
-  box-shadow: var(--shadow-subtle);
+  border: 1px solid var(--glass-border);
+  border-radius: var(--radius-md);
+  background-color: var(--glass-bg-reader);
+  backdrop-filter: var(--glass-filter);
+  -webkit-backdrop-filter: var(--glass-filter);
+  box-shadow: var(--shadow-float), var(--glass-inner-border);
+  overflow: hidden;
   pointer-events: none;
 }
 
@@ -276,15 +280,16 @@ function handleClickTick(tick: RailTick) {
   display: flex;
   align-items: center;
   gap: 6px;
-  margin-bottom: 4px;
+  margin-bottom: 5px;
 }
 
 .tooltip-badge {
   flex-shrink: 0;
-  padding: 1px 5px;
-  border-radius: 2px;
+  padding: 1px 7px;
+  border-radius: var(--radius-pill);
   font-size: 10.5px;
-  line-height: 1.3;
+  font-weight: 500;
+  line-height: 1.4;
   border: 1px solid var(--border-subtle);
   background-color: var(--bg-surface);
   color: var(--text-primary);
@@ -292,34 +297,40 @@ function handleClickTick(tick: RailTick) {
 
 .tooltip-badge.is-bookmark {
   border-color: var(--accent);
+  color: var(--accent);
+  background-color: var(--accent-soft);
 }
 
 .tooltip-badge.is-hl-amber {
   border-color: var(--hl-amber-line);
+  background-color: var(--hl-amber);
 }
 
 .tooltip-badge.is-hl-sage {
   border-color: var(--hl-sage-line);
+  background-color: var(--hl-sage);
 }
 
 .tooltip-badge.is-hl-rose {
   border-color: var(--hl-rose-line);
+  background-color: var(--hl-rose);
 }
 
 .tooltip-chapter {
   flex: 1;
   min-width: 0;
-  font-size: 11.5px;
-  font-weight: 500;
+  font-size: 12px;
+  font-weight: 600;
   color: var(--text-primary);
 }
 
 .tooltip-summary {
   margin: 0;
   font-size: 11.5px;
-  line-height: 1.45;
+  line-height: 1.5;
   color: var(--text-secondary);
   display: -webkit-box;
+  line-clamp: 2;
   -webkit-line-clamp: 2;
   -webkit-box-orient: vertical;
   overflow: hidden;
