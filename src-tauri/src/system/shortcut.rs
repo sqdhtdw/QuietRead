@@ -1,11 +1,15 @@
-use crate::error::{AppError, AppResult};
-use crate::state::AppState;
-use crate::system::toggle_main_visibility;
-use tauri::{AppHandle, Manager};
-use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
+use crate::error::AppResult;
+use tauri::AppHandle;
 
-/// 原子切换全局老板键：新键注册失败时保留旧键不变
+/// 原子切换全局老板键：新键注册失败时保留旧键不变（非 Windows 平台为安全空操作）
+#[cfg(target_os = "windows")]
 pub fn configure_boss_key(app: &AppHandle, enabled: bool, shortcut_raw: &str) -> AppResult<String> {
+    use crate::error::AppError;
+    use crate::state::AppState;
+    use crate::system::toggle_main_visibility;
+    use tauri::Manager;
+    use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
+
     let trimmed = shortcut_raw.trim().to_string();
     let state = app.state::<AppState>();
     let mut active_guard = state
@@ -59,4 +63,9 @@ pub fn configure_boss_key(app: &AppHandle, enabled: bool, shortcut_raw: &str) ->
     }
 
     Ok(trimmed)
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn configure_boss_key(_app: &AppHandle, _enabled: bool, shortcut_raw: &str) -> AppResult<String> {
+    Ok(shortcut_raw.trim().to_string())
 }

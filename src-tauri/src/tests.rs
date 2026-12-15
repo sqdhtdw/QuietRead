@@ -4952,3 +4952,107 @@ fn ai_recap_generate_mock_http_e2e_decoupled_and_spoiler_free() {
         "older chapter regeneration must not leak future recap"
     );
 }
+
+#[test]
+fn sandbox_secret_keyfile_encrypt_decrypt_roundtrip_and_tamper_rejection() {
+    use crate::system::secret::{
+        decrypt_secret, decrypt_with_sandbox_key, encrypt_with_sandbox_key, is_encrypted_secret,
+        load_or_create_sandbox_key_in, SANDBOX_KEY_FILE_NAME,
+    };
+
+    let dir = tempfile::tempdir().expect("create temp sandbox dir");
+    let key1 = load_or_create_sandbox_key_in(dir.path()).expect("create sandbox key");
+    let key2 = load_or_create_sandbox_key_in(dir.path()).expect("reload sandbox key");
+    assert_eq!(key1, key2, "sandbox key must be stably persisted and reused");
+    assert!(dir.path().join(SANDBOX_KEY_FILE_NAME).is_file());
+
+    // 空串保持原样
+    assert_eq!(encrypt_with_sandbox_key(&key1, "").unwrap(), "");
+
+    // 同一明文多次加密应生成不同随机 nonce 的密文且绝不包含明文
+    let plain = "WebDAV#Secret_iOS_2026!静阅";
+    let enc_a = encrypt_with_sandbox_key(&key1, plain).expect("encrypt a");
+    let enc_b = encrypt_with_sandbox_key(&key1, plain).expect("encrypt b");
+    assert!(is_encrypted_secret(&enc_a));
+    assert!(enc_a.starts_with("sandbox_hex:"));
+    assert_ne!(enc_a, enc_b);
+    assert!(!enc_a.contains(plain));
+    assert_eq!(decrypt_with_sandbox_key(&key1, &enc_a).as_deref(), Some(plain));
+    assert_eq!(decrypt_with_sandbox_key(&key1, &enc_b).as_deref(), Some(plain));
+
+    // 篡改密文任意字节应被 HMAC-SHA256 拦截
+    let mut tampered = enc_a.clone().into_bytes();
+    let last_idx = tampered.len() - 1;
+    tampered[last_idx] = if tampered[last_idx] == b'0' { b'1' } else { b'0' };
+    let tampered_str = String::from_utf8(tampered).unwrap();
+    assert_eq!(decrypt_with_sandbox_key(&key1, &tampered_str), None);
+
+    // 另一台设备的不同密钥无法解密
+    let other_dir = tempfile::tempdir().expect("create other sandbox dir");
+    let other_key = load_or_create_sandbox_key_in(other_dir.path()).expect("create other key");
+    assert_ne!(key1, other_key);
+    assert_eq!(decrypt_with_sandbox_key(&other_key, &enc_a), None);
+
+    // Windows 宿主遇到非本平台 sandbox_hex: 前缀时必须安全降级为空串，不得透传原始密文
+    #[cfg(target_os = "windows")]
+    assert_eq!(decrypt_secret(&enc_a), "");
+}
+
+#[test]
+fn redundant_cache_cleaner_protects_sandbox_key_file() {
+    use crate::commands::system::{clean_redundant_cache_with_options, scan_redundant_cache_with_options};
+    use crate::system::secret::SANDBOX_KEY_FILE_NAME;
+    use std::time::{Duration, SystemTime};
+
+    let (dir, db) = setup_temp_env();
+    let root_key = dir.path().join(SANDBOX_KEY_FILE_NAME);
+    let covers_dir = dir.path().join("covers");
+    let cache_dir = dir.path().join("cache");
+    fs::create_dir_all(&covers_dir).unwrap();
+    fs::create_dir_all(&cache_dir).unwrap();
+    let misplaced_key = cache_dir.join(SANDBOX_KEY_FILE_NAME);
+    fs::write(&root_key, b"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef")
+        .unwrap();
+    fs::write(&misplaced_key, b"protected-key-copy").unwrap();
+
+    let scan = scan_redundant_cache_with_options(&db, dir.path(), SystemTime::now(), Duration::ZERO)
+        .expect("scan with sandbox key");
+    assert_eq!(scan.orphan_cover_count, 0);
+    assert_eq!(scan.redundant_cache_count, 0);
+
+    let clean =
+        clean_redundant_cache_with_options(&db, dir.path(), SystemTime::now(), Duration::ZERO)
+            .expect("clean with sandbox key");
+    assert_eq!(clean.removed_cache_count, 0);
+    assert!(root_key.is_file());
+    assert!(misplaced_key.is_file());
+}
+
+#[test]
+fn extract_book_paths_from_urls_filters_and_deduplicates() {
+    use crate::system::single_instance::extract_book_paths_from_urls;
+    use url::Url;
+
+    let dir = tempfile::tempdir().expect("create temp url dir");
+    let epub = dir.path().join("sample.epub");
+    let txt = dir.path().join("notes.txt");
+    let pdf = dir.path().join("ignored.pdf");
+    let missing = dir.path().join("missing.epub");
+    fs::write(&epub, b"epub").unwrap();
+    fs::write(&txt, b"txt").unwrap();
+    fs::write(&pdf, b"pdf").unwrap();
+
+    let urls = vec![
+        Url::from_file_path(&epub).unwrap(),
+        Url::from_file_path(&epub).unwrap(),
+        Url::from_file_path(&txt).unwrap(),
+        Url::from_file_path(&pdf).unwrap(),
+        Url::from_file_path(&missing).unwrap(),
+        Url::parse("https://example.com/book.epub").unwrap(),
+    ];
+
+    let extracted = extract_book_paths_from_urls(&urls);
+    assert_eq!(extracted.len(), 2);
+    assert!(extracted.iter().any(|p| p.ends_with("sample.epub")));
+    assert!(extracted.iter().any(|p| p.ends_with("notes.txt")));
+}

@@ -2,12 +2,15 @@
 import { onBeforeUnmount, onMounted, ref } from "vue";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { BookOpen, Copy, Minus, Square, X } from "lucide-vue-next";
+import { isDesktopPlatform } from "@/utils/platform";
 
 defineProps<{
   title?: string;
   subtle?: boolean;
   glass?: boolean;
 }>();
+
+const showDesktopWindowControls = isDesktopPlatform();
 
 function getSafeCurrentWindow() {
   try {
@@ -58,6 +61,7 @@ async function handleClose() {
 }
 
 onMounted(async () => {
+  if (!showDesktopWindowControls) return;
   await syncMaximized();
   try {
     const appWindow = getSafeCurrentWindow();
@@ -98,7 +102,7 @@ onBeforeUnmount(() => {
       <div class="titlebar-tools" data-tauri-drag-region>
         <slot name="right" />
       </div>
-      <div class="titlebar-win-controls">
+      <div v-if="showDesktopWindowControls" class="titlebar-win-controls">
         <button
           class="win-btn"
           type="button"

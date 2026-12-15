@@ -14,15 +14,21 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::fs::{self, File};
 use std::io::Write;
+#[cfg(target_os = "windows")]
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
+#[cfg(target_os = "windows")]
 use std::process::{Child, Command, Stdio};
 use std::sync::Mutex;
+#[cfg(target_os = "windows")]
 use std::time::{Duration, Instant, UNIX_EPOCH};
+#[cfg(not(target_os = "windows"))]
+use std::time::Duration;
 
 const PROVIDER_ID: &str = "tomato";
 const PROVIDER_NAME: &str = "番茄下载器";
 const DEFAULT_SERVER_URL: &str = "http://127.0.0.1:18423";
+#[cfg(target_os = "windows")]
 const MANAGED_START_TIMEOUT: Duration = Duration::from_secs(12);
 const MAX_COVER_BYTES: usize = 2 * 1024 * 1024;
 const LIBRARY_CLOCK_TOLERANCE_MS: u64 = 2_000;
@@ -34,18 +40,18 @@ const PATH_SEGMENT_ENCODE_SET: &AsciiSet = &NON_ALPHANUMERIC
     .remove(b'.')
     .remove(b'~');
 
-#[cfg(windows)]
+#[cfg(target_os = "windows")]
 pub(crate) struct KillOnCloseJob {
     handle: windows_sys::Win32::Foundation::HANDLE,
 }
 
-#[cfg(windows)]
+#[cfg(target_os = "windows")]
 unsafe impl Send for KillOnCloseJob {}
 
-#[cfg(windows)]
+#[cfg(target_os = "windows")]
 unsafe impl Sync for KillOnCloseJob {}
 
-#[cfg(windows)]
+#[cfg(target_os = "windows")]
 impl KillOnCloseJob {
     pub(crate) fn create() -> Result<Self, String> {
         use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
@@ -92,7 +98,7 @@ impl KillOnCloseJob {
     }
 }
 
-#[cfg(windows)]
+#[cfg(target_os = "windows")]
 impl Drop for KillOnCloseJob {
     fn drop(&mut self) {
         use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
@@ -106,20 +112,7 @@ impl Drop for KillOnCloseJob {
     }
 }
 
-#[cfg(not(windows))]
-pub(crate) struct KillOnCloseJob;
-
-#[cfg(not(windows))]
-impl KillOnCloseJob {
-    pub(crate) fn create() -> Result<Self, String> {
-        Ok(Self)
-    }
-
-    pub(crate) fn assign_child(&self, _child: &Child) -> Result<(), String> {
-        Ok(())
-    }
-}
-
+#[cfg(target_os = "windows")]
 fn attach_kill_on_close_job(child: &Child) -> Option<KillOnCloseJob> {
     let job = match KillOnCloseJob::create() {
         Ok(job) => job,
@@ -135,12 +128,14 @@ fn attach_kill_on_close_job(child: &Child) -> Option<KillOnCloseJob> {
     Some(job)
 }
 
+#[cfg(target_os = "windows")]
 fn terminate_managed_process(mut proc_ref: ManagedProcess) {
     let _ = proc_ref.child.kill();
     let _ = proc_ref.child.wait();
     drop(proc_ref._job);
 }
 
+#[cfg(target_os = "windows")]
 struct ManagedProcess {
     exe_path_key: String,
     base_url: String,
@@ -159,6 +154,7 @@ pub struct TomatoProvider {
     data_dir: PathBuf,
     local_client: Result<Client, String>,
     remote_client: Result<Client, String>,
+    #[cfg(target_os = "windows")]
     managed: Mutex<Option<ManagedProcess>>,
     session: Mutex<Option<CachedSession>>,
 }
@@ -305,11 +301,13 @@ impl TomatoProvider {
             data_dir,
             local_client,
             remote_client,
+            #[cfg(target_os = "windows")]
             managed: Mutex::new(None),
             session: Mutex::new(None),
         }
     }
 
+    #[cfg(target_os = "windows")]
     fn bridge_dir(&self) -> PathBuf {
         self.data_dir.join("tomato-bridge")
     }
@@ -334,6 +332,7 @@ impl TomatoProvider {
         Ok(base.to_string())
     }
 
+    #[cfg(target_os = "windows")]
     fn local_client(&self) -> AppResult<&Client> {
         self.local_client
             .as_ref()
@@ -359,6 +358,7 @@ impl TomatoProvider {
         }
     }
 
+    #[cfg(target_os = "windows")]
     async fn ensure_managed_running(&self, raw_exe: &str) -> AppResult<String> {
         let exe_str = raw_exe.trim();
         if exe_str.is_empty() {
@@ -506,7 +506,16 @@ impl TomatoProvider {
         ))
     }
 
+    #[cfg(not(target_os = "windows"))]
+    async fn ensure_managed_running(&self, _raw_exe: &str) -> AppResult<String> {
+        Err(AppError::ProviderUnavailable(
+            "当前平台不支持托管本地下载器可执行文件，请切换为「连接已有服务」或使用 OPDS 书源"
+                .to_string(),
+        ))
+    }
+
     fn shutdown_managed(&self) {
+        #[cfg(target_os = "windows")]
         if let Ok(mut guard) = self.managed.lock() {
             if let Some(proc_ref) = guard.take() {
                 terminate_managed_process(proc_ref);
@@ -515,6 +524,7 @@ impl TomatoProvider {
     }
 
     /// 检查当前托管子进程是否已退出；若已退出则回收句柄、Job Object 与会话缓存并返回 true
+    #[cfg(target_os = "windows")]
     fn reap_dead_managed(&self, expected_base_url: &str) -> bool {
         let reaped = self
             .managed
@@ -542,6 +552,11 @@ impl TomatoProvider {
             self.clear_session();
         }
         reaped
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    fn reap_dead_managed(&self, _expected_base_url: &str) -> bool {
+        false
     }
 
     /// 封装请求发送：托管模式下若遇到连接异常且子进程恰好在复用瞬间退出，则自动拉起新实例并重试一次
@@ -864,18 +879,28 @@ impl BookProvider for TomatoProvider {
 
     fn validate_configured(&self, settings: &AppSettings) -> AppResult<()> {
         if Self::is_managed_mode(settings) {
-            let path = settings.tomato_exe_path.trim();
-            if path.is_empty() {
+            #[cfg(not(target_os = "windows"))]
+            {
                 return Err(AppError::ProviderUnavailable(
-                    "尚未选择本地下载器可执行文件".to_string(),
+                    "当前平台不支持托管本地下载器可执行文件，请切换为「连接已有服务」或使用 OPDS 书源"
+                        .to_string(),
                 ));
             }
-            if !Path::new(path).is_file() {
-                return Err(AppError::ProviderUnavailable(
-                    "配置的本地下载器文件不存在，请重新选择".to_string(),
-                ));
+            #[cfg(target_os = "windows")]
+            {
+                let path = settings.tomato_exe_path.trim();
+                if path.is_empty() {
+                    return Err(AppError::ProviderUnavailable(
+                        "尚未选择本地下载器可执行文件".to_string(),
+                    ));
+                }
+                if !Path::new(path).is_file() {
+                    return Err(AppError::ProviderUnavailable(
+                        "配置的本地下载器文件不存在，请重新选择".to_string(),
+                    ));
+                }
+                Ok(())
             }
-            Ok(())
         } else {
             Self::external_base_url(settings).map(|_| ())
         }
@@ -945,6 +970,7 @@ impl BookProvider for TomatoProvider {
                 .await
                 .map_err(|e| AppError::ProviderError(format!("解析下载器状态失败：{e}")))?;
 
+            #[cfg(target_os = "windows")]
             if is_managed {
                 if let Some(save_dir) = status.save_dir.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
                     if let Ok(mut guard) = self.managed.lock() {
@@ -956,6 +982,8 @@ impl BookProvider for TomatoProvider {
                     }
                 }
             }
+            #[cfg(not(target_os = "windows"))]
+            let _ = (&is_managed, &status.save_dir);
 
             let ver_label = status
                 .version
@@ -1328,6 +1356,7 @@ impl BookProvider for TomatoProvider {
             }
 
             // 托管模式本地目录兜底
+            #[cfg(target_os = "windows")]
             if is_managed {
                 let save_dir = self
                     .managed
@@ -1367,24 +1396,31 @@ impl BookProvider for TomatoProvider {
 
     fn on_settings_changed(&self, settings: &AppSettings) {
         self.clear_session();
-        if !Self::is_managed_mode(settings) {
-            self.shutdown_managed();
-            return;
+        #[cfg(target_os = "windows")]
+        {
+            if !Self::is_managed_mode(settings) {
+                self.shutdown_managed();
+                return;
+            }
+            let exe_trimmed = settings.tomato_exe_path.trim();
+            if exe_trimmed.is_empty() {
+                self.shutdown_managed();
+                return;
+            }
+            let next_key = normalize_exe_key(Path::new(exe_trimmed));
+            let should_stop = self
+                .managed
+                .lock()
+                .ok()
+                .and_then(|g| g.as_ref().map(|p| p.exe_path_key != next_key))
+                .unwrap_or(false);
+            if should_stop {
+                self.shutdown_managed();
+            }
         }
-        let exe_trimmed = settings.tomato_exe_path.trim();
-        if exe_trimmed.is_empty() {
-            self.shutdown_managed();
-            return;
-        }
-        let next_key = normalize_exe_key(Path::new(exe_trimmed));
-        let should_stop = self
-            .managed
-            .lock()
-            .ok()
-            .and_then(|g| g.as_ref().map(|p| p.exe_path_key != next_key))
-            .unwrap_or(false);
-        if should_stop {
-            self.shutdown_managed();
+        #[cfg(not(target_os = "windows"))]
+        {
+            let _ = settings;
         }
     }
 
@@ -1427,6 +1463,7 @@ async fn stream_response_to_file(resp: Response, dest: &Path) -> AppResult<()> {
     Ok(())
 }
 
+#[cfg(target_os = "windows")]
 fn list_local_library_rows(root: &Path) -> Vec<RemoteLibraryRow> {
     let Ok(entries) = fs::read_dir(root) else {
         return Vec::new();
@@ -1531,6 +1568,7 @@ fn is_loopback_url(base_url: &str) -> bool {
     }
 }
 
+#[cfg(target_os = "windows")]
 fn normalize_exe_key(path: &Path) -> String {
     let canon = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     canon.to_string_lossy().replace('/', "\\").to_ascii_lowercase()

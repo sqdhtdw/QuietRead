@@ -6,6 +6,13 @@ use std::fs;
 use tauri::http::{header, Request, Response, StatusCode};
 use tauri::{AppHandle, Manager};
 
+/// Windows WebView2 使用 http://<scheme>.localhost 承载自定义协议，Apple WKWebView 等非 Windows 平台使用 <scheme>://localhost
+#[cfg(target_os = "windows")]
+pub const QUIETREAD_PROTOCOL_ORIGIN: &str = "http://quietread.localhost";
+
+#[cfg(not(target_os = "windows"))]
+pub const QUIETREAD_PROTOCOL_ORIGIN: &str = "quietread://localhost";
+
 pub fn handle_quietread_protocol(app: &AppHandle, request: Request<Vec<u8>>) -> Response<Vec<u8>> {
     if request.method() != tauri::http::Method::GET {
         return empty_status(StatusCode::METHOD_NOT_ALLOWED);

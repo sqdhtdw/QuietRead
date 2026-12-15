@@ -19,7 +19,10 @@ pub fn cover_url_for(book_id: &str, cover_path: Option<&str>) -> Option<String> 
         .filter(|p| !p.is_empty())
         .map(|rel| {
             let version = rel.rsplit('/').next().unwrap_or(rel);
-            format!("http://quietread.localhost/cover/{book_id}?v={version}")
+            format!(
+                "{}/cover/{book_id}?v={version}",
+                crate::protocol::QUIETREAD_PROTOCOL_ORIGIN
+            )
         })
 }
 

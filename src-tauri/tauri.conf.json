@@ -27,7 +27,7 @@
       }
     ],
     "security": {
-      "csp": "default-src 'self'; img-src 'self' data: http://quietread.localhost https://quietread.localhost; media-src 'self' blob: data:; style-src 'self' 'unsafe-inline'; font-src 'self' data:"
+      "csp": "default-src 'self'; img-src 'self' data: quietread: http://quietread.localhost https://quietread.localhost; media-src 'self' blob: data:; style-src 'self' 'unsafe-inline'; font-src 'self' data:"
     }
   },
   "bundle": {
@@ -61,6 +61,9 @@
         "languages": ["SimpChinese"],
         "displayLanguageSelector": false
       }
+    },
+    "iOS": {
+      "minimumSystemVersion": "15.0"
     }
   },
   "plugins": {

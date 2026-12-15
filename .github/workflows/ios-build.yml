@@ -1,0 +1,231 @@
+name: Build iOS Unsigned IPA
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  build-ios:
+    runs-on: macos-latest
+    env:
+      CI: "true"
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Node.js 18
+        uses: actions/setup-node@v4
+        with:
+          node-version: 18
+          cache: yarn
+
+      - name: Setup Rust stable with aarch64-apple-ios
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios
+
+      - name: Cache Cargo artifacts
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: "./src-tauri -> target"
+
+      - name: Install frontend dependencies
+        run: yarn install --frozen-lockfile
+
+      - name: Typecheck and test frontend
+        run: |
+          yarn typecheck
+          yarn test
+
+      - name: Build frontend dist
+        run: yarn build
+
+      - name: Initialize Tauri iOS Xcode project and inject Info.plist
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ ! -d "src-tauri/gen/apple" ]; then
+            yarn tauri ios init --ci
+          fi
+
+          python3 - <<'PY'
+          import pathlib
+          import plistlib
+
+          overlay_path = pathlib.Path("src-tauri/Info.ios.plist")
+          with overlay_path.open("rb") as f:
+              overlay = plistlib.load(f)
+
+          apple_root = pathlib.Path("src-tauri/gen/apple")
+          candidates = [
+              p for p in apple_root.rglob("Info.plist")
+              if "build" not in {part.lower() for part in p.parts}
+              and not any(part.endswith(".xcodeproj") for part in p.parts)
+          ]
+          if not candidates:
+              raise SystemExit("未在 src-tauri/gen/apple 下找到目标 Info.plist")
+
+          for target in candidates:
+              with target.open("rb") as f:
+                  data = plistlib.load(f)
+              for key, value in overlay.items():
+                  data[key] = value
+              with target.open("wb") as f:
+                  plistlib.dump(data, f, fmt=plistlib.FMT_XML, sort_keys=False)
+              print(f"已注入 iOS Info.plist 声明：{target}")
+          PY
+
+      - name: Build unsigned arm64 iOS app bundle
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          find_ios_app() {
+            find src-tauri/gen/apple/build -maxdepth 6 -type d -name "*.app" \
+              ! -path "*Simulator*" ! -path "*simulator*" 2>/dev/null | head -n 1
+          }
+
+          set +e
+          yarn tauri ios build --target aarch64 --no-sign --ci
+          TAURI_STATUS=$?
+          set -e
+
+          APP_PATH="$(find_ios_app || true)"
+          if [ -z "$APP_PATH" ] || [ "$TAURI_STATUS" -ne 0 ]; then
+            echo "tauri ios build 未直接产出未签名 .app（exit=${TAURI_STATUS}），切换为 xcodebuild archive 免签名归档兜底..."
+            XCODEPROJ="$(find src-tauri/gen/apple -maxdepth 2 -type d -name "*.xcodeproj" | head -n 1)"
+            if [ -z "$XCODEPROJ" ]; then
+              echo "未找到生成的 .xcodeproj 工程" >&2
+              exit 1
+            fi
+
+            SCHEME="$(python3 - "$XCODEPROJ" <<'PY'
+          import json
+          import subprocess
+          import sys
+
+          proj = sys.argv[1]
+          raw = subprocess.check_output(["xcodebuild", "-list", "-json", "-project", proj], text=True)
+          schemes = json.loads(raw).get("project", {}).get("schemes", [])
+          preferred = next((s for s in schemes if s.lower().endswith("_ios")), None) or (schemes[0] if schemes else "")
+          if not preferred:
+              raise SystemExit("未找到可用 Xcode Scheme")
+          print(preferred)
+          PY
+            )"
+            echo "使用 Xcode 工程：${XCODEPROJ}，Scheme：${SCHEME}"
+
+            ARCHIVE_PATH="src-tauri/gen/apple/build/QuietRead-unsigned.xcarchive"
+            rm -rf "$ARCHIVE_PATH"
+            xcodebuild archive \
+              -project "$XCODEPROJ" \
+              -scheme "$SCHEME" \
+              -sdk iphoneos \
+              -configuration Release \
+              -destination "generic/platform=iOS" \
+              -archivePath "$ARCHIVE_PATH" \
+              CODE_SIGN_IDENTITY="" \
+              CODE_SIGNING_REQUIRED=NO \
+              CODE_SIGNING_ALLOWED=NO \
+              AD_HOC_CODE_SIGNING_ALLOWED=YES
+
+            APP_PATH="$(find "${ARCHIVE_PATH}/Products/Applications" -maxdepth 2 -type d -name "*.app" | head -n 1)"
+          fi
+
+          if [ -z "$APP_PATH" ] || [ ! -d "$APP_PATH" ]; then
+            echo "未能定位最终 iOS .app 产物目录" >&2
+            exit 1
+          fi
+
+          echo "IOS_APP_PATH=${APP_PATH}" >> "$GITHUB_ENV"
+          echo "已定位真机 .app：${APP_PATH}"
+
+      - name: Verify arm64 slice, Info.plist and package unsigned IPA
+        shell: bash
+        run: |
+          set -euo pipefail
+          APP_PATH="${IOS_APP_PATH}"
+          INFO_PLIST="${APP_PATH}/Info.plist"
+          plutil -lint "$INFO_PLIST"
+
+          EXEC_NAME="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$INFO_PLIST" 2>/dev/null || basename "$APP_PATH" .app)"
+          APP_BINARY="${APP_PATH}/${EXEC_NAME}"
+          if [ ! -f "$APP_BINARY" ]; then
+            echo "未找到主可执行二进制：${APP_BINARY}" >&2
+            exit 1
+          fi
+
+          ARCHS="$(lipo -archs "$APP_BINARY")"
+          echo "主二进制架构切片：${ARCHS}"
+          if ! printf '%s\n' "$ARCHS" | tr ' ' '\n' | grep -qx "arm64"; then
+            echo "架构校验失败：缺少真机 arm64 切片（实际：${ARCHS}）" >&2
+            exit 1
+          fi
+
+          python3 - "$INFO_PLIST" <<'PY'
+          import pathlib
+          import plistlib
+          import sys
+
+          with pathlib.Path(sys.argv[1]).open("rb") as f:
+              info = plistlib.load(f)
+          bg_modes = info.get("UIBackgroundModes") or []
+          doc_types = info.get("CFBundleDocumentTypes") or []
+          if "audio" not in bg_modes:
+              raise SystemExit(f"Info.plist 缺少后台音频声明 UIBackgroundModes=audio：{bg_modes}")
+          if not doc_types:
+              raise SystemExit("Info.plist 缺少 CFBundleDocumentTypes 文档打开关联声明")
+          print(f"Info.plist 校验通过：UIBackgroundModes={bg_modes}，文档类型数={len(doc_types)}")
+          PY
+
+          APP_VERSION="$(node -e "const c = require('./src-tauri/tauri.conf.json'); console.log(c.version);")"
+          IPA_NAME="QuietRead_${APP_VERSION}_ios-unsigned.ipa"
+          rm -rf dist-ipa Payload
+          mkdir -p dist-ipa Payload
+          cp -R "$APP_PATH" Payload/
+          rm -rf Payload/*.app/_CodeSignature
+          zip -qry "dist-ipa/${IPA_NAME}" Payload
+          rm -rf Payload
+
+          ls -lh "dist-ipa/${IPA_NAME}"
+          shasum -a 256 "dist-ipa/${IPA_NAME}"
+          echo "IOS_IPA_NAME=${IPA_NAME}" >> "$GITHUB_ENV"
+          echo "IOS_IPA_PATH=dist-ipa/${IPA_NAME}" >> "$GITHUB_ENV"
+
+      - name: Upload unsigned IPA workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.IOS_IPA_NAME }}
+          path: ${{ env.IOS_IPA_PATH }}
+          if-no-files-found: error
+
+      - name: Attach unsigned IPA to GitHub Release on version tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          READY=0
+          for attempt in $(seq 1 60); do
+            if gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+              READY=1
+              break
+            fi
+            echo "等待 GitHub Release ${RELEASE_TAG} 就绪（第 ${attempt}/60 次检查）..."
+            sleep 15
+          done
+          if [ "$READY" -ne 1 ]; then
+            echo "等待 GitHub Release ${RELEASE_TAG} 超时，IPA 已保存为 Workflow Artifact，请核查 Release 工作流状态" >&2
+            exit 1
+          fi
+          gh release upload "$RELEASE_TAG" "$IOS_IPA_PATH" --repo "$GITHUB_REPOSITORY" --clobber
+          echo "已将 ${IOS_IPA_NAME} 附加到 GitHub Release ${RELEASE_TAG}"

@@ -1,6 +1,8 @@
 use crate::models::SystemFont;
+#[cfg(windows)]
 use std::collections::BTreeSet;
 
+#[cfg(windows)]
 const RECOMMENDED_PREFIXES: &[&str] = &[
     "LXGW WenKai",
     "霞鹜文楷",
@@ -28,6 +30,7 @@ const RECOMMENDED_PREFIXES: &[&str] = &[
     "PingFang SC",
 ];
 
+#[cfg(windows)]
 fn is_recommended(family: &str) -> bool {
     RECOMMENDED_PREFIXES
         .iter()

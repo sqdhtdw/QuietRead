@@ -1184,18 +1184,30 @@ fn edge_tls_connector() -> AppResult<TlsConnector> {
     let cfg = CONFIG.get_or_init(|| {
         #[allow(deprecated)]
         let _ = rustls::crypto::ring::default_provider().install_default();
-        let mut roots = rustls::RootCertStore::empty();
-        let native = rustls_native_certs::load_native_certs();
-        for cert in native.certs {
-            let _ = roots.add(cert);
+
+        #[cfg(target_os = "windows")]
+        {
+            let mut roots = rustls::RootCertStore::empty();
+            let native = rustls_native_certs::load_native_certs();
+            for cert in native.certs {
+                let _ = roots.add(cert);
+            }
+            if roots.is_empty() {
+                return Err("未加载到可用的系统受信任根证书".to_string());
+            }
+            let client_cfg = rustls::ClientConfig::builder()
+                .with_root_certificates(roots)
+                .with_no_client_auth();
+            Ok(Arc::new(client_cfg))
         }
-        if roots.is_empty() {
-            return Err("未加载到可用的系统受信任根证书".to_string());
+
+        #[cfg(not(target_os = "windows"))]
+        {
+            use rustls_platform_verifier::ConfigVerifierExt;
+            let client_cfg = rustls::ClientConfig::with_platform_verifier()
+                .map_err(|err| format!("初始化系统受信任根证书校验器失败：{err}"))?;
+            Ok(Arc::new(client_cfg))
         }
-        let client_cfg = rustls::ClientConfig::builder()
-            .with_root_certificates(roots)
-            .with_no_client_auth();
-        Ok(Arc::new(client_cfg))
     });
     match cfg {
         Ok(arc) => Ok(TlsConnector::from(Arc::clone(arc))),

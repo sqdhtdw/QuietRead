@@ -658,7 +658,9 @@ fn write_epub_img(src: &str, alt: &str, book_id: &str, base_dir: &str, out: &mut
         return;
     };
     let encoded = encode_epub_url_path(&normalized);
-    out.push_str("<img src=\"http://quietread.localhost/epub/");
+    out.push_str("<img src=\"");
+    out.push_str(crate::protocol::QUIETREAD_PROTOCOL_ORIGIN);
+    out.push_str("/epub/");
     out.push_str(book_id);
     out.push('/');
     out.push_str(&encoded);

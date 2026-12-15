@@ -1,6 +1,7 @@
 import { reactive } from "vue";
 import { restartApp } from "@/api/system";
 import { checkAppUpdate, type DownloadEvent, type Update } from "@/api/updater";
+import { isIosPlatform } from "@/utils/platform";
 import { settingsStore } from "./settings";
 
 const DEFAULT_RELEASE_NOTES = "包含体验优化与问题修复";
@@ -60,6 +61,14 @@ function clearManualNotice() {
 
 async function checkForUpdate(options?: { silent?: boolean }): Promise<boolean> {
   const silent = options?.silent ?? false;
+
+  if (isIosPlatform()) {
+    if (!silent) {
+      state.manualNotice = "iOS 端请前往发布页下载新版 IPA 通过侧载工具更新";
+      state.manualNoticeKind = "muted";
+    }
+    return false;
+  }
 
   if (isBusyInstalling()) {
     if (!silent) {

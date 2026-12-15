@@ -13,12 +13,21 @@ mod tests;
 
 use crate::db::{settings_repo, DbManager};
 use crate::state::AppState;
-use crate::system::{opacity, shortcut, single_instance, startup_log, tray, webdav};
+#[cfg(target_os = "windows")]
+use crate::system::webdav;
+use crate::system::{opacity, secret, shortcut, startup_log, tray};
+#[cfg(any(target_os = "windows", target_os = "ios"))]
+use crate::system::single_instance;
 use std::sync::Arc;
+#[cfg(target_os = "windows")]
 use std::time::Duration;
-use tauri::{Manager, RunEvent, WindowEvent};
+#[cfg(target_os = "windows")]
+use tauri::WindowEvent;
+use tauri::{Manager, RunEvent};
 
+#[cfg(target_os = "windows")]
 const MAIN_SHOW_FALLBACK_DELAY: Duration = Duration::from_secs(4);
+#[cfg(target_os = "windows")]
 const EXIT_WEBDAV_SYNC_TIMEOUT: Duration = Duration::from_secs(4);
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -26,18 +35,18 @@ pub fn run() {
     startup_log::install_panic_hook();
     let mut builder = tauri::Builder::default();
 
-    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    #[cfg(target_os = "windows")]
     {
         builder = builder
             .plugin(tauri_plugin_single_instance::init(|app, args, cwd| {
                 single_instance::handle_second_instance(app, args, cwd);
             }))
-            .plugin(tauri_plugin_updater::Builder::new().build());
+            .plugin(tauri_plugin_updater::Builder::new().build())
+            .plugin(tauri_plugin_global_shortcut::Builder::new().build());
     }
 
-    let build_result = builder
+    builder = builder
         .plugin(tauri_plugin_dialog::init())
-        .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .register_uri_scheme_protocol("quietread", |ctx, request| {
             protocol::handle_quietread_protocol(ctx.app_handle(), request)
         })
@@ -47,6 +56,7 @@ pub fn run() {
                 err
             })?;
             startup_log::set_data_dir(data_dir.clone());
+            secret::set_data_dir(data_dir.clone());
 
             if let Err(err) = std::fs::create_dir_all(&data_dir) {
                 startup_log::log_error(
@@ -65,8 +75,11 @@ pub fn run() {
                 Box::new(err) as Box<dyn std::error::Error>
             })?;
 
-            let initial_files =
-                single_instance::extract_book_paths(std::env::args_os().skip(1));
+            #[cfg(target_os = "windows")]
+            let initial_files = single_instance::extract_book_paths(std::env::args_os().skip(1));
+            #[cfg(not(target_os = "windows"))]
+            let initial_files = Vec::new();
+
             let initial_settings = match settings_repo::get_app_settings(&db) {
                 Ok(settings) => settings,
                 Err(err) => {
@@ -103,6 +116,7 @@ pub fn run() {
             }
 
             if let Some(window) = app.get_webview_window("main") {
+                #[cfg(target_os = "windows")]
                 if initial_settings.always_on_top {
                     if let Err(err) = window.set_always_on_top(true) {
                         startup_log::log_warn(
@@ -123,23 +137,26 @@ pub fn run() {
                 }
 
                 // 若前端在限定时间内未能调用 show()（例如脚本加载或初始化异常），强制展示窗口以呈现诊断页
-                let fallback_handle = app.handle().clone();
-                std::thread::spawn(move || {
-                    std::thread::sleep(MAIN_SHOW_FALLBACK_DELAY);
-                    if startup_log::is_main_window_shown() {
-                        return;
-                    }
-                    if let Some(main_win) = fallback_handle.get_webview_window("main") {
-                        if matches!(main_win.is_visible(), Ok(false)) {
-                            startup_log::log_warn(
-                                "setup.show_fallback",
-                                "主窗口在 4 秒内未由前端主动显示，已执行兜底显示以便呈现启动诊断页",
-                            );
-                            startup_log::mark_main_window_shown();
-                            let _ = main_win.show();
+                #[cfg(target_os = "windows")]
+                {
+                    let fallback_handle = app.handle().clone();
+                    std::thread::spawn(move || {
+                        std::thread::sleep(MAIN_SHOW_FALLBACK_DELAY);
+                        if startup_log::is_main_window_shown() {
+                            return;
                         }
-                    }
-                });
+                        if let Some(main_win) = fallback_handle.get_webview_window("main") {
+                            if matches!(main_win.is_visible(), Ok(false)) {
+                                startup_log::log_warn(
+                                    "setup.show_fallback",
+                                    "主窗口在 4 秒内未由前端主动显示，已执行兜底显示以便呈现启动诊断页",
+                                );
+                                startup_log::mark_main_window_shown();
+                                let _ = main_win.show();
+                            }
+                        }
+                    });
+                }
             } else {
                 startup_log::log_error("setup.main_window", "未找到 label 为 main 的主窗口实例");
             }
@@ -157,8 +174,11 @@ pub fn run() {
                 }
             }
             Ok(())
-        })
-        .on_window_event(|window, event| {
+        });
+
+    #[cfg(target_os = "windows")]
+    {
+        builder = builder.on_window_event(|window, event| {
             if window.label() == "main" {
                 match event {
                     WindowEvent::Focused(true) => {
@@ -238,7 +258,10 @@ pub fn run() {
                     _ => {}
                 }
             }
-        })
+        });
+    }
+
+    let build_result = builder
         .invoke_handler(tauri::generate_handler![
             // 书籍与导入管理
             commands::books::import_books,
@@ -345,11 +368,16 @@ pub fn run() {
         }
     };
 
-    app.run(|app_handle, event| {
-        if let RunEvent::Exit = event {
+    app.run(|app_handle, event| match event {
+        RunEvent::Exit => {
             if let Some(state) = app_handle.try_state::<AppState>() {
                 state.shutdown_background_services();
             }
         }
+        #[cfg(target_os = "ios")]
+        RunEvent::Opened { urls } => {
+            single_instance::handle_opened_urls(app_handle, urls);
+        }
+        _ => {}
     });
 }

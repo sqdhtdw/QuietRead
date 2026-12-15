@@ -1,7 +1,6 @@
 use crate::engine::{is_supported_book_path, normalize_fs_path_for_dedup};
 use crate::models::OpenFilesEvent;
 use crate::state::AppState;
-use crate::system::show_and_focus_main;
 use std::collections::HashSet;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -44,6 +43,28 @@ where
     paths
 }
 
+/// 从系统「打开方式」传入的 URL 列表（如 iOS RunEvent::Opened）提取存在的 .txt / .epub 本地文件路径
+pub fn extract_book_paths_from_urls(urls: &[Url]) -> Vec<String> {
+    let mut paths = Vec::new();
+    let mut seen: HashSet<String> = HashSet::new();
+
+    for url in urls {
+        if !url.scheme().eq_ignore_ascii_case("file") {
+            continue;
+        }
+        let Ok(candidate) = url.to_file_path() else {
+            continue;
+        };
+        if is_supported_book_path(&candidate) {
+            let (display, key) = normalize_fs_path_for_dedup(&candidate);
+            if seen.insert(key) {
+                paths.push(display);
+            }
+        }
+    }
+    paths
+}
+
 fn parse_arg_candidate_path(raw: &str, cwd: Option<&Path>) -> Option<PathBuf> {
     let trimmed = raw.trim().trim_matches('"').trim();
     if trimmed.is_empty() || trimmed.starts_with('-') {
@@ -64,7 +85,20 @@ fn parse_arg_candidate_path(raw: &str, cwd: Option<&Path>) -> Option<PathBuf> {
     Some(path)
 }
 
+pub fn dispatch_open_files(app: &AppHandle, paths: Vec<String>) {
+    if paths.is_empty() {
+        return;
+    }
+    if let Some(state) = app.try_state::<AppState>() {
+        state.push_pending_files(paths.clone());
+    }
+    let _ = app.emit_to("main", "app://open-files", OpenFilesEvent { paths });
+}
+
+#[cfg(target_os = "windows")]
 pub fn handle_second_instance(app: &AppHandle, args: Vec<String>, cwd: String) {
+    use crate::system::show_and_focus_main;
+
     show_and_focus_main(app);
     let cwd_trimmed = cwd.trim();
     let cwd_path = if cwd_trimmed.is_empty() {
@@ -73,11 +107,11 @@ pub fn handle_second_instance(app: &AppHandle, args: Vec<String>, cwd: String) {
         Some(Path::new(cwd_trimmed))
     };
     let paths = extract_book_paths_with_cwd(args.into_iter().skip(1), cwd_path);
-    if paths.is_empty() {
-        return;
-    }
-    if let Some(state) = app.try_state::<AppState>() {
-        state.push_pending_files(paths.clone());
-    }
-    let _ = app.emit_to("main", "app://open-files", OpenFilesEvent { paths });
+    dispatch_open_files(app, paths);
+}
+
+#[cfg(any(target_os = "ios", target_os = "macos"))]
+pub fn handle_opened_urls(app: &AppHandle, urls: Vec<Url>) {
+    let paths = extract_book_paths_from_urls(&urls);
+    dispatch_open_files(app, paths);
 }

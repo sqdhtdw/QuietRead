@@ -8,7 +8,7 @@
 
 ### 1.1 产品定位
 - **项目名称**：QuietRead（当前版本：`2.0.0`）
-- **目标平台**：Windows 10 / Windows 11（x86_64，WebView2）
+- **目标平台**：Windows 10 / Windows 11（x86_64，WebView2）为主端；同步支持 iOS 15+（`aarch64-apple-ios`，WKWebView）跨平台后端条件编译与免签名 `.ipa` 云端侧载出包（移动端专属触控交互与安全区排版在后续独立阶段适配）
 - **核心理念**：参考 **Typora** 与 **Apple Books**，打造安静、克制、高留白、低干扰的轻量级本地小说阅读器，让正文始终处于视觉绝对中心，同时兼顾大体积 TXT（数十 MB、上万章）与标准 EPUB 图文书的流畅阅读。
 - **数据原则**：本地优先、离线可读；个人书库、缓存与 SQLite 数据库仅存于本机应用数据目录，严禁上传或纳入 Git 版本控制（仅应用内更新按需请求 GitHub Releases 公开清单）。
 
@@ -36,13 +36,13 @@
 ### 2.2 Rust 后端核心 Crates（`src-tauri/Cargo.toml`）
 | Crate | 关键特性 / 用途 |
 | --- | --- |
-| `tauri` (v2) | 桌面端核心运行时，启用 `tray-icon` 特性 |
+| `tauri` (v2) | 跨平台核心运行时（通用启用 `image-png`；仅 Windows 目标启用 `tray-icon`） |
 | `tauri-build` (v2) | 构建脚本 |
-| `tauri-plugin-dialog` (v2) | 原生文件选择（导入 `.txt`/`.epub`）、规则导出保存对话框 |
-| `tauri-plugin-single-instance` (v2) | 单实例锁，拦截二次启动参数并唤醒主窗口 |
-| `tauri-plugin-global-shortcut` (v2) | 全局快捷键（老板键快速隐藏/显示主窗口） |
-| `tauri-plugin-updater` (v2) | 基于免代理镜像 `latest-mirror.json`（优先）与 GitHub Releases `latest.json`（自动回退）及 Ed25519 签名的应用内自动检查、下载与更新 |
-| `rusqlite` | **必须启用 `bundled` 特性**，内置 SQLite 源码编译，零外部 DLL 依赖 |
+| `tauri-plugin-dialog` (v2) | 原生文件选择（导入 `.txt`/`.epub`）、规则导出保存对话框（跨平台） |
+| `tauri-plugin-single-instance` (v2) | **仅 Windows**：单实例锁，拦截二次启动参数并唤醒主窗口 |
+| `tauri-plugin-global-shortcut` (v2) | **仅 Windows**：全局快捷键（老板键快速隐藏/显示主窗口） |
+| `tauri-plugin-updater` (v2) | **仅 Windows**：基于免代理镜像 `latest-mirror.json`（优先）与 GitHub Releases `latest.json`（自动回退）及 Ed25519 签名的应用内自动检查、下载与更新 |
+| `rusqlite` | **必须启用 `bundled` 特性**，内置 SQLite 源码编译，零外部 DLL/系统库依赖 |
 | `chardetng` | 无 BOM 中文/多语种字节流编码探测 |
 | `encoding_rs` | 流式转码（UTF-8 / GBK / GB18030 / UTF-16LE / UTF-16BE → UTF-8） |
 | `regex` | 中文章节识别、广告净化正则编译与匹配、可选正则全文检索 |
@@ -52,63 +52,51 @@
 | `hanconv` (0.6) | 繁简互转（`t2s` / `s2t`），在输出章节标题与正文文本时按需实时转换（0.3.x 已 yank，锁定 0.6 系列） |
 | `serde` / `serde_json` | IPC DTO、配置表 JSON 序列化与反序列化 |
 | `thiserror` | 统一后端错误类型定义，映射为结构化 `CommandError` |
-| `sha2` | 计算导入文件 SHA-256 哈希，用于去重与生成稳定 `book_id` |
+| `sha2` | 计算导入文件 SHA-256 哈希，用于去重、生成稳定 `book_id` 及非 Windows 沙盒密钥认证流加密 |
 | `percent-encoding` | EPUB 内部 href、自定义协议 URL 与 Provider 下载路径段编解码 |
-| `reqwest` (0.13) | 复用 `rustls` + `ring` TLS 栈（`json` / `stream`），用于外部书籍来源（Tomato 桥接、OPDS 电子书库）与自定义 OpenAI 兼容 TTS 请求 |
-| `tokio-rustls` (0.26) / `rustls-native-certs` (0.8) | 直接复用 `Cargo.lock` 既有依赖与 `ring` 加密后端，提供轻量 RFC 6455 WSS 客户端支持微软在线自然语音 v2 协议（`Sec-MS-GEC` v2 复合令牌、双端点兜底、`403` 时钟偏差校准与 HTTP `CONNECT` 代理隧道） |
-| `base64` (0.23) / `url` (2) / `getrandom` (0.3) | 直接复用 `Cargo.lock` 既有依赖，用于 OPDS HTTP Basic Auth、URL 相对解析、封面/音频 Base64 编码与 WebSocket 握手/掩码随机数 |
+| `reqwest` (0.13) | 禁用 `default-features`（零 OpenSSL / `native-tls`），启用 `json` / `rustls-no-provider` / `stream`，统一复用纯 Rust `rustls` + `ring` TLS 栈 |
+| `tokio-rustls` (0.26) / `rustls-native-certs` (0.8) / `rustls-platform-verifier` (0.7) | 复用 `ring` 加密后端提供轻量 RFC 6455 WSS 客户端支持微软在线自然语音 v2 协议；Windows 使用 `rustls-native-certs`，非 Windows（含 iOS）使用 `rustls-platform-verifier` 对接系统根证书信任链 |
+| `base64` (0.23) / `url` (2) / `getrandom` (0.3) | 直接复用 `Cargo.lock` 既有依赖，用于 OPDS HTTP Basic Auth、URL 相对解析、封面/音频 Base64 编码与 WebSocket / 沙盒加密随机数 |
 | `futures-util` (0.3) | 流式读取外部下载器成品文件、OPDS 电子书与合成音频响应体 |
-| `notify` (8) | Windows 原生 `ReadDirectoryChangesW` 非递归目录监听（Watch Folder） |
-| `windows-sys` | 仅启用最小 Windows API 特性：`Win32_Foundation`、`Win32_Graphics_Gdi`（字体枚举）、`Win32_UI_WindowsAndMessaging`（整窗透明度）、`Win32_Security_Cryptography`（DPAPI 凭据静态加密）、`Win32_System_JobObjects` / `Win32_System_Threading`（托管子进程随宿主退出自动终止）、`Win32_System_Registry`（读取系统 WinINET 代理配置供 WSS 隧道复用） |
+| `notify` (8) | **仅 Windows**：原生 `ReadDirectoryChangesW` 非递归目录监听（Watch Folder） |
+| `windows-sys` | **仅 Windows**：最小 Win32 API 特性（字体枚举、整窗透明度、DPAPI 凭据加密、托管子进程 Job Object、WinINET 系统代理读取、本地日期） |
 
 ### 2.3 窗口与安全配置（`src-tauri/tauri.conf.json` 要点）
 - 主窗口 `label` 固定为 `"main"`，初始配置：`decorations: false`（自定义极简无边框标题栏）、`shadow: true`（保留 Windows 原生边缘微阴影与窗口吸附）、`resizable: true`、`width: 1120`、`height: 760`、`minWidth: 680`、`minHeight: 480`、`visible: false`（待首帧主题 CSS 与窗口尺寸应用完毕后再由前端/启动钩子显示，避免启动白屏闪烁）。
 - **透明度实现说明**：Tauri 2 核心窗口能力 schema **不提供**内置 `core:window:allow-set-opacity` 权限。整窗不透明度调节（范围 `0.35`～`1.0`）统一由后端自定义 Command `set_window_opacity` 实现：当 `opacity < 0.999` 时为窗口附加 Win32 `WS_EX_LAYERED` 样式位并调用 `SetLayeredWindowAttributes`；当 `opacity >= 0.999` 时**移除 `WS_EX_LAYERED` 样式位**并通知窗口刷新，避免 100% 不透明状态下 DWM 仍有分层合成开销，同时无需启用 `transparent: true`，完整保留 Windows 10/11 原生窗口阴影与 Aero Snap 性能。
 - **安装包目标、文件关联与更新产物**：`bundle.targets` 锁定为 `["nsis"]`，仅生成 Windows `.exe` 安装包，在 `bundle.fileAssociations` 配置 `.epub`（`application/epub+zip`）与 `.txt`（`text/plain`）系统文件关联，并开启 `bundle.createUpdaterArtifacts: true` 输出签名校验文件；`plugins.updater.endpoints` 顺序配置双端点（优先 `https://gh-proxy.com/https://github.com/sqdhtdw/QuietRead/releases/latest/download/latest-mirror.json`，失败自动回退官方 `latest.json`；工作流支持通过仓库变量 `vars.UPDATER_MIRROR_PREFIX` 替换镜像前缀），配置 Ed25519 公钥（私钥严禁入库）且 `windows.installMode` 设为 `"passive"`。工作流固定提取 Tag 附注传给 `releaseBody` 并关闭 `generateReleaseNotes`，前端 `UpdateDialog.vue` 剥离 Markdown 标记后纯文本插值渲染。
 - **文件系统隔离**：前端不引入 `tauri-plugin-fs`，所有文件读写、备份导入导出均由 Rust 后端受控完成；定位源文件 `reveal_book_in_explorer` 直接由 Rust 调用 `explorer.exe /select,<path>` 实现。
-- **CSP 策略**：严格限制 `default-src 'self'`，允许 `img-src 'self' data: http://quietread.localhost https://quietread.localhost`、`media-src 'self' blob: data:`（供多引擎 TTS 合成音频 `Blob` URL 播放）与 `style-src 'self' 'unsafe-inline'`（仅用于动态排版 CSS 变量），禁止 `unsafe-eval` 与任何远程外链资源加载。
+- **CSP 策略与自定义协议源**：严格限制 `default-src 'self'`，允许 `img-src 'self' data: quietread: http://quietread.localhost https://quietread.localhost`、`media-src 'self' blob: data:`（供多引擎 TTS 合成音频 `Blob` URL 播放）与 `style-src 'self' 'unsafe-inline'`（仅用于动态排版 CSS 变量），禁止 `unsafe-eval` 与任何远程外链资源加载。后端 `protocol::QUIETREAD_PROTOCOL_ORIGIN` 按目标平台自动区分 WebView2（`http://quietread.localhost`）与 Apple WKWebView（`quietread://localhost`）。
+- **跨平台条件编译与 iOS 云端构建边界**：
+  - `src-tauri/capabilities/` 拆分为通用 `default.json`（`core:default`、`core:event:default`、`dialog:allow-*`）与桌面专属 `desktop.json`（`platforms: ["windows", "linux", "macOS"]`，承载窗口控制、全局老板键与自动更新权限）；
+  - Windows 桌面专属模块（DPAPI、`opacity.rs`、`mini_window.rs`、`tray.rs`、`shortcut.rs`、`watcher.rs` 实时监听、`single_instance.rs`、`tomato.rs` 本地托管子进程与 `explorer.exe` 打开目录）均采用 `#[cfg(target_os = "windows")]` 隔离，非 Windows 平台提供同签名跨平台实现或安全 No-op 桩函数，保证 `lib.rs` 注册的全部 Commands 均可正常编译调用；
+  - 凭据静态加密在非 Windows（含 iOS）采用应用沙盒独立随机密钥文件（`{data_dir}/.quietread-sandbox.key`，Unix `0o600` 权限，已列入缓存清理受保护文件名白名单且不随备份导出）+ 纯 Rust `SHA-256` 流加密与 `HMAC-SHA256` 认证（`sandbox_hex:` 前缀），使 WebDAV、AI、OPDS 与自定义 TTS 密钥可在 iPhone 沙盒持久化；
+  - iOS 系统「打开方式」通过 `src-tauri/Info.ios.plist` 声明 `.epub` / `.txt` 文档类型、`LSSupportsOpeningDocumentsInPlace = false`（确保系统自动拷贝至应用沙盒 `Documents/Inbox/` 避免安全作用域受限）及 `UIBackgroundModes = ["audio"]` 后台音频播放能力，并在 `lib.rs` 监听 `#[cfg(target_os = "ios")] RunEvent::Opened { urls }`，将 `file://` URL 提取为本地路径写入 `pending_open_files` 并派发 `app://open-files`；同时通过 `src-tauri/tauri.ios.conf.json` 显式覆盖主窗口 `visible: true`（Tauri v2 自动按 RFC 7396 合并），防止 Windows 防白屏用的 `visible: false` 影响 iOS 首屏显示；
+  - 前端 `index.html` 声明 `viewport-fit=cover`，并通过 `src/utils/platform.ts` 在 iOS 端自动隐藏 Windows 自绘窗口控制按钮、跳过桌面自动更新器与桌面拖放监听；
+  - 云端构建由 `.github/workflows/ios-build.yml`（`macos-latest`，支持 `workflow_dispatch` 与 `v*` 标签并行触发）执行：`yarn tauri ios init --ci` → Python `plistlib` 合并 `src-tauri/Info.ios.plist` → `yarn tauri ios build --target aarch64 --no-sign --ci`（含 `xcodebuild archive` 免签名归档兜底）→ `lipo -archs` 校验真机 `arm64` 切片 → 打包 `QuietRead_<version>_ios-unsigned.ipa` 并上传 Artifact / 附加至 Release 资产（供免费 Apple ID 通过 Sideloadly / SideStore 侧载安装）；`src-tauri/gen/` 已在 `.gitignore` 中忽略。
 
-### 2.4 权限配置（`src-tauri/capabilities/default.json`）
+### 2.4 权限配置（`src-tauri/capabilities/default.json` & `desktop.json`）
 按最小权限原则仅绑定到 `"main"` 窗口：
 
 ```json
+// default.json（跨平台通用）
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "QuietRead 主窗口默认权限集合（最小权限原则）",
+  "description": "QuietRead 跨平台通用权限集合（最小权限原则）",
   "windows": ["main"],
   "permissions": [
     "core:default",
     "core:event:default",
-    "core:window:allow-start-dragging",
-    "core:window:allow-minimize",
-    "core:window:allow-unminimize",
-    "core:window:allow-maximize",
-    "core:window:allow-unmaximize",
-    "core:window:allow-toggle-maximize",
-    "core:window:allow-close",
-    "core:window:allow-hide",
-    "core:window:allow-show",
-    "core:window:allow-set-focus",
-    "core:window:allow-set-title",
-    "core:window:allow-set-always-on-top",
-    "core:window:allow-set-fullscreen",
-    "core:window:allow-is-maximized",
-    "core:window:allow-is-minimized",
-    "core:window:allow-is-visible",
-    "core:window:allow-is-always-on-top",
-    "core:window:allow-is-fullscreen",
     "dialog:allow-open",
     "dialog:allow-save",
     "dialog:allow-message",
-    "dialog:allow-confirm",
-    "global-shortcut:allow-register",
-    "global-shortcut:allow-unregister",
-    "global-shortcut:allow-is-registered",
-    "updater:default"
+    "dialog:allow-confirm"
   ]
 }
 ```
+
+桌面端窗口控制（`core:window:allow-*`）、全局快捷键（`global-shortcut:allow-*`）与自动更新（`updater:default`）独立配置于 `src-tauri/capabilities/desktop.json`（限定 `"platforms": ["windows", "linux", "macOS"]`），避免 iOS 交叉编译期触发桌面插件权限校验失败。
 
 > 注：前端不直接操作本地文件系统，因此不配置 `tauri-plugin-fs` 与 `fs:allow-*` 权限；全局快捷键虽在 capabilities 声明对应插件权限，但业务层**统一通过 Rust Command `set_boss_key` 执行解析、冲突检测、注销旧键、注册新键与落库**。
 
@@ -124,6 +112,7 @@ com.quietread.app/
 ├── quietread.db                  # SQLite 主数据库
 ├── quietread.db-wal              # WAL 日志（运行时生成）
 ├── quietread.db-shm              # WAL 共享内存索引（运行时生成）
+├── .quietread-sandbox.key        # 仅非 Windows / iOS：应用沙盒随机主密钥（0o600，受清理白名单保护且不导出）
 ├── cache/
 │   ├── txt/
 │   │   └── {book_id}.utf8.txt    # 规范化清洗后的 UTF-8 纯文本缓存

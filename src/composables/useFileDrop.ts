@@ -1,11 +1,13 @@
 import { onBeforeUnmount, onMounted, ref } from "vue";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
+import { isIosPlatform } from "@/utils/platform";
 
 export function useFileDrop(onDropPaths: (paths: string[]) => void) {
   const isDragging = ref(false);
   let unlisten: (() => void) | null = null;
 
   onMounted(async () => {
+    if (isIosPlatform()) return;
     try {
       const webview = getCurrentWebview();
       unlisten = await webview.onDragDropEvent((event) => {

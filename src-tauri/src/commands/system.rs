@@ -63,9 +63,12 @@ pub async fn update_app_settings(
                 &updated,
             );
         } else {
+            #[cfg(target_os = "windows")]
             if let Some(pin) = pin_patch {
                 let _ = window.set_always_on_top(pin);
             }
+            #[cfg(not(target_os = "windows"))]
+            let _ = pin_patch;
             if let Some(op) = opacity_patch {
                 let _ = win_opacity::apply_window_opacity(&window, op);
             }
@@ -259,6 +262,7 @@ pub async fn import_backup(
     // 恢复后同步窗口置顶、透明度与老板键偏好
     if let Ok(settings) = settings_repo::get_app_settings(&state.db) {
         if let Some(window) = app.get_webview_window("main") {
+            #[cfg(target_os = "windows")]
             let _ = window.set_always_on_top(settings.always_on_top);
             let _ = win_opacity::apply_window_opacity(&window, settings.window_opacity);
         }
@@ -305,6 +309,7 @@ pub fn restart_app(app: AppHandle) {
     if let Some(state) = app.try_state::<AppState>() {
         state.shutdown_background_services();
     }
+    #[cfg(target_os = "windows")]
     app.restart();
 }
 
@@ -756,6 +761,7 @@ fn is_protected_filename(path: &Path) -> bool {
     lower.starts_with("quietread.db")
         || lower == "pre-sync-backup.db"
         || lower == "webdav-sync-cache.json"
+        || lower == crate::system::secret::SANDBOX_KEY_FILE_NAME
 }
 
 fn is_file_old_enough(meta: &fs::Metadata, now: SystemTime, min_age: Duration) -> bool {
