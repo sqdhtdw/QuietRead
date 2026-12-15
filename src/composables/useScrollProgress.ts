@@ -3,6 +3,8 @@ import { onBeforeUnmount, type Ref } from "vue";
 export interface ScrollSnapshot {
   scrollRatio: number;
   anchorSnippet: string;
+  blockIndex?: number;
+  charOffset?: number;
 }
 
 interface UseScrollProgressOptions {
@@ -34,6 +36,7 @@ export function useScrollProgress(options: UseScrollProgressOptions) {
     const scrollRatio = maxScroll <= 0 ? 0 : Math.min(1, Math.max(0, el.scrollTop / maxScroll));
 
     let anchorSnippet = "";
+    let blockIndex: number | undefined;
     const containerTop = el.getBoundingClientRect().top;
     const blocks = el.querySelectorAll<HTMLElement>(BLOCK_SELECTOR);
     for (let i = 0; i < blocks.length; i += 1) {
@@ -43,12 +46,13 @@ export function useScrollProgress(options: UseScrollProgressOptions) {
         const text = normalizeSnippet(block.textContent ?? "");
         if (text.length >= 2) {
           anchorSnippet = text;
+          blockIndex = i;
           break;
         }
       }
     }
 
-    return { scrollRatio, anchorSnippet };
+    return { scrollRatio, anchorSnippet, blockIndex, charOffset: 0 };
   }
 
   function handleScroll() {
@@ -102,11 +106,13 @@ export function useScrollProgress(options: UseScrollProgressOptions) {
     pendingSnapshot = null;
   }
 
-  /** 按恢复优先级：高亮 ID -> EPUB 锚点 ID -> anchorSnippet 段落文本 -> scrollRatio */
+  /** 按恢复优先级：高亮 ID -> EPUB 锚点 ID -> 段落/字符锚点 -> anchorSnippet 段落文本 -> scrollRatio */
   function restorePosition(params: {
     highlightId?: string | null;
     anchorId?: string | null;
     anchorSnippet?: string;
+    blockIndex?: number;
+    charOffset?: number;
     scrollRatio: number;
   }) {
     const el = options.containerRef.value;
@@ -131,6 +137,17 @@ export function useScrollProgress(options: UseScrollProgressOptions) {
       if (target && el.contains(target)) {
         const offset =
           target.getBoundingClientRect().top - el.getBoundingClientRect().top + el.scrollTop - 20;
+        el.scrollTop = Math.max(0, offset);
+        return;
+      }
+    }
+
+    if (typeof params.blockIndex === "number" && params.blockIndex >= 0) {
+      const blocks = el.querySelectorAll<HTMLElement>(BLOCK_SELECTOR);
+      const block = blocks[params.blockIndex];
+      if (block) {
+        const offset =
+          block.getBoundingClientRect().top - el.getBoundingClientRect().top + el.scrollTop - 20;
         el.scrollTop = Math.max(0, offset);
         return;
       }

@@ -72,7 +72,8 @@
   - Windows 桌面专属模块（DPAPI、`opacity.rs`、`mini_window.rs`、`tray.rs`、`shortcut.rs`、`watcher.rs` 实时监听、`single_instance.rs`、`tomato.rs` 本地托管子进程与 `explorer.exe` 打开目录）均采用 `#[cfg(target_os = "windows")]` 隔离，非 Windows 平台提供同签名跨平台实现或安全 No-op 桩函数，保证 `lib.rs` 注册的全部 Commands 均可正常编译调用；
   - 凭据静态加密在非 Windows（含 iOS）采用应用沙盒独立随机密钥文件（`{data_dir}/.quietread-sandbox.key`，Unix `0o600` 权限，已列入缓存清理受保护文件名白名单且不随备份导出）+ 纯 Rust `SHA-256` 流加密与 `HMAC-SHA256` 认证（`sandbox_hex:` 前缀），使 WebDAV、AI、OPDS 与自定义 TTS 密钥可在 iPhone 沙盒持久化；
   - iOS 系统「打开方式」通过 `src-tauri/Info.ios.plist` 声明 `.epub` / `.txt` 文档类型、`LSSupportsOpeningDocumentsInPlace = false`（确保系统自动拷贝至应用沙盒 `Documents/Inbox/` 避免安全作用域受限）、`CADisableMinimumFrameDurationOnPhone = true`（解锁 iPhone ProMotion 120Hz 高刷新率滚动与动画）及 `UIBackgroundModes = ["audio"]` 后台音频播放能力，并在 `lib.rs` 监听 `#[cfg(target_os = "ios")] RunEvent::Opened { urls }`，将 `file://` URL 提取为本地路径写入 `pending_open_files` 并派发 `app://open-files`；同时通过 `src-tauri/tauri.ios.conf.json` 显式覆盖主窗口 `visible: true`（Tauri v2 自动按 RFC 7396 合并），防止 Windows 防白屏用的 `visible: false` 影响 iOS 首屏显示；
-  - 前端 `index.html` 声明 `viewport-fit=cover`，全局 `tokens.css` / `base.css` 统一映射 `--safe-top` / `--safe-bottom` / `--safe-left` / `--safe-right`（`env(safe-area-inset-*, 0px)`）、禁用整页 `overscroll-behavior` 回弹并在 `< 640px` 强制表单输入字号 `16px` 防止 iOS 聚焦放大；通过 `src/utils/platform.ts` 在 iOS 端自动隐藏 Windows 窗口控制按钮、摸鱼小窗/置顶按钮并跳过桌面自动更新器与桌面拖放监听；`< 640px` 书架顶栏采用双行布局（首行汉堡侧边栏菜单 + 标题 + 不折行搜书/导入按钮，次行全宽搜索框），筛选栏支持横向平滑滚动不裁切，设置弹窗自动转为全屏单列 + 顶部横向分类胶囊，阅读器顶底工具栏由轻点阅读区中央触控呼出/收起；
+  - 前端 `index.html` 声明 `viewport-fit=cover`，全局 `tokens.css` / `base.css` 统一映射 `--safe-top` / `--safe-bottom` / `--safe-left` / `--safe-right`（`env(safe-area-inset-*, 0px)`）、禁用整页 `overscroll-behavior` 回弹并在 `< 640px` 强制表单输入字号 `16px` 防止 iOS 聚焦放大；通过 `src/utils/platform.ts` 在 iOS 端自动隐藏 Windows 窗口控制按钮、摸鱼小窗/置顶按钮并跳过桌面自动更新器与桌面拖放监听；`< 640px` 书架顶栏采用双行布局（首行汉堡侧边栏菜单 + 标题 + 不折行搜书/导入按钮，次行全宽搜索框），筛选栏支持横向平滑滚动不裁切，设置弹窗自动转为全屏单列 + 顶部横向分类胶囊；
+  - **120Hz 左右仿真翻页与手势引擎（`pageTurnMode`）**：`app_settings` 新增 `pageTurnMode`（`scroll` 上下滚动 / `slide` 左右平移 / `curl` 左右仿真，iOS 端默认 `curl` + 单栏分页，桌面端默认 `scroll`，老库缺省按既有 `readingMode` 平滑回退）。分页舞台在扣除安全区与水平边距后严格按 `Math.floor` 整数像素对齐 `column-width` / `pageStride` / `translate3d`，配合段落索引与首字符偏移双锚点保位防重排跳变；分页态提供三段式点击热区（左 `30%` 上一页 / 中 `40%` 切换顶底栏 / 右 `30%` 下一页）与触摸跟手拖拽（`10px` 死区保护长按划词，桌面宽屏 `>= 640px` 禁用鼠标左键拖拽保留原生划词；位移超 `25%` 或轻扫速度达标则以 `280ms`～`320ms` `cubic-bezier(0.22, 1, 0.36, 1)` 补全翻页，否则平滑回弹）；`curl` 模式保持正文原生 DOM `@3x` 锐度，以双层过渡页 + `perspective(1800px)` + 左侧书脊 `transform-origin: 0% 50%` 绕轴 `-95deg` 偏转、卷边背面微透光层、折痕高光线与底层动态投影（纯 `transform`/`opacity` GPU 合成）实现 120Hz 顺滑翻页，并全面联动跨章翻页、TTS 听书跨页自动翻页与自动阅读定时翻页；
   - 云端构建由 `.github/workflows/ios-build.yml`（`macos-latest`，支持 `workflow_dispatch` 与 `v*` 标签并行触发）执行：`yarn tauri ios init --ci` → Python `plistlib` 合并 `src-tauri/Info.ios.plist` → `yarn tauri ios build --target aarch64 --no-sign --ci`（含 `xcodebuild archive` 免签名归档兜底）→ `lipo -archs` 校验真机 `arm64` 切片 → 打包 `QuietRead_<version>_ios-unsigned.ipa` 并上传 Artifact / 附加至 Release 资产（供免费 Apple ID 通过 Sideloadly / SideStore 侧载安装）；`src-tauri/gen/` 已在 `.gitignore` 中忽略。
 
 ### 2.4 权限配置（`src-tauri/capabilities/default.json` & `desktop.json`）
@@ -316,7 +317,7 @@ com.quietread.app/
 - `Ctrl+T`：切换目录抽屉
 - `Ctrl+F`：打开书内全文检索抽屉并聚焦输入框
 - `Ctrl+B`：在当前位置添加书签（书签抽屉支持「书签 / 标注」双 Tab 切换管理）
-- `Ctrl+,`：切换排版外观面板（含「上下滚动 / 单栏翻页 / 双栏翻页」模式切换与「跟随系统深浅色」开关）
+- `Ctrl+,`：切换排版外观面板（含「上下滚动 / 左右平移 / 左右仿真」翻页模式、页边距调节与「跟随系统深浅色」开关）
 - `Alt+M`：一键进入 / 退出极简「摸鱼小窗」模式（临时放宽最小尺寸至 `280×160`、双栏自动单栏、顶部悬停浮现拖拽与还原细栏，退出阅读页自动还原，小窗态关闭应用不覆写普通窗口默认配置）
 - `F11`：切换全屏阅读
 - `Esc`：依次关闭划词/批注浮层 → 最顶层弹窗/抽屉 → 退出全屏 → 保持阅读态

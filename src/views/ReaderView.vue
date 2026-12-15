@@ -54,7 +54,8 @@ const canvasRef = ref<InstanceType<typeof ReaderCanvas> | null>(null);
 const scrollContainerRef = ref<HTMLElement | null>(null);
 
 const readingMode = computed(() => s.data.readingMode);
-const isPaginated = computed(() => readingMode.value !== "scroll");
+const pageTurnMode = computed(() => s.data.pageTurnMode);
+const isPaginated = computed(() => pageTurnMode.value !== "scroll");
 const layoutKey = computed(
   () =>
     `${s.data.fontFamily}|${s.data.fontSize}|${s.data.fontWeight}|${s.data.lineHeight}|${s.data.paragraphSpacing}|${s.data.firstLineIndent}`,
@@ -641,6 +642,10 @@ function handleUserTurnPage() {
   if (autoRead.active.value) {
     autoRead.resetFlipTimer();
   }
+  if (isTouchChromeMode() && topBarRevealed.value && !chromePinnedOpen.value) {
+    clearHideTimer();
+    topBarRevealed.value = false;
+  }
 }
 
 async function applyRestoreRequest(
@@ -704,51 +709,68 @@ watch(
   },
 );
 
-watch(readingMode, async (nextMode, prevMode) => {
-  if (nextMode === prevMode) return;
-  dismissSelectionUi();
-  clearBrowserSelection();
-  cancelPaginatedPersist();
-  scrollTracker.cancelPending();
+watch(
+  () => [readingMode.value, pageTurnMode.value] as const,
+  async ([nextReading, nextTurn], [prevReading, prevTurn]) => {
+    if (nextReading === prevReading && nextTurn === prevTurn) return;
+    const prevWasPaginated = prevTurn !== "scroll";
+    const nextIsPaginated = nextTurn !== "scroll";
+    // 仅在 slide <-> curl 之间切换且分栏配置未变时，保持当前分页位置与页码不变
+    if (prevWasPaginated && nextIsPaginated && nextReading === prevReading) {
+      return;
+    }
 
-  const preserved = {
-    scrollRatio: r.scrollRatio,
-    anchorSnippet: lastSnapshot.anchorSnippet,
-  };
-  const el = scrollContainerRef.value;
-  if (nextMode === "scroll" && el) {
-    el.scrollLeft = 0;
-    pageIndex.value = 0;
-    totalPages.value = 1;
-  }
+    dismissSelectionUi();
+    clearBrowserSelection();
+    cancelPaginatedPersist();
+    scrollTracker.cancelPending();
 
-  await nextTick();
-  window.requestAnimationFrame(async () => {
-    if (!r.chapter) return;
-    if (nextMode !== "scroll") {
-      const snap = await canvasRef.value?.restorePaginatedPosition({
-        anchorSnippet: preserved.anchorSnippet,
-        scrollRatio: preserved.scrollRatio,
-      });
-      if (snap) {
+    const liveSnap = captureActiveSnapshot();
+    const preserved = {
+      scrollRatio: liveSnap.scrollRatio || r.scrollRatio,
+      anchorSnippet: liveSnap.anchorSnippet || lastSnapshot.anchorSnippet,
+      blockIndex: liveSnap.blockIndex ?? lastSnapshot.blockIndex,
+      charOffset: liveSnap.blockIndex !== undefined ? (liveSnap.charOffset ?? 0) : lastSnapshot.charOffset,
+    };
+    const el = scrollContainerRef.value;
+    if (!nextIsPaginated && el) {
+      el.scrollLeft = 0;
+      pageIndex.value = 0;
+      totalPages.value = 1;
+    }
+
+    await nextTick();
+    window.requestAnimationFrame(async () => {
+      if (!r.chapter) return;
+      if (nextIsPaginated) {
+        const snap = await canvasRef.value?.restorePaginatedPosition({
+          anchorSnippet: preserved.anchorSnippet,
+          blockIndex: preserved.blockIndex,
+          charOffset: preserved.charOffset,
+          scrollRatio: preserved.scrollRatio,
+        });
+        if (snap) {
+          lastSnapshot = snap;
+          readerStore.updateLiveScroll(snap.scrollRatio);
+        }
+      } else {
+        scrollTracker.restorePosition({
+          anchorSnippet: preserved.anchorSnippet,
+          blockIndex: preserved.blockIndex,
+          charOffset: preserved.charOffset,
+          scrollRatio: preserved.scrollRatio,
+        });
+        const snap = scrollTracker.captureSnapshot();
         lastSnapshot = snap;
         readerStore.updateLiveScroll(snap.scrollRatio);
       }
-    } else {
-      scrollTracker.restorePosition({
-        anchorSnippet: preserved.anchorSnippet,
-        scrollRatio: preserved.scrollRatio,
-      });
-      const snap = scrollTracker.captureSnapshot();
-      lastSnapshot = snap;
-      readerStore.updateLiveScroll(snap.scrollRatio);
-    }
-  });
+    });
 
-  if (autoRead.active.value) {
-    autoRead.resetFlipTimer();
-  }
-});
+    if (autoRead.active.value) {
+      autoRead.resetFlipTimer();
+    }
+  },
+);
 
 // 抽屉、弹窗、划词选区或批注气泡出现时自动暂停自动阅读
 watch(
@@ -1334,6 +1356,7 @@ onBeforeUnmount(() => {
       :has-prev="hasPrev"
       :has-next="hasNext"
       :reading-mode="readingMode"
+      :page-turn-mode="pageTurnMode"
       :content-width="s.data.contentWidth"
       :page-padding-x="s.data.pagePaddingX"
       :layout-key="layoutKey"

@@ -1,8 +1,17 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { ArrowDown, ArrowUp, ChevronLeft, ChevronRight } from "lucide-vue-next";
-import type { BookHighlight, ChapterContent, ReadingMode } from "@/types";
+import type { BookHighlight, ChapterContent, PageTurnMode, ReadingMode } from "@/types";
 import type { ScrollSnapshot } from "@/composables/useScrollProgress";
+import {
+  canUseMouseDrag,
+  classifyTapZone,
+  usePageTurn,
+  type ActiveTurnStyle,
+  type TurnBoundaryKind,
+  type TurnDirection,
+  type TurnFrameInfo,
+} from "@/composables/usePageTurn";
 import {
   applyHighlightsToDom,
   extractSelectionAnchor,
@@ -30,11 +39,14 @@ const LINE_DELTA_PX = 32;
 const DUAL_MIN_VIEWPORT_WIDTH = 860;
 const PAGE_TOP_INSET = 52;
 const PAGE_BOTTOM_INSET = 24;
+const MOBILE_PAGE_TOP_INSET = 14;
+const MOBILE_PAGE_BOTTOM_INSET = 16;
 const MINI_PAGE_INSET = 12;
 const IMAGE_RELAYOUT_DEBOUNCE_MS = 120;
 const SINGLE_COL_GAP = 40;
 const DUAL_COL_GAP = 48;
-const TAP_ZONE_RATIO = 0.15;
+const CURL_MAX_ROTATE_DEG = 95;
+const SLIDE_UNDERLAY_PARALLAX = 0.18;
 const BLOCK_SELECTOR = "p, h1, h2, h3, h4, h5, h6, blockquote, li";
 
 const props = defineProps<{
@@ -46,6 +58,7 @@ const props = defineProps<{
   hasPrev: boolean;
   hasNext: boolean;
   readingMode: ReadingMode;
+  pageTurnMode?: PageTurnMode;
   contentWidth: number;
   pagePaddingX: number;
   layoutKey: string;
@@ -80,18 +93,45 @@ const wrapEl = ref<HTMLElement | null>(null);
 const scrollEl = ref<HTMLElement | null>(null);
 const articleEl = ref<HTMLElement | null>(null);
 const dualSpacerEl = ref<HTMLElement | null>(null);
+const turnOverlayEl = ref<HTMLElement | null>(null);
+const leafFaceEl = ref<HTMLElement | null>(null);
+const leafCloneHostEl = ref<HTMLElement | null>(null);
+const curlBackEl = ref<HTMLElement | null>(null);
+const underlayShadowEl = ref<HTMLElement | null>(null);
+const leafFrontShadeEl = ref<HTMLElement | null>(null);
 const edgeHint = ref<EdgeDirection | null>(null);
 
-const isPaginated = computed(() => props.readingMode !== "scroll");
+const isPaginated = computed(() => {
+  if (props.pageTurnMode !== undefined) {
+    return props.pageTurnMode !== "scroll";
+  }
+  return props.readingMode !== "scroll";
+});
+const activeTurnStyle = computed<ActiveTurnStyle>(() =>
+  props.pageTurnMode === "curl" ? "curl" : "slide",
+);
+const animationsEnabled = computed(
+  () => props.pageTurnMode === "slide" || props.pageTurnMode === "curl",
+);
 const isStealthCode = computed(() => Boolean(props.miniMode && props.stealthCodeMode));
 
+const wrapInnerWidth = ref(760);
+const wrapInnerHeight = ref(600);
 const stageWidth = ref(760);
 const stageHeight = ref(600);
+const stageTopInset = ref(PAGE_TOP_INSET);
+const stageBottomInset = ref(PAGE_BOTTOM_INSET);
 const columnWidth = ref(760);
 const columnGap = ref(SINGLE_COL_GAP);
 const effectiveColumns = ref<1 | 2>(1);
 const currentPage = ref(0);
 const totalPages = ref(1);
+
+// 双层翻页过渡层显示与跨章底层控制状态（仅在起止切换 2 次，零每帧重渲染）
+const turnOverlayVisible = ref(false);
+const hideUnderlayContent = ref(false);
+const leafIsBlankChapter = ref(false);
+const turnChapterHint = ref("");
 
 let lastScrollTop = 0;
 let lastScrollMoveAt = 0;
@@ -107,18 +147,23 @@ let selectionTimer: number | null = null;
 let imageRelayoutTimer: number | null = null;
 let resizeRafId: number | null = null;
 let resizeObserver: ResizeObserver | null = null;
+let chapterRevealFallbackTimer: number | null = null;
 let lastKnownRatio = 0;
 let lastKnownSnippet = "";
+let lastKnownBlockIndex: number | undefined;
+let lastKnownCharOffset = 0;
+let turnOriginPage = 0;
+let turnTargetPage = 0;
+let turnFromUser = false;
+let mouseDragActive = false;
 
 const paginatedScrollStyle = computed(() => {
   if (!isPaginated.value) return undefined;
-  const topInset = props.miniMode ? MINI_PAGE_INSET : PAGE_TOP_INSET;
-  const bottomInset = props.miniMode ? MINI_PAGE_INSET : PAGE_BOTTOM_INSET;
   return {
     width: `${stageWidth.value}px`,
     height: `${stageHeight.value}px`,
-    marginTop: `${topInset}px`,
-    marginBottom: `${bottomInset}px`,
+    marginTop: `${stageTopInset.value}px`,
+    marginBottom: `${stageBottomInset.value}px`,
   };
 });
 
@@ -139,11 +184,11 @@ function clamp(value: number, min: number, max: number): number {
 }
 
 function getColumnStride(): number {
-  return Math.max(1, columnWidth.value + columnGap.value);
+  return Math.max(1, Math.floor(columnWidth.value) + Math.floor(columnGap.value));
 }
 
 function getPageStride(): number {
-  return getColumnStride() * effectiveColumns.value;
+  return Math.floor(getColumnStride() * effectiveColumns.value);
 }
 
 function ratioForPage(pageIdx: number, total: number): number {
@@ -204,22 +249,34 @@ function computePageGeometry() {
   if (wrapWidth <= 0 || wrapHeight <= 0) return;
 
   const isMini = Boolean(props.miniMode);
+  const isCompactMobile = !isMini && wrapWidth < 640;
   const cols: 1 | 2 =
     !isMini && props.readingMode === "paginated-dual" && wrapWidth >= DUAL_MIN_VIEWPORT_WIDTH ? 2 : 1;
-  const gap = cols === 2 ? DUAL_COL_GAP : SINGLE_COL_GAP;
-  const topInset = isMini ? MINI_PAGE_INSET : PAGE_TOP_INSET;
-  const bottomInset = isMini ? MINI_PAGE_INSET : PAGE_BOTTOM_INSET;
-  const minSidePad = wrapWidth < 640 ? 16 : 24;
+  const gap = Math.floor(cols === 2 ? DUAL_COL_GAP : SINGLE_COL_GAP);
+  const topInset = isMini
+    ? MINI_PAGE_INSET
+    : isCompactMobile
+      ? MOBILE_PAGE_TOP_INSET
+      : PAGE_TOP_INSET;
+  const bottomInset = isMini
+    ? MINI_PAGE_INSET
+    : isCompactMobile
+      ? MOBILE_PAGE_BOTTOM_INSET
+      : PAGE_BOTTOM_INSET;
   const sidePad = isMini
     ? MINI_PAGE_INSET
-    : Math.max(minSidePad, Math.min(Math.floor(props.pagePaddingX), Math.floor(wrapWidth * 0.1)));
-  const availWidth = Math.max(isMini ? 180 : 260, wrapWidth - sidePad * 2);
-  const nextHeight = Math.max(isMini ? 100 : 180, wrapHeight - topInset - bottomInset);
+    : isCompactMobile
+      ? Math.max(16, Math.min(Math.floor(props.pagePaddingX), Math.min(40, Math.floor(wrapWidth * 0.12))))
+      : Math.max(24, Math.min(Math.floor(props.pagePaddingX), Math.floor(wrapWidth * 0.1)));
+  const availWidth = Math.floor(Math.max(isMini ? 180 : 260, wrapWidth - sidePad * 2));
+  const nextHeight = Math.floor(Math.max(isMini ? 100 : 180, wrapHeight - topInset - bottomInset));
 
   let nextColWidth: number;
   let nextStageWidth: number;
   if (cols === 1) {
-    nextColWidth = Math.max(isMini ? 180 : 240, Math.min(Math.floor(props.contentWidth), availWidth));
+    nextColWidth = Math.floor(
+      Math.max(isMini ? 180 : 240, Math.min(Math.floor(props.contentWidth), availWidth)),
+    );
     nextStageWidth = nextColWidth;
   } else {
     const desiredDual = Math.floor(props.contentWidth) * 2 + gap;
@@ -228,11 +285,15 @@ function computePageGeometry() {
     nextStageWidth = nextColWidth * 2 + gap;
   }
 
+  wrapInnerWidth.value = wrapWidth;
+  wrapInnerHeight.value = wrapHeight;
   effectiveColumns.value = cols;
   columnGap.value = gap;
   columnWidth.value = nextColWidth;
   stageWidth.value = nextStageWidth;
   stageHeight.value = nextHeight;
+  stageTopInset.value = topInset;
+  stageBottomInset.value = bottomInset;
 }
 
 function applyIntegerPageScroll(targetIdx: number) {
@@ -241,10 +302,274 @@ function applyIntegerPageScroll(targetIdx: number) {
   currentPage.value = clamped;
   if (!el || !isPaginated.value) return;
   applyingPageScroll = true;
-  el.scrollLeft = clamped * getPageStride();
+  el.scrollLeft = Math.floor(clamped * getPageStride());
   el.scrollTop = 0;
   applyingPageScroll = false;
 }
+
+function setUnderlayScrollLeft(pageIdx: number) {
+  const el = scrollEl.value;
+  if (!el || !isPaginated.value) return;
+  const clamped = clamp(pageIdx, 0, Math.max(0, totalPages.value - 1));
+  applyingPageScroll = true;
+  el.scrollLeft = Math.floor(clamped * getPageStride());
+  el.scrollTop = 0;
+  applyingPageScroll = false;
+}
+
+function clearChapterRevealFallback() {
+  if (chapterRevealFallbackTimer !== null) {
+    window.clearTimeout(chapterRevealFallbackTimer);
+    chapterRevealFallbackTimer = null;
+  }
+}
+
+function isReducedMotionPreferred(): boolean {
+  if (typeof window === "undefined" || typeof window.matchMedia !== "function") return false;
+  return window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+}
+
+function clearLeafClone() {
+  if (leafCloneHostEl.value) {
+    leafCloneHostEl.value.textContent = "";
+  }
+  if (scrollEl.value) {
+    scrollEl.value.style.transform = "";
+  }
+  if (leafFaceEl.value) {
+    leafFaceEl.value.style.transform = "";
+    leafFaceEl.value.style.opacity = "";
+  }
+  if (curlBackEl.value) {
+    curlBackEl.value.style.transform = "";
+    curlBackEl.value.style.opacity = "0";
+  }
+  if (underlayShadowEl.value) {
+    underlayShadowEl.value.style.transform = "";
+    underlayShadowEl.value.style.opacity = "0";
+  }
+  if (leafFrontShadeEl.value) {
+    leafFrontShadeEl.value.style.opacity = "0";
+  }
+}
+
+function mountLeafCloneForPage(pageIdx: number): boolean {
+  const host = leafCloneHostEl.value;
+  const sourceArticle = articleEl.value;
+  if (!host || !sourceArticle) return false;
+
+  const clone = sourceArticle.cloneNode(true) as HTMLElement;
+  clone.removeAttribute("id");
+  const withIds = clone.querySelectorAll("[id]");
+  for (let i = 0; i < withIds.length; i += 1) {
+    withIds[i].removeAttribute("id");
+  }
+  const offsetPx = Math.floor(clamp(pageIdx, 0, Math.max(0, totalPages.value - 1)) * getPageStride());
+  clone.style.transform = `translate3d(-${offsetPx}px, 0, 0)`;
+  clone.style.willChange = "auto";
+  clone.style.pointerEvents = "none";
+
+  host.textContent = "";
+  host.appendChild(clone);
+  return true;
+}
+
+/** 每帧仅写入 GPU 合成属性（transform / opacity），零 Vue 响应式重渲染、稳跑 120Hz */
+function renderTurnFrame(info: TurnFrameInfo) {
+  const leafFace = leafFaceEl.value;
+  const curlBack = curlBackEl.value;
+  const shadow = underlayShadowEl.value;
+  const frontShade = leafFrontShadeEl.value;
+  const underlayScroll = scrollEl.value;
+  if (!leafFace) return;
+
+  const width = Math.max(120, Math.floor(wrapInnerWidth.value || wrapEl.value?.clientWidth || stageWidth.value));
+  const p = clamp(info.progress, 0, 1);
+
+  if (info.style === "slide") {
+    const shift = info.direction === "next" ? -Math.floor(width * p) : -Math.floor(width * (1 - p));
+    leafFace.style.transform = `translate3d(${shift}px, 0, 0)`;
+    leafFace.style.opacity = "1";
+
+    if (curlBack) {
+      curlBack.style.opacity = "0";
+    }
+    if (frontShade) {
+      frontShade.style.opacity = "0";
+    }
+    if (shadow) {
+      const edgeX = info.direction === "next" ? Math.floor(width * (1 - p)) : Math.floor(width * p);
+      const alpha = clamp(Math.sin(p * Math.PI) * 0.55, 0, 0.55);
+      shadow.style.transform = `translate3d(${edgeX}px, 0, 0)`;
+      shadow.style.opacity = alpha.toFixed(3);
+    }
+    if (underlayScroll && !hideUnderlayContent.value) {
+      const parallax =
+        info.direction === "next"
+          ? Math.floor(width * SLIDE_UNDERLAY_PARALLAX * (1 - p))
+          : Math.floor(width * SLIDE_UNDERLAY_PARALLAX * p);
+      underlayScroll.style.transform = `translate3d(${parallax}px, 0, 0)`;
+    }
+    return;
+  }
+
+  // curl（左右仿真）：严格锚定左侧书脊 transform-origin: 0% 50%，在 perspective(1800px) 内从 0deg 偏转至 -95deg
+  const openAmount = info.direction === "next" ? p : 1 - p;
+  const angleDeg = -CURL_MAX_ROTATE_DEG * openAmount;
+  const rad = (Math.abs(angleDeg) * Math.PI) / 180;
+  const perspectivePx = 1800;
+  const projectedRatio =
+    (Math.cos(rad) * perspectivePx) / Math.max(420, perspectivePx - width * Math.sin(rad));
+  const edgeX = clamp(Math.floor(width * projectedRatio), 0, width);
+
+  const leafOpacity = openAmount > 0.78 ? clamp(1 - (openAmount - 0.78) / 0.22, 0, 1) : 1;
+  leafFace.style.transform = `translate3d(0, 0, 0) rotateY(${angleDeg.toFixed(3)}deg)`;
+  leafFace.style.opacity = leafOpacity.toFixed(3);
+
+  if (frontShade) {
+    const frontAlpha = clamp(Math.sin(openAmount * Math.PI * 0.9) * 0.65, 0, 0.65);
+    frontShade.style.opacity = frontAlpha.toFixed(3);
+  }
+
+  if (curlBack) {
+    const wave = Math.sin(openAmount * Math.PI);
+    const scaleX = clamp(0.28 + wave * 0.82, 0.2, 1.1);
+    const backAlpha = clamp(wave * 0.95, 0, 0.95);
+    curlBack.style.transform = `translate3d(${Math.floor(edgeX - 42)}px, 0, 0) scaleX(${scaleX.toFixed(3)})`;
+    curlBack.style.opacity = backAlpha.toFixed(3);
+  }
+
+  if (shadow) {
+    const shadowAlpha = clamp(Math.sin(openAmount * Math.PI * 0.92) * 0.82, 0, 0.82);
+    shadow.style.transform = `translate3d(${edgeX}px, 0, 0)`;
+    shadow.style.opacity = shadowAlpha.toFixed(3);
+  }
+
+  if (underlayScroll) {
+    underlayScroll.style.transform = "";
+  }
+}
+
+const pageTurn = usePageTurn({
+  isEnabled: () =>
+    isPaginated.value &&
+    animationsEnabled.value &&
+    Boolean(props.chapter) &&
+    !props.loading &&
+    !props.wheelSwitchDisabled,
+  getTurnStyle: () => activeTurnStyle.value,
+  getViewportWidth: () => wrapInnerWidth.value || wrapEl.value?.clientWidth || stageWidth.value,
+  resolveBoundary: (direction: TurnDirection): TurnBoundaryKind => {
+    if (direction === "next") {
+      if (currentPage.value + 1 < totalPages.value) return "page";
+      return props.hasNext ? "chapter" : "blocked";
+    }
+    if (currentPage.value > 0) return "page";
+    return props.hasPrev ? "chapter" : "blocked";
+  },
+  isReducedMotion: isReducedMotionPreferred,
+  onBeginTurn: (direction, _style, boundaryKind, explicitTargetPage) => {
+    clearChapterRevealFallback();
+    turnOriginPage = currentPage.value;
+    if (boundaryKind === "page") {
+      turnTargetPage =
+        explicitTargetPage !== undefined
+          ? clamp(explicitTargetPage, 0, Math.max(0, totalPages.value - 1))
+          : direction === "next"
+            ? clamp(currentPage.value + 1, 0, Math.max(0, totalPages.value - 1))
+            : clamp(currentPage.value - 1, 0, Math.max(0, totalPages.value - 1));
+    } else {
+      turnTargetPage = currentPage.value;
+    }
+
+    if (boundaryKind === "chapter" && direction === "prev") {
+      // 首页向前跨章：底层保持当前首页，表层以简洁同色纸页从左盖入
+      clearLeafClone();
+      leafIsBlankChapter.value = true;
+      hideUnderlayContent.value = false;
+      turnChapterHint.value = "返回上一章末页";
+      turnOverlayVisible.value = true;
+      return true;
+    }
+
+    const leafPageIdx =
+      direction === "next" ? turnOriginPage : boundaryKind === "page" ? turnTargetPage : turnOriginPage;
+    if (!mountLeafCloneForPage(leafPageIdx)) {
+      return false;
+    }
+
+    leafIsBlankChapter.value = false;
+    if (boundaryKind === "chapter" && direction === "next") {
+      hideUnderlayContent.value = true;
+      turnChapterHint.value = "进入下一章";
+    } else if (boundaryKind === "blocked") {
+      hideUnderlayContent.value = true;
+      turnChapterHint.value = direction === "next" ? "已是全书末页" : "已是全书首页";
+    } else {
+      hideUnderlayContent.value = false;
+      turnChapterHint.value = "";
+      if (direction === "next") {
+        setUnderlayScrollLeft(turnTargetPage);
+      } else {
+        setUnderlayScrollLeft(turnOriginPage);
+      }
+    }
+
+    turnOverlayVisible.value = true;
+    emit("dismissSelectionUi");
+    return true;
+  },
+  onFrame: renderTurnFrame,
+  onCommitTurn: (direction, boundaryKind, explicitTargetPage) => {
+    const fromUser = turnFromUser;
+    turnFromUser = false;
+
+    if (boundaryKind === "chapter") {
+      clearChapterRevealFallback();
+      chapterRevealFallbackTimer = window.setTimeout(() => {
+        chapterRevealFallbackTimer = null;
+        hideUnderlayContent.value = false;
+      }, 600);
+      emit("dismissSelectionUi");
+      if (direction === "next") {
+        emit("wheelNextChapter");
+      } else {
+        emit("wheelPrevChapter");
+      }
+      if (fromUser) emit("userTurnPage");
+      return;
+    }
+
+    const resolvedTarget =
+      explicitTargetPage !== undefined
+        ? clamp(explicitTargetPage, 0, Math.max(0, totalPages.value - 1))
+        : turnTargetPage;
+    applyIntegerPageScroll(resolvedTarget);
+    const snap = captureSnapshot();
+    if (snap.anchorSnippet) {
+      lastKnownSnippet = snap.anchorSnippet;
+    }
+    emit("dismissSelectionUi");
+    emitPageState(true);
+    if (fromUser) {
+      emit("userTurnPage");
+    }
+  },
+  onCancelTurn: () => {
+    turnFromUser = false;
+    hideUnderlayContent.value = false;
+    applyIntegerPageScroll(turnOriginPage);
+  },
+  onSettleEnd: () => {
+    clearLeafClone();
+    turnOverlayVisible.value = false;
+    leafIsBlankChapter.value = false;
+    turnChapterHint.value = "";
+    if (chapterRevealFallbackTimer === null) {
+      hideUnderlayContent.value = false;
+    }
+  },
+});
 
 /** 测量多栏真实列数；双栏末页若为奇数栏则启用章末占位栏，确保末栏固定左半屏、右半屏留白 */
 function measurePaginationColumns() {
@@ -325,6 +650,94 @@ function locateElementPage(target: HTMLElement): number {
   return clamp(Math.floor(offsetX / getPageStride()), 0, Math.max(0, totalPages.value - 1));
 }
 
+function locateRangePage(range: Range): number | null {
+  const el = scrollEl.value;
+  if (!el || !isPaginated.value) return null;
+  const scrollRect = el.getBoundingClientRect();
+  const rects = range.getClientRects();
+  const firstRect = rects.length > 0 ? rects[0] : range.getBoundingClientRect();
+  if (!firstRect || (firstRect.width === 0 && firstRect.height === 0)) {
+    return null;
+  }
+  const offsetX = firstRect.left - scrollRect.left + el.scrollLeft + 2;
+  return clamp(Math.floor(offsetX / getPageStride()), 0, Math.max(0, totalPages.value - 1));
+}
+
+function locateBlockCharOffsetPage(block: HTMLElement, charOffset: number): number {
+  if (charOffset > 0 && typeof document.createTreeWalker === "function") {
+    let remaining = charOffset;
+    const walker = document.createTreeWalker(block, NodeFilter.SHOW_TEXT);
+    let node = walker.nextNode();
+    while (node) {
+      const len = node.textContent?.length ?? 0;
+      if (len > 0) {
+        if (remaining < len) {
+          try {
+            const range = document.createRange();
+            range.setStart(node, remaining);
+            range.setEnd(node, Math.min(len, remaining + 1));
+            const byRange = locateRangePage(range);
+            if (byRange !== null) return byRange;
+          } catch {
+            // 回退至块定位
+          }
+          break;
+        }
+        remaining -= len;
+      }
+      node = walker.nextNode();
+    }
+  }
+  return locateElementPage(block);
+}
+
+function computeCharOffsetInBlock(block: HTMLElement, targetNode: Node, nodeOffset: number): number {
+  if (!block.contains(targetNode) || typeof document.createTreeWalker !== "function") {
+    return 0;
+  }
+  let acc = 0;
+  const walker = document.createTreeWalker(block, NodeFilter.SHOW_TEXT);
+  let node = walker.nextNode();
+  while (node) {
+    if (node === targetNode) {
+      return acc + Math.max(0, nodeOffset);
+    }
+    acc += node.textContent?.length ?? 0;
+    node = walker.nextNode();
+  }
+  return 0;
+}
+
+function detectVisibleCaretPoint(scrollRect: DOMRect): { node: Node; offset: number } | null {
+  const doc = document as Document & {
+    caretRangeFromPoint?: (x: number, y: number) => Range | null;
+    caretPositionFromPoint?: (x: number, y: number) => { offsetNode: Node; offset: number } | null;
+  };
+  const probes: [number, number][] = [
+    [scrollRect.left + 12, scrollRect.top + 12],
+    [scrollRect.left + 24, scrollRect.top + 28],
+    [scrollRect.left + Math.min(48, scrollRect.width * 0.2), scrollRect.top + 48],
+  ];
+  for (const [px, py] of probes) {
+    try {
+      if (typeof doc.caretPositionFromPoint === "function") {
+        const pos = doc.caretPositionFromPoint(px, py);
+        if (pos?.offsetNode && pos.offsetNode.nodeType === Node.TEXT_NODE) {
+          return { node: pos.offsetNode, offset: pos.offset };
+        }
+      } else if (typeof doc.caretRangeFromPoint === "function") {
+        const range = doc.caretRangeFromPoint(px, py);
+        if (range?.startContainer && range.startContainer.nodeType === Node.TEXT_NODE) {
+          return { node: range.startContainer, offset: range.startOffset };
+        }
+      }
+    } catch {
+      // 忽略部分 WebView 无效坐标异常
+    }
+  }
+  return null;
+}
+
 function isElementVisible(target: HTMLElement, container: HTMLElement): boolean {
   if (!isPaginated.value) {
     return target.getBoundingClientRect().bottom > container.getBoundingClientRect().top + 12;
@@ -339,7 +752,15 @@ function revealElement(target: HTMLElement) {
   }
   const pageIdx = locateElementPage(target);
   if (pageIdx !== currentPage.value) {
-    goToPage(pageIdx, false);
+    if (animationsEnabled.value) {
+      const dir: TurnDirection = pageIdx > currentPage.value ? "next" : "prev";
+      turnFromUser = false;
+      const res = pageTurn.triggerAnimatedTurn(dir, pageIdx);
+      if (res === "animated") {
+        return;
+      }
+    }
+    goToPage(pageIdx, true, false);
   }
 }
 
@@ -351,44 +772,90 @@ function captureSnapshot(): ScrollSnapshot {
   }
 
   let anchorSnippet = "";
+  let blockIndex: number | undefined;
+  let charOffset = 0;
   const scrollRect = el.getBoundingClientRect();
   const blocks = root.querySelectorAll<HTMLElement>(BLOCK_SELECTOR);
 
-  if (isPaginated.value) {
-    for (let i = 0; i < blocks.length; i += 1) {
-      const rect = blocks[i].getClientRects()[0] ?? blocks[i].getBoundingClientRect();
-      if (rect.right > scrollRect.left + 4 && rect.left < scrollRect.right - 4) {
-        const text = normalizeSnippet(blocks[i].textContent ?? "");
-        if (text.length >= 2) {
-          anchorSnippet = text;
+  const caret = detectVisibleCaretPoint(scrollRect);
+  if (caret && root.contains(caret.node)) {
+    const caretEl = caret.node.parentElement?.closest<HTMLElement>(BLOCK_SELECTOR);
+    if (caretEl) {
+      for (let i = 0; i < blocks.length; i += 1) {
+        if (blocks[i] === caretEl) {
+          blockIndex = i;
+          charOffset = computeCharOffsetInBlock(caretEl, caret.node, caret.offset);
+          const text = normalizeSnippet(caretEl.textContent ?? "");
+          if (text.length >= 2) {
+            anchorSnippet = text;
+          }
           break;
+        }
+      }
+    }
+  }
+
+  if (isPaginated.value) {
+    if (blockIndex === undefined) {
+      for (let i = 0; i < blocks.length; i += 1) {
+        const rects = blocks[i].getClientRects();
+        let hit = false;
+        for (let r = 0; r < rects.length; r += 1) {
+          if (rects[r].right > scrollRect.left + 4 && rects[r].left < scrollRect.right - 4) {
+            hit = true;
+            break;
+          }
+        }
+        if (!hit) {
+          const rect = blocks[i].getBoundingClientRect();
+          hit = rect.right > scrollRect.left + 4 && rect.left < scrollRect.right - 4;
+        }
+        if (hit) {
+          const text = normalizeSnippet(blocks[i].textContent ?? "");
+          if (text.length >= 2) {
+            anchorSnippet = text;
+            blockIndex = i;
+            break;
+          }
         }
       }
     }
     const ratio = ratioForPage(currentPage.value, totalPages.value);
     lastKnownRatio = ratio;
     if (anchorSnippet) lastKnownSnippet = anchorSnippet;
-    return { scrollRatio: ratio, anchorSnippet };
+    if (blockIndex !== undefined) {
+      lastKnownBlockIndex = blockIndex;
+      lastKnownCharOffset = charOffset;
+    }
+    return { scrollRatio: ratio, anchorSnippet, blockIndex, charOffset };
   }
 
   const maxScroll = el.scrollHeight - el.clientHeight;
   const ratio = maxScroll <= 0 ? 0 : clamp(el.scrollTop / maxScroll, 0, 1);
-  for (let i = 0; i < blocks.length; i += 1) {
-    if (blocks[i].getBoundingClientRect().bottom > scrollRect.top + 8) {
-      const text = normalizeSnippet(blocks[i].textContent ?? "");
-      if (text.length >= 2) {
-        anchorSnippet = text;
-        break;
+  if (blockIndex === undefined) {
+    for (let i = 0; i < blocks.length; i += 1) {
+      if (blocks[i].getBoundingClientRect().bottom > scrollRect.top + 8) {
+        const text = normalizeSnippet(blocks[i].textContent ?? "");
+        if (text.length >= 2) {
+          anchorSnippet = text;
+          blockIndex = i;
+          break;
+        }
       }
     }
   }
   lastKnownRatio = ratio;
   if (anchorSnippet) lastKnownSnippet = anchorSnippet;
-  return { scrollRatio: ratio, anchorSnippet };
+  if (blockIndex !== undefined) {
+    lastKnownBlockIndex = blockIndex;
+    lastKnownCharOffset = charOffset;
+  }
+  return { scrollRatio: ratio, anchorSnippet, blockIndex, charOffset };
 }
 
 function goToPage(targetIdx: number, commit = true, fromUser = false) {
   if (!isPaginated.value) return;
+  pageTurn.abort();
   const clamped = clamp(targetIdx, 0, Math.max(0, totalPages.value - 1));
   applyIntegerPageScroll(clamped);
   const snap = captureSnapshot();
@@ -406,9 +873,14 @@ async function restorePaginatedPosition(params: {
   highlightId?: string | null;
   anchorId?: string | null;
   anchorSnippet?: string;
+  blockIndex?: number;
+  charOffset?: number;
   scrollRatio: number;
   alignEnd?: boolean;
 }): Promise<ScrollSnapshot> {
+  pageTurn.abort();
+  clearChapterRevealFallback();
+  hideUnderlayContent.value = false;
   computePageGeometry();
   await nextTick();
   measurePaginationColumns();
@@ -418,6 +890,7 @@ async function restorePaginatedPosition(params: {
     targetPage = Math.max(0, totalPages.value - 1);
   } else {
     let targetEl: HTMLElement | null = null;
+    let resolvedByBlockAnchor = false;
     if (params.highlightId) {
       targetEl = findHighlightElement(params.highlightId);
     }
@@ -427,14 +900,24 @@ async function restorePaginatedPosition(params: {
         targetEl = byId;
       }
     }
-    if (!targetEl && params.anchorSnippet) {
+    if (!targetEl && typeof params.blockIndex === "number" && params.blockIndex >= 0 && articleEl.value) {
+      const blocks = articleEl.value.querySelectorAll<HTMLElement>(BLOCK_SELECTOR);
+      const block = blocks[params.blockIndex];
+      if (block) {
+        targetPage = locateBlockCharOffsetPage(block, params.charOffset ?? 0);
+        resolvedByBlockAnchor = true;
+      }
+    }
+    if (!resolvedByBlockAnchor && !targetEl && params.anchorSnippet) {
       targetEl = findSnippetElement(params.anchorSnippet);
     }
-    if (targetEl) {
-      targetPage = locateElementPage(targetEl);
-    } else {
-      const ratio = Number.isFinite(params.scrollRatio) ? clamp(params.scrollRatio, 0, 1) : 0;
-      targetPage = totalPages.value <= 1 ? 0 : Math.round(ratio * (totalPages.value - 1));
+    if (!resolvedByBlockAnchor) {
+      if (targetEl) {
+        targetPage = locateElementPage(targetEl);
+      } else {
+        const ratio = Number.isFinite(params.scrollRatio) ? clamp(params.scrollRatio, 0, 1) : 0;
+        targetPage = totalPages.value <= 1 ? 0 : Math.round(ratio * (totalPages.value - 1));
+      }
     }
   }
 
@@ -444,7 +927,12 @@ async function restorePaginatedPosition(params: {
   return snap;
 }
 
-function schedulePaginatedRelayout(preserveSnippet: string, preserveRatio: number) {
+function schedulePaginatedRelayout(
+  preserveSnippet: string,
+  preserveRatio: number,
+  preserveBlockIndex?: number,
+  preserveCharOffset = 0,
+) {
   if (resizeRafId !== null) {
     window.cancelAnimationFrame(resizeRafId);
   }
@@ -453,6 +941,8 @@ function schedulePaginatedRelayout(preserveSnippet: string, preserveRatio: numbe
     if (!isPaginated.value || !props.chapter) return;
     await restorePaginatedPosition({
       anchorSnippet: preserveSnippet,
+      blockIndex: preserveBlockIndex,
+      charOffset: preserveCharOffset,
       scrollRatio: preserveRatio,
     });
   });
@@ -467,18 +957,42 @@ function handleMediaSettled(event: Event) {
   imageRelayoutTimer = window.setTimeout(() => {
     imageRelayoutTimer = null;
     if (!isPaginated.value || !props.chapter) return;
-    schedulePaginatedRelayout(lastKnownSnippet, lastKnownRatio);
+    schedulePaginatedRelayout(
+      lastKnownSnippet,
+      lastKnownRatio,
+      lastKnownBlockIndex,
+      lastKnownCharOffset,
+    );
   }, IMAGE_RELAYOUT_DEBOUNCE_MS);
 }
 
-function turnPageBy(direction: 1 | -1, fromUser = false): "turned" | "chapter" | "end" {
+function turnPageBy(
+  direction: 1 | -1,
+  fromUser = false,
+  options?: { animated?: boolean },
+): "turned" | "chapter" | "end" {
   if (!isPaginated.value) return "end";
+  const wantAnimated = options?.animated ?? animationsEnabled.value;
+  const turnDir: TurnDirection = direction > 0 ? "next" : "prev";
+
   if (direction > 0) {
     if (currentPage.value + 1 < totalPages.value) {
+      if (wantAnimated) {
+        turnFromUser = fromUser;
+        if (pageTurn.triggerAnimatedTurn(turnDir) === "animated") {
+          return "turned";
+        }
+      }
       goToPage(currentPage.value + 1, true, fromUser);
       return "turned";
     }
     if (props.hasNext) {
+      if (wantAnimated) {
+        turnFromUser = fromUser;
+        if (pageTurn.triggerAnimatedTurn(turnDir) === "animated") {
+          return "chapter";
+        }
+      }
       emit("dismissSelectionUi");
       emit("wheelNextChapter");
       if (fromUser) emit("userTurnPage");
@@ -488,10 +1002,22 @@ function turnPageBy(direction: 1 | -1, fromUser = false): "turned" | "chapter" |
   }
 
   if (currentPage.value > 0) {
+    if (wantAnimated) {
+      turnFromUser = fromUser;
+      if (pageTurn.triggerAnimatedTurn(turnDir) === "animated") {
+        return "turned";
+      }
+    }
     goToPage(currentPage.value - 1, true, fromUser);
     return "turned";
   }
   if (props.hasPrev) {
+    if (wantAnimated) {
+      turnFromUser = fromUser;
+      if (pageTurn.triggerAnimatedTurn(turnDir) === "animated") {
+        return "chapter";
+      }
+    }
     emit("dismissSelectionUi");
     emit("wheelPrevChapter");
     if (fromUser) emit("userTurnPage");
@@ -668,19 +1194,105 @@ function handleWheel(event: WheelEvent) {
   scheduleChargeReset();
 }
 
+function hasActiveTextSelection(): boolean {
+  const sel = window.getSelection();
+  return Boolean(sel && !sel.isCollapsed && sel.toString().trim().length > 0);
+}
+
+function isGestureBlockedTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof Element)) return false;
+  return Boolean(target.closest("button, a, input, textarea, select, [data-reader-overlay]"));
+}
+
+function handleTouchStart(event: TouchEvent) {
+  if (!isPaginated.value || !animationsEnabled.value || props.wheelSwitchDisabled || props.loading) {
+    return;
+  }
+  if (event.touches.length !== 1) {
+    pageTurn.abort();
+    return;
+  }
+  if (isGestureBlockedTarget(event.target) || hasActiveTextSelection()) {
+    return;
+  }
+  const touch = event.touches[0];
+  turnFromUser = true;
+  pageTurn.beginPointer(touch.clientX, touch.clientY, "touch");
+}
+
+function handleTouchMove(event: TouchEvent) {
+  if (event.touches.length !== 1) return;
+  if (hasActiveTextSelection()) {
+    if (pageTurn.phase.value === "dragging") {
+      pageTurn.abort();
+    }
+    return;
+  }
+  const touch = event.touches[0];
+  const locked = pageTurn.movePointer(touch.clientX, touch.clientY, "touch");
+  if (locked) {
+    // 仅在突破 10px 死区并锁定横向手势后阻止默认滚动，保障长按划词与系统选词菜单零干扰
+    event.preventDefault();
+  }
+}
+
+function handleTouchEnd(event: TouchEvent) {
+  const touch = event.changedTouches[0];
+  if (!touch) {
+    pageTurn.endPointer(0, "touch", true);
+    return;
+  }
+  pageTurn.endPointer(touch.clientX, "touch", event.type === "touchcancel");
+}
+
+/** 仅在移动端窄屏（< 640px）支持鼠标左键拖拽预览；桌面宽屏严禁抢占原生左键划词 */
+function handleWrapMouseDown(event: MouseEvent) {
+  if (event.button !== 0) return;
+  if (!isPaginated.value || !animationsEnabled.value || props.wheelSwitchDisabled || props.loading) {
+    return;
+  }
+  const viewportWidth = wrapEl.value?.clientWidth ?? window.innerWidth;
+  if (!canUseMouseDrag(viewportWidth)) {
+    return;
+  }
+  if (isGestureBlockedTarget(event.target) || hasActiveTextSelection()) {
+    return;
+  }
+  mouseDragActive = true;
+  turnFromUser = true;
+  pageTurn.beginPointer(event.clientX, event.clientY, "mouse");
+}
+
+function handleWindowMouseMove(event: MouseEvent) {
+  if (!mouseDragActive) return;
+  const locked = pageTurn.movePointer(event.clientX, event.clientY, "mouse");
+  if (locked) {
+    event.preventDefault();
+  }
+}
+
+function handleWindowMouseUp(event: MouseEvent) {
+  if (!mouseDragActive) return;
+  mouseDragActive = false;
+  pageTurn.endPointer(event.clientX, "mouse", false);
+}
+
 function handleTapArea(event: MouseEvent) {
   if (isPaginated.value && wrapEl.value) {
     const rect = wrapEl.value.getBoundingClientRect();
     if (rect.width > 0) {
       const relX = (event.clientX - rect.left) / rect.width;
-      if (relX <= TAP_ZONE_RATIO) {
+      const zone = classifyTapZone(relX);
+      if (zone === "prev") {
         turnPageBy(-1, true);
         return;
       }
-      if (relX >= 1 - TAP_ZONE_RATIO) {
+      if (zone === "next") {
         turnPageBy(1, true);
         return;
       }
+      emit("centerClick");
+      return;
     }
   }
   if (event.clientY > (props.miniMode ? 28 : 48)) {
@@ -689,7 +1301,7 @@ function handleTapArea(event: MouseEvent) {
 }
 
 function handleContentClick(event: MouseEvent) {
-  if (suppressNextClick) {
+  if (suppressNextClick || pageTurn.shouldSuppressClick()) {
     suppressNextClick = false;
     return;
   }
@@ -738,7 +1350,7 @@ function handleContentClick(event: MouseEvent) {
 }
 
 function handleWrapClick(event: MouseEvent) {
-  if (suppressNextClick) {
+  if (suppressNextClick || pageTurn.shouldSuppressClick()) {
     suppressNextClick = false;
     return;
   }
@@ -816,6 +1428,9 @@ watch(
   () => [props.loading, props.wheelSwitchDisabled, props.chapter] as const,
   () => {
     resetEdgeCharge();
+    if (props.wheelSwitchDisabled) {
+      pageTurn.abort();
+    }
     lastScrollTop = scrollEl.value?.scrollTop ?? 0;
   },
 );
@@ -831,8 +1446,14 @@ watch(
     ] as const,
   () => {
     if (!isPaginated.value || !props.chapter) return;
+    pageTurn.abort();
     const snap = captureSnapshot();
-    schedulePaginatedRelayout(snap.anchorSnippet || lastKnownSnippet, snap.scrollRatio || lastKnownRatio);
+    schedulePaginatedRelayout(
+      snap.anchorSnippet || lastKnownSnippet,
+      snap.scrollRatio || lastKnownRatio,
+      snap.blockIndex ?? lastKnownBlockIndex,
+      snap.blockIndex !== undefined ? (snap.charOffset ?? 0) : lastKnownCharOffset,
+    );
   },
 );
 
@@ -854,12 +1475,25 @@ onMounted(() => {
   const wrap = wrapEl.value;
   if (wrap) {
     wrap.addEventListener("wheel", handleWheel, { passive: true });
+    wrap.addEventListener("touchstart", handleTouchStart, { passive: true });
+    wrap.addEventListener("touchmove", handleTouchMove, { passive: false });
+    wrap.addEventListener("touchend", handleTouchEnd, { passive: true });
+    wrap.addEventListener("touchcancel", handleTouchEnd, { passive: true });
+    wrap.addEventListener("mousedown", handleWrapMouseDown);
     resizeObserver = new ResizeObserver(() => {
       if (!isPaginated.value || !props.chapter) return;
-      schedulePaginatedRelayout(lastKnownSnippet, lastKnownRatio);
+      pageTurn.abort();
+      schedulePaginatedRelayout(
+        lastKnownSnippet,
+        lastKnownRatio,
+        lastKnownBlockIndex,
+        lastKnownCharOffset,
+      );
     });
     resizeObserver.observe(wrap);
   }
+  window.addEventListener("mousemove", handleWindowMouseMove, { passive: false });
+  window.addEventListener("mouseup", handleWindowMouseUp);
   if (el) {
     lastScrollTop = el.scrollTop;
     el.addEventListener("scroll", handleScrollMove, { passive: true });
@@ -878,7 +1512,10 @@ onMounted(() => {
 onBeforeUnmount(() => {
   const el = scrollEl.value;
   const wrap = wrapEl.value;
+  mouseDragActive = false;
   resetEdgeCharge();
+  pageTurn.abort();
+  clearChapterRevealFallback();
   if (selectionTimer !== null) {
     window.clearTimeout(selectionTimer);
     selectionTimer = null;
@@ -894,8 +1531,15 @@ onBeforeUnmount(() => {
   resizeObserver?.disconnect();
   resizeObserver = null;
   document.removeEventListener("selectionchange", handleDocumentSelectionChange);
+  window.removeEventListener("mousemove", handleWindowMouseMove);
+  window.removeEventListener("mouseup", handleWindowMouseUp);
   if (wrap) {
     wrap.removeEventListener("wheel", handleWheel);
+    wrap.removeEventListener("touchstart", handleTouchStart);
+    wrap.removeEventListener("touchmove", handleTouchMove);
+    wrap.removeEventListener("touchend", handleTouchEnd);
+    wrap.removeEventListener("touchcancel", handleTouchEnd);
+    wrap.removeEventListener("mousedown", handleWrapMouseDown);
   }
   if (el) {
     el.removeEventListener("scroll", handleScrollMove);
@@ -910,19 +1554,32 @@ onBeforeUnmount(() => {
   <div
     ref="wrapEl"
     class="reader-canvas-wrap"
-    :class="{ 'is-paginated-wrap': isPaginated }"
+    :class="{
+      'is-paginated-wrap': isPaginated,
+      'is-turn-active': turnOverlayVisible,
+    }"
     @click="handleWrapClick"
     @mouseup="scheduleSelectionInspect"
   >
-    <main
-      ref="scrollEl"
-      class="reader-scroll"
-      :class="{
-        'is-scrollbar-hidden': scrollbarHidden && !isPaginated,
-        'is-paginated': isPaginated,
-      }"
-      :style="paginatedScrollStyle"
-    >
+    <div class="paginated-stage" :class="{ 'is-paginated-stage': isPaginated }">
+      <div
+        v-if="isPaginated && hideUnderlayContent && turnChapterHint"
+        class="page-chapter-underlay"
+        aria-hidden="true"
+      >
+        <span class="page-chapter-hint-text">{{ turnChapterHint }}</span>
+      </div>
+
+      <main
+        ref="scrollEl"
+        class="reader-scroll"
+        :class="{
+          'is-scrollbar-hidden': scrollbarHidden && !isPaginated,
+          'is-paginated': isPaginated,
+          'is-underlay-hidden': isPaginated && hideUnderlayContent,
+        }"
+        :style="paginatedScrollStyle"
+      >
       <div v-if="loading && !chapter" class="reader-state">正在加载章节…</div>
 
       <div v-else-if="error && !chapter" class="reader-state">
@@ -996,7 +1653,33 @@ onBeforeUnmount(() => {
       </article>
 
       <div v-else class="reader-state">暂无可阅读章节</div>
-    </main>
+      </main>
+
+      <!-- 120Hz GPU 加速双层翻页过渡层（静态壳 v-show，静止态 display:none 零开销，翻页期仅动 transform/opacity） -->
+      <div
+        v-show="isPaginated && turnOverlayVisible"
+        ref="turnOverlayEl"
+        class="page-turn-overlay"
+        :class="[`is-${pageTurn.activeStyle.value}`, `is-${pageTurn.activeDirection.value}`]"
+        aria-hidden="true"
+      >
+        <div ref="underlayShadowEl" class="page-underlay-shadow" />
+        <div class="page-leaf-shell">
+          <div ref="leafFaceEl" class="page-leaf-face">
+            <div v-show="leafIsBlankChapter" class="page-chapter-leaf-hint">
+              <span class="page-chapter-hint-text">{{ turnChapterHint }}</span>
+            </div>
+            <div v-show="!leafIsBlankChapter" class="page-leaf-viewport" :style="paginatedScrollStyle">
+              <div ref="leafCloneHostEl" class="page-leaf-clone-host" />
+            </div>
+            <div ref="leafFrontShadeEl" class="page-leaf-front-shade" />
+          </div>
+          <div ref="curlBackEl" class="page-curl-back">
+            <div class="page-curl-crease" />
+          </div>
+        </div>
+      </div>
+    </div>
 
     <Transition name="edge-hint">
       <div
@@ -1032,6 +1715,186 @@ onBeforeUnmount(() => {
 
 .reader-canvas-wrap.is-paginated-wrap {
   padding: var(--safe-top) var(--safe-right) var(--safe-bottom) var(--safe-left);
+}
+
+.reader-canvas-wrap.is-turn-active {
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.paginated-stage {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  width: 100%;
+}
+
+.paginated-stage.is-paginated-stage {
+  position: relative;
+  height: 100%;
+  overflow: hidden;
+  background-color: var(--bg-reader);
+}
+
+.reader-scroll.is-underlay-hidden {
+  visibility: hidden;
+}
+
+.page-chapter-underlay {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background-color: var(--bg-reader);
+  pointer-events: none;
+  user-select: none;
+}
+
+.page-chapter-hint-text {
+  font-family: var(--font-ui);
+  font-size: 13px;
+  font-weight: 500;
+  letter-spacing: 0.04em;
+  color: var(--text-muted);
+}
+
+/* 120Hz GPU 翻页双层过渡舞台：仅驱动 transform / opacity，严禁 backdrop-filter 与 layout 重排 */
+.page-turn-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 4;
+  overflow: hidden;
+  pointer-events: none;
+  user-select: none;
+  contain: layout style paint;
+}
+
+.page-underlay-shadow {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: 96px;
+  background: linear-gradient(
+    90deg,
+    rgba(0, 0, 0, 0.24) 0%,
+    rgba(0, 0, 0, 0.1) 38%,
+    rgba(0, 0, 0, 0) 100%
+  );
+  opacity: 0;
+  will-change: transform, opacity;
+  pointer-events: none;
+}
+
+.page-leaf-shell {
+  position: absolute;
+  inset: 0;
+  perspective: 1800px;
+  perspective-origin: 50% 50%;
+  transform-style: preserve-3d;
+  pointer-events: none;
+}
+
+.page-leaf-face {
+  position: absolute;
+  inset: 0;
+  background-color: var(--bg-reader);
+  transform-origin: 0% 50%;
+  backface-visibility: hidden;
+  -webkit-backface-visibility: hidden;
+  will-change: transform, opacity;
+  overflow: hidden;
+  box-shadow: 2px 0 12px rgba(0, 0, 0, 0.08);
+}
+
+.page-leaf-viewport {
+  margin-left: auto;
+  margin-right: auto;
+  overflow: hidden;
+  background-color: var(--bg-reader);
+}
+
+.page-leaf-clone-host {
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+}
+
+.page-chapter-leaf-hint {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background-color: var(--bg-reader);
+}
+
+/* 纸页表层弯曲受光微渐变 */
+.page-leaf-front-shade {
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(
+    90deg,
+    rgba(0, 0, 0, 0) 64%,
+    rgba(0, 0, 0, 0.045) 88%,
+    rgba(0, 0, 0, 0.11) 100%
+  );
+  opacity: 0;
+  will-change: opacity;
+  pointer-events: none;
+}
+
+/* 仿真卷边背面微透光层 + 折痕高光线（自动适配素白 / 羊皮 / 护眼 / 墨夜四套纸色） */
+.page-curl-back {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: 42px;
+  transform-origin: 100% 50%;
+  background: linear-gradient(
+    90deg,
+    rgba(0, 0, 0, 0) 0%,
+    color-mix(in srgb, var(--bg-reader) 86%, var(--text-primary) 14%) 22%,
+    color-mix(in srgb, var(--bg-reader) 95%, #ffffff 5%) 68%,
+    color-mix(in srgb, var(--bg-reader) 82%, var(--text-primary) 18%) 100%
+  );
+  box-shadow: -8px 0 18px rgba(0, 0, 0, 0.14);
+  opacity: 0;
+  will-change: transform, opacity;
+  pointer-events: none;
+}
+
+.page-curl-crease {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  right: 1px;
+  width: 2px;
+  background: linear-gradient(
+    90deg,
+    rgba(255, 255, 255, 0.55) 0%,
+    rgba(0, 0, 0, 0.12) 100%
+  );
+}
+
+:global([data-theme="ink"]) .page-underlay-shadow {
+  background: linear-gradient(
+    90deg,
+    rgba(0, 0, 0, 0.52) 0%,
+    rgba(0, 0, 0, 0.22) 42%,
+    rgba(0, 0, 0, 0) 100%
+  );
+}
+
+:global([data-theme="ink"]) .page-curl-crease {
+  background: linear-gradient(
+    90deg,
+    rgba(255, 255, 255, 0.18) 0%,
+    rgba(0, 0, 0, 0.35) 100%
+  );
 }
 
 /* 高刷流畅度红线：滚动容器严禁 backdrop-filter、filter blur 与重阴影 */

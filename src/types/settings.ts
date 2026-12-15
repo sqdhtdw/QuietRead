@@ -5,6 +5,7 @@ export type ThemeId = "paper" | "sepia" | "sage" | "ink";
 export type DayThemeId = "paper" | "sepia" | "sage";
 export type CloseBehavior = "exit" | "tray";
 export type ReadingMode = "scroll" | "paginated-single" | "paginated-dual";
+export type PageTurnMode = "scroll" | "slide" | "curl";
 export type TtsEngineId = "local" | "edge" | "custom";
 export type SettingsTabId = "general" | "sources" | "tts" | "ai" | "sync" | "about";
 
@@ -21,6 +22,7 @@ export interface AppSettings {
   zhConvert: ZhConvertMode;
   fixLineBreaks: boolean;
   readingMode: ReadingMode;
+  pageTurnMode: PageTurnMode;
   autoScrollSpeed: number;
   autoFlipIntervalSec: number;
   followSystemTheme: boolean;
@@ -83,6 +85,7 @@ export interface AppSettingsPatch {
   zhConvert?: ZhConvertMode;
   fixLineBreaks?: boolean;
   readingMode?: ReadingMode;
+  pageTurnMode?: PageTurnMode;
   autoScrollSpeed?: number;
   autoFlipIntervalSec?: number;
   followSystemTheme?: boolean;

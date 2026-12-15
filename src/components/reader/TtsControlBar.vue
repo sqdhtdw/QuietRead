@@ -63,7 +63,14 @@ const segmentLabel = computed(() =>
 
 <template>
   <Transition name="tts-bar">
-    <div v-if="visible" class="tts-bar" role="region" aria-label="听书控制栏">
+    <div
+      v-if="visible"
+      class="tts-bar"
+      data-reader-overlay
+      role="region"
+      aria-label="听书控制栏"
+      @click.stop
+    >
       <div class="tts-controls">
         <button
           type="button"

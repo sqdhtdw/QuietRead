@@ -1,7 +1,7 @@
 import { createApp, defineComponent, nextTick, ref } from "vue";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import ReaderCanvas, { type PageStatePayload } from "@/components/reader/ReaderCanvas.vue";
-import type { ChapterContent, ReadingMode } from "@/types";
+import type { ChapterContent, PageTurnMode, ReadingMode } from "@/types";
 
 class MockResizeObserver {
   observe = vi.fn();
@@ -55,12 +55,14 @@ describe("ReaderCanvas 翻页换算与滚轮防误触状态机", () => {
     vi.restoreAllMocks();
   });
 
-  function mountCanvas(mode: ReadingMode) {
+  function mountCanvas(mode: ReadingMode, turnMode?: PageTurnMode) {
     const readingMode = ref<ReadingMode>(mode);
+    const pageTurnMode = ref<PageTurnMode | undefined>(turnMode);
     const hasPrev = ref(true);
     const hasNext = ref(true);
     const wheelPrev = vi.fn();
     const wheelNext = vi.fn();
+    const centerClick = vi.fn();
     const pageChanges: PageStatePayload[] = [];
     const canvasRef = ref<InstanceType<typeof ReaderCanvas> | null>(null);
 
@@ -70,7 +72,17 @@ describe("ReaderCanvas 翻页换算与滚轮防误触状态机", () => {
       defineComponent({
         components: { ReaderCanvas },
         setup() {
-          return { readingMode, hasPrev, hasNext, wheelPrev, wheelNext, pageChanges, canvasRef };
+          return {
+            readingMode,
+            pageTurnMode,
+            hasPrev,
+            hasNext,
+            wheelPrev,
+            wheelNext,
+            centerClick,
+            pageChanges,
+            canvasRef,
+          };
         },
         template: `
           <ReaderCanvas
@@ -83,11 +95,13 @@ describe("ReaderCanvas 翻页换算与滚轮防误触状态机", () => {
             :has-prev="hasPrev"
             :has-next="hasNext"
             :reading-mode="readingMode"
+            :page-turn-mode="pageTurnMode"
             :content-width="600"
-            :page-padding-x="40"
+            :page-padding-x="20"
             layout-key="default"
             @wheel-prev-chapter="wheelPrev"
             @wheel-next-chapter="wheelNext"
+            @center-click="centerClick"
             @page-change="(p) => pageChanges.push(p)"
           />
         `,
@@ -105,6 +119,7 @@ describe("ReaderCanvas 翻页换算与滚轮防误触状态机", () => {
       hasNext,
       wheelPrev,
       wheelNext,
+      centerClick,
       pageChanges,
       unmount: () => {
         app.unmount();
@@ -206,6 +221,103 @@ describe("ReaderCanvas 翻页换算与滚轮防误触状态机", () => {
       ctx.wrap.dispatchEvent(new WheelEvent("wheel", { deltaY: 30, bubbles: true })); // 45 + 180 = 225
     }
     expect(ctx.wheelNext).toHaveBeenCalledTimes(2);
+    ctx.unmount();
+  });
+
+  it("左右仿真模式（curl）在 402×874 视口支持 30%/40%/30% 点击热区、跟手拖拽翻页与半途回弹", async () => {
+    const rafQueue: FrameRequestCallback[] = [];
+    vi.spyOn(window, "requestAnimationFrame").mockImplementation((cb) => {
+      rafQueue.push(cb);
+      return rafQueue.length;
+    });
+    vi.spyOn(window, "cancelAnimationFrame").mockImplementation(() => {
+      rafQueue.length = 0;
+    });
+    const flushAnimation = () => {
+      for (let i = 0; i < 10; i += 1) {
+        perfNow += 60;
+        const pending = rafQueue.splice(0);
+        for (const cb of pending) cb(perfNow);
+      }
+    };
+
+    const ctx = mountCanvas("paginated-single", "curl");
+    // 模拟 iPhone 17 Pro 逻辑视口 402×874（扣除安全区后 wrap 402×778，sidePad=20 -> colWidth=362, gap=40, stride=402）
+    defineBoxMetrics(ctx.wrap, { clientWidth: 402, clientHeight: 778 });
+    vi.spyOn(ctx.wrap, "getBoundingClientRect").mockReturnValue({
+      left: 0,
+      top: 62,
+      right: 402,
+      bottom: 840,
+      width: 402,
+      height: 778,
+      x: 0,
+      y: 62,
+      toJSON: () => ({}),
+    });
+    // 3 页总宽：362*3 + 40*2 = 1166
+    defineBoxMetrics(ctx.scroll, { clientWidth: 362, clientHeight: 748, scrollWidth: 1166, scrollHeight: 748 });
+    await ctx.canvasRef.value!.restorePaginatedPosition({ scrollRatio: 0 });
+    expect(ctx.pageChanges[ctx.pageChanges.length - 1]).toMatchObject({ pageIndex: 0, totalPages: 3 });
+
+    // 1. 点击中间 40%（x=201）-> 触发 centerClick，不翻页
+    ctx.wrap.dispatchEvent(new MouseEvent("click", { clientX: 201, clientY: 400, bubbles: true }));
+    expect(ctx.centerClick).toHaveBeenCalledTimes(1);
+    expect(ctx.scroll.scrollLeft).toBe(0);
+
+    // 2. 点击右侧 30%（x=360）-> 触发仿真动画翻至第 2 页（stride=402）
+    ctx.wrap.dispatchEvent(new MouseEvent("click", { clientX: 360, clientY: 400, bubbles: true }));
+    await nextTick();
+    const overlay = ctx.host.querySelector<HTMLElement>(".page-turn-overlay")!;
+    expect(overlay.style.display).not.toBe("none");
+    flushAnimation();
+    await nextTick();
+    expect(ctx.scroll.scrollLeft).toBe(402);
+    expect(ctx.pageChanges[ctx.pageChanges.length - 1].pageIndex).toBe(1);
+
+    // 3. 窄屏（402 < 640）鼠标左键慢速拖拽 50px（< 25%）松手 -> 半途回弹保持第 2 页
+    ctx.wrap.dispatchEvent(new MouseEvent("mousedown", { button: 0, clientX: 320, clientY: 420, bubbles: true }));
+    perfNow += 40;
+    window.dispatchEvent(new MouseEvent("mousemove", { clientX: 270, clientY: 421, bubbles: true }));
+    perfNow += 320;
+    window.dispatchEvent(new MouseEvent("mouseup", { clientX: 270, clientY: 421, bubbles: true }));
+    flushAnimation();
+    await nextTick();
+    expect(ctx.scroll.scrollLeft).toBe(402);
+
+    // 4. 点击左侧 30%（x=40）-> 回到第 1 页
+    perfNow += 400;
+    ctx.wrap.dispatchEvent(new MouseEvent("click", { clientX: 40, clientY: 400, bubbles: true }));
+    flushAnimation();
+    await nextTick();
+    expect(ctx.scroll.scrollLeft).toBe(0);
+
+    // 5. 首页点击左侧 30% -> 跨章返回上一章
+    perfNow += 400;
+    ctx.wrap.dispatchEvent(new MouseEvent("click", { clientX: 40, clientY: 400, bubbles: true }));
+    flushAnimation();
+    await nextTick();
+    expect(ctx.wheelPrev).toHaveBeenCalledTimes(1);
+
+    ctx.unmount();
+  });
+
+  it("桌面宽屏（>= 640px）禁用鼠标左键拖拽翻页以保留原生划词", async () => {
+    const ctx = mountCanvas("paginated-single", "curl");
+    defineBoxMetrics(ctx.wrap, { clientWidth: 1024, clientHeight: 720 });
+    defineBoxMetrics(ctx.scroll, { clientWidth: 600, clientHeight: 644, scrollWidth: 1880, scrollHeight: 644 });
+    await ctx.canvasRef.value!.restorePaginatedPosition({ scrollRatio: 0 });
+
+    ctx.wrap.dispatchEvent(new MouseEvent("mousedown", { button: 0, clientX: 700, clientY: 360, bubbles: true }));
+    perfNow += 30;
+    window.dispatchEvent(new MouseEvent("mousemove", { clientX: 400, clientY: 360, bubbles: true }));
+    await nextTick();
+    const overlay = ctx.host.querySelector<HTMLElement>(".page-turn-overlay")!;
+    // 未启动拖拽过渡层，左键完全留给原生划词
+    expect(overlay.style.display).toBe("none");
+    window.dispatchEvent(new MouseEvent("mouseup", { clientX: 400, clientY: 360, bubbles: true }));
+    expect(ctx.scroll.scrollLeft).toBe(0);
+
     ctx.unmount();
   });
 });

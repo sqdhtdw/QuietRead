@@ -500,6 +500,28 @@ pub struct AiStreamErrorEvent {
 
 pub const DEFAULT_AI_SYSTEM_PROMPT: &str = "你是 QuietRead 的安静阅读助手。请严格依据用户提供的正文或引用片段客观回答，不捏造未出现的情节，不剧透后续内容。表达克制简洁、条理清晰；如所给片段信息不足，请直接说明。";
 
+pub fn default_reading_mode() -> String {
+    #[cfg(target_os = "ios")]
+    {
+        "paginated-single".to_string()
+    }
+    #[cfg(not(target_os = "ios"))]
+    {
+        "scroll".to_string()
+    }
+}
+
+pub fn default_page_turn_mode() -> String {
+    #[cfg(target_os = "ios")]
+    {
+        "curl".to_string()
+    }
+    #[cfg(not(target_os = "ios"))]
+    {
+        "scroll".to_string()
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct AppSettings {
@@ -515,6 +537,8 @@ pub struct AppSettings {
     pub zh_convert: String,
     pub fix_line_breaks: bool,
     pub reading_mode: String,
+    #[serde(default = "default_page_turn_mode")]
+    pub page_turn_mode: String,
     pub auto_scroll_speed: f64,
     pub auto_flip_interval_sec: i64,
     pub follow_system_theme: bool,
@@ -578,7 +602,8 @@ impl Default for AppSettings {
             page_padding_x: 48.0,
             zh_convert: "none".to_string(),
             fix_line_breaks: false,
-            reading_mode: "scroll".to_string(),
+            reading_mode: default_reading_mode(),
+            page_turn_mode: default_page_turn_mode(),
             auto_scroll_speed: 48.0,
             auto_flip_interval_sec: 8,
             follow_system_theme: false,
@@ -645,6 +670,7 @@ pub struct AppSettingsPatch {
     pub zh_convert: Option<String>,
     pub fix_line_breaks: Option<bool>,
     pub reading_mode: Option<String>,
+    pub page_turn_mode: Option<String>,
     pub auto_scroll_speed: Option<f64>,
     pub auto_flip_interval_sec: Option<i64>,
     pub follow_system_theme: Option<bool>,

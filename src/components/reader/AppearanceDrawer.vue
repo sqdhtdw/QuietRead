@@ -3,7 +3,15 @@ import { computed, onBeforeUnmount, watch } from "vue";
 import { RotateCcw } from "lucide-vue-next";
 import DrawerShell from "@/components/layout/DrawerShell.vue";
 import { settingsStore } from "@/stores/settings";
-import type { AppSettingsPatch, DayThemeId, ReadingMode, ThemeId, ZhConvertMode } from "@/types";
+import type {
+  AppSettingsPatch,
+  DayThemeId,
+  PageTurnMode,
+  ReadingMode,
+  ThemeId,
+  ZhConvertMode,
+} from "@/types";
+import { isDesktopPlatform } from "@/utils/platform";
 
 const props = defineProps<{
   open: boolean;
@@ -30,11 +38,17 @@ const DAY_THEMES: { value: DayThemeId; label: string }[] = [
 ];
 
 const effectiveTheme = settingsStore.effectiveTheme;
+const showColumnOptions = isDesktopPlatform();
 
-const READING_MODES: { value: ReadingMode; label: string }[] = [
+const PAGE_TURN_MODES: { value: PageTurnMode; label: string }[] = [
   { value: "scroll", label: "上下滚动" },
-  { value: "paginated-single", label: "单栏翻页" },
-  { value: "paginated-dual", label: "双栏翻页" },
+  { value: "slide", label: "左右平移" },
+  { value: "curl", label: "左右仿真" },
+];
+
+const PAGINATED_COLUMNS: { value: Exclude<ReadingMode, "scroll">; label: string }[] = [
+  { value: "paginated-single", label: "单栏排版" },
+  { value: "paginated-dual", label: "双栏排版" },
 ];
 
 const ZH_MODES: { value: ZhConvertMode; label: string }[] = [
@@ -196,22 +210,37 @@ async function handleReset() {
       </section>
 
       <section class="group">
-        <div class="group-title">阅读模式</div>
+        <div class="group-title">翻页模式</div>
         <div class="seg-group">
           <button
-            v-for="mode in READING_MODES"
+            v-for="mode in PAGE_TURN_MODES"
             :key="mode.value"
             type="button"
             class="seg-btn"
-            :class="{ 'is-active': s.data.readingMode === mode.value }"
-            @click="settingsStore.patch({ readingMode: mode.value })"
+            :class="{ 'is-active': s.data.pageTurnMode === mode.value }"
+            @click="settingsStore.setPageTurnMode(mode.value)"
           >
             {{ mode.label }}
           </button>
         </div>
-        <p v-if="s.data.readingMode === 'paginated-dual'" class="mode-hint">
-          阅读区域窄于 860px 时自动平滑切为单栏
-        </p>
+        <div v-if="showColumnOptions && s.data.pageTurnMode !== 'scroll'" class="sub-group">
+          <span class="sub-label">分页栏数</span>
+          <div class="seg-group seg-group-2">
+            <button
+              v-for="col in PAGINATED_COLUMNS"
+              :key="col.value"
+              type="button"
+              class="seg-btn"
+              :class="{ 'is-active': s.data.readingMode === col.value }"
+              @click="settingsStore.patch({ readingMode: col.value })"
+            >
+              {{ col.label }}
+            </button>
+          </div>
+          <p v-if="s.data.readingMode === 'paginated-dual'" class="mode-hint">
+            阅读区域窄于 860px 时自动平滑切为单栏
+          </p>
+        </div>
       </section>
 
       <section class="group">
@@ -318,6 +347,23 @@ async function handleReset() {
           :value="s.data.contentWidth"
           @input="previewReaderPatch({ contentWidth: readRangeNumber($event) })"
           @change="commitReaderPatch({ contentWidth: readRangeNumber($event) })"
+        />
+      </section>
+
+      <section class="group">
+        <div class="range-head">
+          <span class="group-title">页边距</span>
+          <span class="range-val">{{ s.data.pagePaddingX }} px</span>
+        </div>
+        <input
+          class="range-input"
+          type="range"
+          min="16"
+          max="80"
+          step="4"
+          :value="s.data.pagePaddingX"
+          @input="previewReaderPatch({ pagePaddingX: readRangeNumber($event) })"
+          @change="commitReaderPatch({ pagePaddingX: readRangeNumber($event) })"
         />
       </section>
 
@@ -536,6 +582,10 @@ async function handleReset() {
   padding: 2px;
   border-radius: var(--radius-pill);
   background-color: var(--bg-surface);
+}
+
+.seg-group.seg-group-2 {
+  grid-template-columns: repeat(2, 1fr);
 }
 
 .seg-btn {

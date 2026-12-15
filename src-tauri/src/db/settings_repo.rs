@@ -84,6 +84,34 @@ pub fn get_app_settings(db: &DbManager) -> AppResult<AppSettings> {
 pub fn get_app_settings_with_conn(conn: &Connection) -> AppResult<AppSettings> {
     let map = load_settings_map(conn)?;
     let d = AppSettings::default();
+    let has_reading_mode_key = map.contains_key("readingMode");
+    let resolved_reading_mode = {
+        let mode = parse_key(&map, "readingMode", d.reading_mode.clone());
+        if is_valid_reading_mode(&mode) {
+            mode
+        } else {
+            d.reading_mode.clone()
+        }
+    };
+    let resolved_page_turn_mode = {
+        if let Some(raw) = map.get("pageTurnMode") {
+            let parsed = serde_json::from_str::<String>(raw).unwrap_or_default();
+            if is_valid_page_turn_mode(&parsed) {
+                parsed
+            } else {
+                d.page_turn_mode.clone()
+            }
+        } else if has_reading_mode_key {
+            // 兼容旧版数据库缺失 pageTurnMode 字段：根据已有 readingMode 平滑推导
+            if resolved_reading_mode == "scroll" {
+                "scroll".to_string()
+            } else {
+                "slide".to_string()
+            }
+        } else {
+            d.page_turn_mode.clone()
+        }
+    };
     Ok(AppSettings {
         theme: parse_key(&map, "theme", d.theme),
         font_family: parse_key(&map, "fontFamily", d.font_family),
@@ -96,14 +124,8 @@ pub fn get_app_settings_with_conn(conn: &Connection) -> AppResult<AppSettings> {
         page_padding_x: parse_key(&map, "pagePaddingX", d.page_padding_x).clamp(16.0, 120.0),
         zh_convert: parse_key(&map, "zhConvert", d.zh_convert),
         fix_line_breaks: parse_key(&map, "fixLineBreaks", d.fix_line_breaks),
-        reading_mode: {
-            let mode = parse_key(&map, "readingMode", d.reading_mode.clone());
-            if is_valid_reading_mode(&mode) {
-                mode
-            } else {
-                d.reading_mode
-            }
-        },
+        reading_mode: resolved_reading_mode,
+        page_turn_mode: resolved_page_turn_mode,
         auto_scroll_speed: {
             let speed = parse_key(&map, "autoScrollSpeed", d.auto_scroll_speed);
             if speed.is_finite() {
@@ -277,6 +299,11 @@ pub fn update_app_settings(db: &DbManager, patch: &AppSettingsPatch) -> AppResul
             return Err(AppError::InvalidArgument(format!("无效的阅读模式：{mode}")));
         }
     }
+    if let Some(mode) = patch.page_turn_mode.as_deref() {
+        if !is_valid_page_turn_mode(mode) {
+            return Err(AppError::InvalidArgument(format!("无效的翻页模式：{mode}")));
+        }
+    }
     if let Some(speed) = patch.auto_scroll_speed {
         if !speed.is_finite() {
             return Err(AppError::InvalidArgument("自动滚屏速度无效".to_string()));
@@ -400,6 +427,9 @@ pub fn update_app_settings(db: &DbManager, patch: &AppSettingsPatch) -> AppResul
         }
         if let Some(v) = &patch.reading_mode {
             upsert_json(tx, "readingMode", v, now)?;
+        }
+        if let Some(v) = &patch.page_turn_mode {
+            upsert_json(tx, "pageTurnMode", v, now)?;
         }
         if let Some(v) = patch.auto_scroll_speed {
             upsert_json(tx, "autoScrollSpeed", &v.clamp(15.0, 240.0), now)?;
@@ -585,6 +615,7 @@ pub fn reset_reader_settings(db: &DbManager) -> AppResult<AppSettings> {
         page_padding_x: Some(d.page_padding_x),
         zh_convert: Some(d.zh_convert),
         reading_mode: Some(d.reading_mode),
+        page_turn_mode: Some(d.page_turn_mode),
         follow_system_theme: Some(false),
         ..Default::default()
     };
@@ -601,6 +632,10 @@ fn is_valid_day_theme(theme: &str) -> bool {
 
 fn is_valid_reading_mode(mode: &str) -> bool {
     matches!(mode, "scroll" | "paginated-single" | "paginated-dual")
+}
+
+fn is_valid_page_turn_mode(mode: &str) -> bool {
+    matches!(mode, "scroll" | "slide" | "curl")
 }
 
 fn is_valid_tts_engine(engine: &str) -> bool {

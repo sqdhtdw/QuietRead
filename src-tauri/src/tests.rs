@@ -1635,8 +1635,61 @@ fn reader_mode_and_auto_read_settings_clamp_and_reset() {
     // 重置默认排版时恢复 readingMode 为 scroll，但保留自动阅读速度与翻页间隔
     let reset = settings_repo::reset_reader_settings(&db).expect("reset reader settings");
     assert_eq!(reset.reading_mode, "scroll");
+    assert_eq!(reset.page_turn_mode, "scroll");
     assert_eq!(reset.auto_scroll_speed, 240.0);
     assert_eq!(reset.auto_flip_interval_sec, 2);
+}
+
+#[test]
+fn page_turn_mode_settings_fallback_validation_and_reset() {
+    let (_dir, db) = setup_temp_env();
+
+    // 1. 反序列化缺少 pageTurnMode 字段的旧版 JSON 时安全回退到默认值
+    let mut legacy_json =
+        serde_json::to_value(crate::models::AppSettings::default()).expect("serialize defaults");
+    legacy_json
+        .as_object_mut()
+        .expect("settings json object")
+        .remove("pageTurnMode");
+    let parsed: crate::models::AppSettings =
+        serde_json::from_value(legacy_json).expect("deserialize legacy settings without pageTurnMode");
+    assert_eq!(parsed.page_turn_mode, crate::models::default_page_turn_mode());
+
+    // 2. 老库仅存 readingMode = paginated-dual 且缺失 pageTurnMode 键时自动平滑推导为 slide
+    let legacy_saved = settings_repo::update_app_settings(
+        &db,
+        &AppSettingsPatch {
+            reading_mode: Some("paginated-dual".to_string()),
+            ..Default::default()
+        },
+    )
+    .expect("save legacy readingMode");
+    assert_eq!(legacy_saved.reading_mode, "paginated-dual");
+    assert_eq!(legacy_saved.page_turn_mode, "slide");
+
+    // 3. 非法翻页模式报错
+    assert!(settings_repo::update_app_settings(
+        &db,
+        &AppSettingsPatch {
+            page_turn_mode: Some("flip3d".to_string()),
+            ..Default::default()
+        },
+    )
+    .is_err());
+
+    // 4. 合法更新为 curl 并持久化，重置阅读设置后恢复平台默认
+    let curl_saved = settings_repo::update_app_settings(
+        &db,
+        &AppSettingsPatch {
+            page_turn_mode: Some("curl".to_string()),
+            ..Default::default()
+        },
+    )
+    .expect("save curl pageTurnMode");
+    assert_eq!(curl_saved.page_turn_mode, "curl");
+
+    let reset = settings_repo::reset_reader_settings(&db).expect("reset reader settings");
+    assert_eq!(reset.page_turn_mode, crate::models::default_page_turn_mode());
 }
 
 #[test]

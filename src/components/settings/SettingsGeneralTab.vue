@@ -10,6 +10,7 @@ import {
   ApiError,
   type CloseBehavior,
   type DayThemeId,
+  type PageTurnMode,
   type ReadingMode,
 } from "@/types";
 
@@ -19,10 +20,14 @@ const DAY_THEMES: { value: DayThemeId; label: string }[] = [
   { value: "sepia", label: "羊皮" },
   { value: "sage", label: "护眼" },
 ];
-const READING_MODES: { value: ReadingMode; label: string }[] = [
+const PAGE_TURN_MODES: { value: PageTurnMode; label: string }[] = [
   { value: "scroll", label: "上下滚动" },
-  { value: "paginated-single", label: "单栏翻页" },
-  { value: "paginated-dual", label: "双栏翻页" },
+  { value: "slide", label: "左右平移" },
+  { value: "curl", label: "左右仿真" },
+];
+const PAGINATED_COLUMNS: { value: Exclude<ReadingMode, "scroll">; label: string }[] = [
+  { value: "paginated-single", label: "单栏" },
+  { value: "paginated-dual", label: "双栏" },
 ];
 
 const emit = defineEmits<{
@@ -85,6 +90,11 @@ function handleOpacityInput(event: Event) {
 function setCloseBehavior(value: CloseBehavior) {
   if (s.data.closeBehavior === value) return;
   void settingsStore.patch({ closeBehavior: value });
+}
+
+function setPageTurnMode(value: PageTurnMode) {
+  if (s.data.pageTurnMode === value) return;
+  void settingsStore.setPageTurnMode(value);
 }
 
 function setReadingMode(value: ReadingMode) {
@@ -310,10 +320,26 @@ defineExpose({
       <h3 class="section-title">摸鱼小窗与阅读默认</h3>
 
       <div class="setting-row">
-        <div class="setting-label">默认阅读模式</div>
+        <div class="setting-label">默认翻页模式</div>
         <div class="seg-group">
           <button
-            v-for="item in READING_MODES"
+            v-for="item in PAGE_TURN_MODES"
+            :key="item.value"
+            type="button"
+            class="seg-btn"
+            :class="{ 'is-active': s.data.pageTurnMode === item.value }"
+            @click="setPageTurnMode(item.value)"
+          >
+            {{ item.label }}
+          </button>
+        </div>
+      </div>
+
+      <div v-if="s.data.pageTurnMode !== 'scroll'" class="setting-row">
+        <div class="setting-label">分页默认栏数</div>
+        <div class="seg-group">
+          <button
+            v-for="item in PAGINATED_COLUMNS"
             :key="item.value"
             type="button"
             class="seg-btn"

@@ -8,8 +8,24 @@ import {
   updateAppSettings,
 } from "@/api/system";
 import { DEFAULT_AI_SYSTEM_PROMPT } from "@/types/ai";
-import type { AppSettings, AppSettingsPatch, SystemFont, ThemeId } from "@/types";
+import type {
+  AppSettings,
+  AppSettingsPatch,
+  PageTurnMode,
+  ReadingMode,
+  SystemFont,
+  ThemeId,
+} from "@/types";
+import { isIosPlatform } from "@/utils/platform";
 import { toastStore } from "./toast";
+
+function getPlatformDefaultPageTurnMode(): PageTurnMode {
+  return isIosPlatform() ? "curl" : "scroll";
+}
+
+function getPlatformDefaultReadingMode(): ReadingMode {
+  return isIosPlatform() ? "paginated-single" : "scroll";
+}
 
 const DEFAULT_SETTINGS: AppSettings = {
   theme: "paper",
@@ -23,7 +39,8 @@ const DEFAULT_SETTINGS: AppSettings = {
   pagePaddingX: 48,
   zhConvert: "none",
   fixLineBreaks: false,
-  readingMode: "scroll",
+  readingMode: getPlatformDefaultReadingMode(),
+  pageTurnMode: getPlatformDefaultPageTurnMode(),
   autoScrollSpeed: 48,
   autoFlipIntervalSec: 8,
   followSystemTheme: false,
@@ -104,6 +121,24 @@ function formatFontFamily(family: string): string {
   return `"${escaped}", var(--font-reader-default)`;
 }
 
+function normalizeReadingPatch(current: AppSettings, changes: AppSettingsPatch): AppSettingsPatch {
+  const next: AppSettingsPatch = { ...changes };
+  if (changes.pageTurnMode !== undefined && changes.readingMode === undefined) {
+    if (changes.pageTurnMode === "scroll") {
+      next.readingMode = "scroll";
+    } else if (current.readingMode === "scroll") {
+      next.readingMode = "paginated-single";
+    }
+  } else if (changes.readingMode !== undefined && changes.pageTurnMode === undefined) {
+    if (changes.readingMode === "scroll") {
+      next.pageTurnMode = "scroll";
+    } else if (current.pageTurnMode === "scroll") {
+      next.pageTurnMode = isIosPlatform() ? "curl" : "slide";
+    }
+  }
+  return next;
+}
+
 function mergeDefinedSettings(target: AppSettings, incoming: Partial<AppSettings> | null | undefined) {
   if (!incoming || typeof incoming !== "object") {
     return;
@@ -113,6 +148,18 @@ function mergeDefinedSettings(target: AppSettings, incoming: Partial<AppSettings
     if (value !== undefined && (value !== null || key === "lastBookId")) {
       record[key] = value;
     }
+  }
+  // 兼容旧版或模拟返回缺失 pageTurnMode 字段时根据 readingMode 安全对齐
+  if (incoming.pageTurnMode === undefined) {
+    if (target.readingMode === "scroll") {
+      target.pageTurnMode = "scroll";
+    } else if (target.pageTurnMode === "scroll") {
+      target.pageTurnMode = isIosPlatform() ? "curl" : "slide";
+    }
+  } else if (target.pageTurnMode !== "scroll" && target.readingMode === "scroll") {
+    target.readingMode = "paginated-single";
+  } else if (target.pageTurnMode === "scroll" && target.readingMode !== "scroll") {
+    target.readingMode = "scroll";
   }
 }
 
@@ -182,11 +229,12 @@ function preview(changes: AppSettingsPatch) {
 }
 
 async function patch(changes: AppSettingsPatch, silent = false) {
-  Object.assign(state.data, changes);
+  const normalized = normalizeReadingPatch(state.data, changes);
+  Object.assign(state.data, normalized);
   applySettingsToDom(state.data);
   try {
-    const saved = await updateAppSettings(changes);
-    Object.assign(state.data, saved);
+    const saved = await updateAppSettings(normalized);
+    mergeDefinedSettings(state.data, saved);
     lastSaved = { ...state.data };
     applySettingsToDom(state.data);
     return saved;
@@ -260,6 +308,11 @@ function selectManualTheme(theme: ThemeId) {
   return patch({ theme, followSystemTheme: false });
 }
 
+function setPageTurnMode(mode: PageTurnMode) {
+  if (state.data.pageTurnMode === mode) return Promise.resolve(state.data);
+  return patch({ pageTurnMode: mode });
+}
+
 export const settingsStore = {
   state,
   effectiveTheme,
@@ -269,6 +322,7 @@ export const settingsStore = {
   preview,
   patch,
   selectManualTheme,
+  setPageTurnMode,
   applyOpacity,
   resetReader,
   ensureFontsLoaded,
