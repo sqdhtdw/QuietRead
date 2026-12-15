@@ -161,6 +161,29 @@ pub async fn get_app_info(state: State<'_, AppState>) -> Result<AppInfo, Command
 }
 
 #[tauri::command]
+pub async fn open_data_dir(state: State<'_, AppState>) -> Result<(), CommandError> {
+    let dir = state.data_dir.clone();
+    if !dir.is_dir() {
+        fs::create_dir_all(&dir).map_err(AppError::from)?;
+    }
+
+    #[cfg(windows)]
+    {
+        std::process::Command::new("explorer.exe")
+            .arg(&dir)
+            .spawn()
+            .map_err(AppError::from)?;
+        Ok(())
+    }
+
+    #[cfg(not(windows))]
+    {
+        let _ = dir;
+        Err(AppError::Internal("当前平台不支持打开数据目录".to_string()).into())
+    }
+}
+
+#[tauri::command]
 pub async fn export_backup(
     state: State<'_, AppState>,
     dest_path: String,

@@ -28,7 +28,7 @@ import { readerStore } from "@/stores/reader";
 import { settingsStore } from "@/stores/settings";
 import { toastStore } from "@/stores/toast";
 import { updaterStore } from "@/stores/updater";
-import type { BookHighlight, BookmarkItem, HighlightColor, PurifyScope } from "@/types";
+import type { BookHighlight, BookmarkItem, HighlightColor, PurifyScope, SettingsTabId } from "@/types";
 import { escapeRegexLiteral, type SelectionAnchor } from "@/utils/highlights";
 
 const TOP_TRIGGER_HEIGHT = 48;
@@ -96,6 +96,12 @@ const activeHighlight = computed<BookHighlight | null>(() => {
 });
 
 const settingsDialogOpen = ref(false);
+const settingsInitialTab = ref<SettingsTabId>("general");
+
+function openSettingsAt(tab: SettingsTabId) {
+  settingsInitialTab.value = tab;
+  settingsDialogOpen.value = true;
+}
 const aiPendingQuote = ref("");
 const aiPendingQuoteToken = ref(0);
 const overlayBlocked = computed(
@@ -1249,6 +1255,7 @@ onBeforeUnmount(() => {
       @change-rate="tts.setRate"
       @change-voice="tts.setVoice"
       @change-sleep="tts.setSleepTimer"
+      @open-settings="openSettingsAt('tts')"
       @stop="
         () => {
           autoSpeakNextChapter = false;
@@ -1332,11 +1339,12 @@ onBeforeUnmount(() => {
       :pending-quote="aiPendingQuote"
       :pending-quote-token="aiPendingQuoteToken"
       @close="readerStore.closeDrawer()"
-      @open-settings="settingsDialogOpen = true"
+      @open-settings="openSettingsAt('ai')"
     />
 
     <SystemSettingsDialog
       :open="settingsDialogOpen"
+      :initial-tab="settingsInitialTab"
       @close="settingsDialogOpen = false"
       @restored="
         () => {

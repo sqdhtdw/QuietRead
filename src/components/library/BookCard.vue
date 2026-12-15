@@ -1,18 +1,27 @@
 <script setup lang="ts">
 import { computed, ref, watch } from "vue";
-import { MoreHorizontal, Pin } from "lucide-vue-next";
+import { Check, MoreHorizontal, Pin } from "lucide-vue-next";
 import type { BookSummary, LibraryViewMode } from "@/types";
 import { coverToneIndex, formatPercent, formatRelativeTime } from "@/utils/format";
 
-const props = defineProps<{
-  book: BookSummary;
-  viewMode: LibraryViewMode;
-  tagNames: string[];
-}>();
+const props = withDefaults(
+  defineProps<{
+    book: BookSummary;
+    viewMode: LibraryViewMode;
+    tagNames: string[];
+    batchMode?: boolean;
+    selected?: boolean;
+  }>(),
+  {
+    batchMode: false,
+    selected: false,
+  },
+);
 
 const emit = defineEmits<{
   open: [book: BookSummary];
   menu: [book: BookSummary, event: MouseEvent];
+  toggleSelect: [book: BookSummary, shiftKey: boolean];
 }>();
 
 const imageFailed = ref(false);
@@ -31,6 +40,31 @@ const progressWidth = computed(() => `${Math.round(Math.min(1, Math.max(0, props
 const lastReadText = computed(() => formatRelativeTime(props.book.lastReadAt));
 const formatLabel = computed(() => props.book.format.toUpperCase());
 
+function handleCardClick(event: MouseEvent) {
+  if (props.batchMode) {
+    event.preventDefault();
+    emit("toggleSelect", props.book, event.shiftKey);
+    return;
+  }
+  emit("open", props.book);
+}
+
+function handleCardKeyDown(event: KeyboardEvent) {
+  if (props.batchMode) {
+    emit("toggleSelect", props.book, event.shiftKey);
+    return;
+  }
+  emit("open", props.book);
+}
+
+function handleContextMenu(event: MouseEvent) {
+  if (props.batchMode) {
+    emit("toggleSelect", props.book, event.shiftKey);
+    return;
+  }
+  emit("menu", props.book, event);
+}
+
 function handleMenuClick(event: MouseEvent) {
   event.stopPropagation();
   emit("menu", props.book, event);
@@ -42,11 +76,13 @@ function handleMenuClick(event: MouseEvent) {
   <article
     v-if="viewMode === 'grid'"
     class="card-grid"
+    :class="{ 'is-batch': batchMode, 'is-selected': batchMode && selected }"
     role="button"
     tabindex="0"
-    @click="emit('open', book)"
-    @keydown.enter.prevent="emit('open', book)"
-    @contextmenu.prevent="emit('menu', book, $event)"
+    :aria-pressed="batchMode ? selected : undefined"
+    @click="handleCardClick"
+    @keydown.enter.prevent="handleCardKeyDown"
+    @contextmenu.prevent="handleContextMenu"
   >
     <div class="cover-frame" :style="hasCover ? undefined : { backgroundColor: toneVar }">
       <img
@@ -70,18 +106,28 @@ function handleMenuClick(event: MouseEvent) {
       </div>
 
       <span v-if="hasCover" class="format-badge">{{ formatLabel }}</span>
-      <span v-if="book.isPinned" class="pin-badge" title="已置顶" aria-label="已置顶">
-        <Pin :size="11" :stroke-width="1.8" />
-      </span>
-      <button
-        type="button"
-        class="more-trigger"
-        title="更多操作"
-        aria-label="更多操作"
-        @click="handleMenuClick"
+      <span
+        v-if="batchMode"
+        class="select-box"
+        :class="{ 'is-checked': selected }"
+        aria-hidden="true"
       >
-        <MoreHorizontal :size="14" :stroke-width="1.8" />
-      </button>
+        <Check v-if="selected" :size="12" :stroke-width="2.4" />
+      </span>
+      <template v-else>
+        <span v-if="book.isPinned" class="pin-badge" title="已置顶" aria-label="已置顶">
+          <Pin :size="11" :stroke-width="1.8" />
+        </span>
+        <button
+          type="button"
+          class="more-trigger"
+          title="更多操作"
+          aria-label="更多操作"
+          @click="handleMenuClick"
+        >
+          <MoreHorizontal :size="14" :stroke-width="1.8" />
+        </button>
+      </template>
     </div>
 
     <div class="card-meta">
@@ -104,12 +150,23 @@ function handleMenuClick(event: MouseEvent) {
   <article
     v-else
     class="card-list"
+    :class="{ 'is-batch': batchMode, 'is-selected': batchMode && selected }"
     role="button"
     tabindex="0"
-    @click="emit('open', book)"
-    @keydown.enter.prevent="emit('open', book)"
-    @contextmenu.prevent="emit('menu', book, $event)"
+    :aria-pressed="batchMode ? selected : undefined"
+    @click="handleCardClick"
+    @keydown.enter.prevent="handleCardKeyDown"
+    @contextmenu.prevent="handleContextMenu"
   >
+    <span
+      v-if="batchMode"
+      class="select-box list-select-box"
+      :class="{ 'is-checked': selected }"
+      aria-hidden="true"
+    >
+      <Check v-if="selected" :size="12" :stroke-width="2.4" />
+    </span>
+
     <div class="list-thumb" :style="hasCover ? undefined : { backgroundColor: toneVar }">
       <img
         v-if="hasCover"
@@ -128,6 +185,7 @@ function handleMenuClick(event: MouseEvent) {
         <Pin v-if="book.isPinned" :size="12" :stroke-width="1.7" class="list-pin" />
         <h3 class="list-title text-ellipsis" :title="book.title">{{ book.title }}</h3>
         <span class="list-format">{{ formatLabel }}</span>
+        <span v-if="book.groupName" class="list-group-tag text-ellipsis">{{ book.groupName }}</span>
       </div>
       <div class="list-sub text-ellipsis">
         <span>{{ book.author || "佚名" }}</span>
@@ -150,6 +208,7 @@ function handleMenuClick(event: MouseEvent) {
     <span class="list-time">{{ lastReadText }}</span>
 
     <button
+      v-if="!batchMode"
       type="button"
       class="icon-btn list-more"
       title="更多操作"
@@ -475,6 +534,61 @@ function handleMenuClick(event: MouseEvent) {
 .list-more {
   flex-shrink: 0;
   opacity: 0.55;
+}
+
+.card-grid.is-batch {
+  user-select: none;
+}
+
+.card-grid.is-selected .cover-frame {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 1px var(--accent);
+}
+
+.select-box {
+  position: absolute;
+  left: 8px;
+  top: 8px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 3px;
+  border: 1.5px solid var(--border-strong);
+  background-color: var(--bg-elevated);
+  color: var(--accent-contrast);
+  transition: background-color var(--transition-fast), border-color var(--transition-fast);
+}
+
+.select-box.is-checked {
+  border-color: var(--accent);
+  background-color: var(--accent);
+}
+
+.list-select-box {
+  position: static;
+  flex-shrink: 0;
+}
+
+.card-list.is-batch {
+  user-select: none;
+}
+
+.card-list.is-selected {
+  background-color: var(--bg-active);
+}
+
+.list-group-tag {
+  flex-shrink: 0;
+  max-width: 110px;
+  padding: 0 6px;
+  border-radius: 2px;
+  border: 1px solid var(--border-subtle);
+  background-color: var(--bg-surface);
+  font-size: 10.5px;
+  color: var(--text-secondary);
+  line-height: 1.55;
 }
 
 .card-list:hover .list-more {

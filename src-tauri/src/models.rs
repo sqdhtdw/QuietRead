@@ -15,8 +15,12 @@ pub fn is_valid_book_id(id: &str) -> bool {
 
 pub fn cover_url_for(book_id: &str, cover_path: Option<&str>) -> Option<String> {
     cover_path
-        .filter(|p| !p.trim().is_empty())
-        .map(|_| format!("http://quietread.localhost/cover/{book_id}"))
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+        .map(|rel| {
+            let version = rel.rsplit('/').next().unwrap_or(rel);
+            format!("http://quietread.localhost/cover/{book_id}?v={version}")
+        })
 }
 
 #[derive(Debug, Clone)]
@@ -42,6 +46,8 @@ pub struct BookRecord {
     pub added_at: i64,
     pub updated_at: i64,
     pub external_source_key: Option<String>,
+    pub group_name: String,
+    pub group_updated_at: i64,
 }
 
 #[derive(Debug, Clone)]
@@ -69,6 +75,24 @@ pub struct BookQuery {
     pub tag_id: Option<i64>,
     pub keyword: Option<String>,
     pub sort_by: Option<String>,
+    pub group_name: Option<String>,
+    pub ungrouped_only: Option<bool>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ShelfGroupItem {
+    pub name: String,
+    pub book_count: i64,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct BookStatusCounts {
+    pub all: i64,
+    pub reading: i64,
+    pub unread: i64,
+    pub finished: i64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -89,6 +113,7 @@ pub struct BookSummary {
     pub last_read_at: Option<i64>,
     pub added_at: i64,
     pub external_source_key: Option<String>,
+    pub group_name: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -120,6 +145,7 @@ pub struct BookMetaPatch {
     pub author: Option<String>,
     pub description: Option<String>,
     pub reading_status: Option<String>,
+    pub group_name: Option<String>,
     #[serde(default, deserialize_with = "deserialize_double_option")]
     pub chapter_rule_override: Option<Option<String>>,
     #[serde(default, deserialize_with = "deserialize_double_option")]
@@ -498,6 +524,7 @@ pub struct AppSettings {
     pub webdav_password: String,
     pub webdav_sync_books: bool,
     pub webdav_last_sync_at: i64,
+    pub shelf_groups: Vec<String>,
 }
 
 impl Default for AppSettings {
@@ -558,6 +585,7 @@ impl Default for AppSettings {
             webdav_password: String::new(),
             webdav_sync_books: false,
             webdav_last_sync_at: 0,
+            shelf_groups: Vec::new(),
         }
     }
 }
@@ -621,6 +649,7 @@ pub struct AppSettingsPatch {
     pub webdav_password: Option<String>,
     pub webdav_sync_books: Option<bool>,
     pub webdav_last_sync_at: Option<i64>,
+    pub shelf_groups: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -709,6 +738,7 @@ pub struct WebDavSyncSummary {
     pub ai_messages_merged: usize,
     pub rules_merged: usize,
     pub stats_merged: usize,
+    pub groups_updated: bool,
     pub remote_not_modified: bool,
     pub uploaded_snapshot: bool,
 }
@@ -723,4 +753,5 @@ pub struct WebDavSyncCompletedEvent {
     pub annotations_updated_book_ids: Vec<String>,
     pub rules_merged: usize,
     pub stats_merged: usize,
+    pub groups_updated: bool,
 }

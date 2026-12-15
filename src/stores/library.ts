@@ -1,25 +1,43 @@
 import { reactive } from "vue";
 import { open } from "@tauri-apps/plugin-dialog";
 import {
+  batchDeleteBooks,
+  batchUpdateBooksStatus,
+  createShelfGroup,
   deleteBook,
+  deleteShelfGroup,
+  getBookStatusCounts,
   getBooks,
   importBooks,
+  listShelfGroups,
+  renameShelfGroup,
+  reorderShelfGroups,
   reparseBook,
   revealBookInExplorer,
+  setBooksGroup,
   toggleBookPin,
 } from "@/api/books";
 import { formatApiError } from "@/api/client";
 import { createTag, deleteTag, listTags, renameTag, setBookTags } from "@/api/tags";
 import type {
+  BookQuery,
   BookSortBy,
+  BookStatusCounts,
   BookStatusFilter,
   BookSummary,
   ImportProgressEvent,
   LibraryViewMode,
+  ReadingStatus,
+  ShelfGroupItem,
   TagItem,
 } from "@/types";
 import { isSupportedBookPath } from "@/utils/format";
 import { toastStore } from "./toast";
+
+export type ShelfGroupFilter =
+  | { mode: "all" }
+  | { mode: "ungrouped" }
+  | { mode: "group"; name: string };
 
 const VIEW_MODE_KEY = "quietread.library.viewMode";
 
@@ -34,28 +52,55 @@ function readStoredViewMode(): LibraryViewMode {
 const state = reactive<{
   books: BookSummary[];
   tags: TagItem[];
+  groups: ShelfGroupItem[];
+  allBooksCount: number;
+  ungroupedCount: number;
+  statusCounts: BookStatusCounts;
   loading: boolean;
   importing: boolean;
   importProgress: ImportProgressEvent | null;
+  groupFilter: ShelfGroupFilter;
   statusFilter: BookStatusFilter;
   tagIdFilter: number | null;
   keyword: string;
   sortBy: BookSortBy;
   viewMode: LibraryViewMode;
+  batchMode: boolean;
+  selectedBookIds: string[];
+  lastSelectedBookId: string | null;
   externalSourceKeys: Record<string, string>;
 }>({
   books: [],
   tags: [],
+  groups: [],
+  allBooksCount: 0,
+  ungroupedCount: 0,
+  statusCounts: { all: 0, reading: 0, unread: 0, finished: 0 },
   loading: false,
   importing: false,
   importProgress: null,
+  groupFilter: { mode: "all" },
   statusFilter: "all",
   tagIdFilter: null,
   keyword: "",
   sortBy: "recent",
   viewMode: readStoredViewMode(),
+  batchMode: false,
+  selectedBookIds: [],
+  lastSelectedBookId: null,
   externalSourceKeys: {},
 });
+
+function buildCurrentQuery(): BookQuery {
+  return {
+    status: state.statusFilter,
+    tagId: state.tagIdFilter,
+    keyword: state.keyword,
+    sortBy: state.sortBy,
+    groupName: state.groupFilter.mode === "group" ? state.groupFilter.name : null,
+    ungroupedOnly: state.groupFilter.mode === "ungrouped",
+  };
+}
 
 function syncExternalKeysFromList(list: BookSummary[]) {
   const next: Record<string, string> = {};
@@ -95,20 +140,33 @@ function setImportProgress(progress: ImportProgressEvent | null) {
   state.importProgress = progress;
 }
 
+function setGroupFilter(filter: ShelfGroupFilter) {
+  state.groupFilter = filter;
+  if (state.batchMode) {
+    state.selectedBookIds = [];
+    state.lastSelectedBookId = null;
+  }
+  void fetchBooks();
+}
+
 async function fetchBooks() {
   const seq = ++querySeq;
   state.loading = true;
+  const query = buildCurrentQuery();
   try {
-    const list = await getBooks({
-      status: state.statusFilter,
-      tagId: state.tagIdFilter,
-      keyword: state.keyword,
-      sortBy: state.sortBy,
-    });
+    const [list, counts] = await Promise.all([getBooks(query), getBookStatusCounts(query)]);
     if (seq === querySeq) {
       state.books = list;
+      state.statusCounts = counts;
+      if (state.selectedBookIds.length > 0) {
+        const visibleSet = new Set(list.map((b) => b.id));
+        state.selectedBookIds = state.selectedBookIds.filter((id) => visibleSet.has(id));
+      }
       const isUnfiltered =
-        state.statusFilter === "all" && state.tagIdFilter === null && state.keyword.trim() === "";
+        state.groupFilter.mode === "all" &&
+        state.statusFilter === "all" &&
+        state.tagIdFilter === null &&
+        state.keyword.trim() === "";
       if (isUnfiltered) {
         syncExternalKeysFromList(list);
       }
@@ -124,6 +182,27 @@ async function fetchBooks() {
   }
 }
 
+async function fetchGroups() {
+  try {
+    const [groups, allCounts, ungroupedCounts] = await Promise.all([
+      listShelfGroups(),
+      getBookStatusCounts({}),
+      getBookStatusCounts({ ungroupedOnly: true }),
+    ]);
+    state.groups = groups;
+    state.allBooksCount = allCounts.all;
+    state.ungroupedCount = ungroupedCounts.all;
+    if (
+      state.groupFilter.mode === "group" &&
+      !groups.some((g) => g.name === (state.groupFilter as { mode: "group"; name: string }).name)
+    ) {
+      state.groupFilter = { mode: "all" };
+    }
+  } catch (err) {
+    toastStore.error(formatApiError(err, "加载书架分组失败"));
+  }
+}
+
 async function fetchTags() {
   try {
     state.tags = await listTags();
@@ -136,7 +215,168 @@ async function fetchTags() {
 }
 
 async function refreshAll() {
-  await Promise.all([fetchBooks(), fetchTags()]);
+  await Promise.all([fetchGroups(), fetchTags()]);
+  await fetchBooks();
+}
+
+function enterBatchMode(initialBookId?: string) {
+  state.batchMode = true;
+  if (initialBookId) {
+    state.selectedBookIds = [initialBookId];
+    state.lastSelectedBookId = initialBookId;
+  } else {
+    state.selectedBookIds = [];
+    state.lastSelectedBookId = null;
+  }
+}
+
+function exitBatchMode() {
+  state.batchMode = false;
+  state.selectedBookIds = [];
+  state.lastSelectedBookId = null;
+}
+
+function toggleSelectBook(bookId: string, shiftKey = false) {
+  if (shiftKey && state.lastSelectedBookId) {
+    const ids = state.books.map((b) => b.id);
+    const startIdx = ids.indexOf(state.lastSelectedBookId);
+    const endIdx = ids.indexOf(bookId);
+    if (startIdx !== -1 && endIdx !== -1) {
+      const [lo, hi] = startIdx <= endIdx ? [startIdx, endIdx] : [endIdx, startIdx];
+      const range = ids.slice(lo, hi + 1);
+      const merged = new Set(state.selectedBookIds);
+      for (const id of range) {
+        merged.add(id);
+      }
+      state.selectedBookIds = Array.from(merged);
+      state.lastSelectedBookId = bookId;
+      return;
+    }
+  }
+
+  const idx = state.selectedBookIds.indexOf(bookId);
+  if (idx === -1) {
+    state.selectedBookIds = [...state.selectedBookIds, bookId];
+  } else {
+    state.selectedBookIds = state.selectedBookIds.filter((id) => id !== bookId);
+  }
+  state.lastSelectedBookId = bookId;
+}
+
+function selectAllVisible() {
+  state.selectedBookIds = state.books.map((b) => b.id);
+  state.lastSelectedBookId = state.books.length > 0 ? state.books[state.books.length - 1].id : null;
+}
+
+function clearSelection() {
+  state.selectedBookIds = [];
+  state.lastSelectedBookId = null;
+}
+
+async function addGroup(name: string): Promise<boolean> {
+  try {
+    await createShelfGroup(name);
+    await fetchGroups();
+    toastStore.success(`已新建分组「${name.trim()}」`);
+    return true;
+  } catch (err) {
+    toastStore.error(formatApiError(err, "新建分组失败"));
+    return false;
+  }
+}
+
+async function editGroup(oldName: string, newName: string): Promise<boolean> {
+  try {
+    await renameShelfGroup(oldName, newName);
+    if (state.groupFilter.mode === "group" && state.groupFilter.name === oldName) {
+      state.groupFilter = { mode: "group", name: newName.trim() };
+    }
+    await refreshAll();
+    toastStore.success(`分组已重命名为「${newName.trim()}」`);
+    return true;
+  } catch (err) {
+    toastStore.error(formatApiError(err, "重命名分组失败"));
+    return false;
+  }
+}
+
+async function moveGroupOrder(name: string, direction: -1 | 1): Promise<void> {
+  const names = state.groups.map((g) => g.name);
+  const idx = names.indexOf(name);
+  const target = idx + direction;
+  if (idx === -1 || target < 0 || target >= names.length) return;
+  const next = [...names];
+  const [moved] = next.splice(idx, 1);
+  next.splice(target, 0, moved);
+  try {
+    await reorderShelfGroups(next);
+    await fetchGroups();
+  } catch (err) {
+    toastStore.error(formatApiError(err, "调整分组顺序失败"));
+  }
+}
+
+async function removeGroup(name: string): Promise<void> {
+  try {
+    await deleteShelfGroup(name);
+    if (state.groupFilter.mode === "group" && state.groupFilter.name === name) {
+      state.groupFilter = { mode: "all" };
+    }
+    await refreshAll();
+    toastStore.info(`已删除分组「${name}」，原组内书籍已归入未分组`);
+  } catch (err) {
+    toastStore.error(formatApiError(err, "删除分组失败"));
+  }
+}
+
+async function moveBooksToGroup(bookIds: string[], groupName: string): Promise<boolean> {
+  if (bookIds.length === 0) return false;
+  try {
+    const count = await setBooksGroup(bookIds, groupName);
+    await refreshAll();
+    const label = groupName.trim() ? `「${groupName.trim()}」` : "「未分组」";
+    toastStore.success(`已将 ${count} 本书移至${label}`);
+    return true;
+  } catch (err) {
+    toastStore.error(formatApiError(err, "移动分组失败"));
+    return false;
+  }
+}
+
+async function batchMarkStatus(readingStatus: ReadingStatus): Promise<boolean> {
+  const ids = [...state.selectedBookIds];
+  if (ids.length === 0) return false;
+  try {
+    const count = await batchUpdateBooksStatus(ids, readingStatus);
+    await refreshAll();
+    const label =
+      readingStatus === "finished" ? "已读完" : readingStatus === "unread" ? "未读" : "在读";
+    toastStore.success(`已将 ${count} 本书标记为${label}`);
+    return true;
+  } catch (err) {
+    toastStore.error(formatApiError(err, "批量更新阅读状态失败"));
+    return false;
+  }
+}
+
+async function batchRemoveSelected(deleteLocalCache: boolean): Promise<boolean> {
+  const ids = [...state.selectedBookIds];
+  if (ids.length === 0) return false;
+  try {
+    const count = await batchDeleteBooks(ids, deleteLocalCache);
+    state.selectedBookIds = [];
+    state.lastSelectedBookId = null;
+    await refreshAll();
+    toastStore.success(
+      deleteLocalCache
+        ? `已移出 ${count} 本书并清理本地缓存`
+        : `已从书架移出 ${count} 本书`,
+    );
+    return true;
+  } catch (err) {
+    toastStore.error(formatApiError(err, "批量移除书籍失败"));
+    return false;
+  }
 }
 
 async function pickAndImportFiles(): Promise<string | null> {
@@ -309,9 +549,23 @@ export const libraryStore = {
   refreshExternalKeys,
   setViewMode,
   setImportProgress,
+  setGroupFilter,
   fetchBooks,
+  fetchGroups,
   fetchTags,
   refreshAll,
+  enterBatchMode,
+  exitBatchMode,
+  toggleSelectBook,
+  selectAllVisible,
+  clearSelection,
+  addGroup,
+  editGroup,
+  moveGroupOrder,
+  removeGroup,
+  moveBooksToGroup,
+  batchMarkStatus,
+  batchRemoveSelected,
   pickAndImportFiles,
   importFromPaths,
   togglePin,

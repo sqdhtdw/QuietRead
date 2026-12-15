@@ -2,8 +2,63 @@ use crate::db::DbManager;
 use crate::error::{AppError, AppResult};
 use crate::models::{now_millis, AppSettings, AppSettingsPatch, DEFAULT_AI_SYSTEM_PROMPT};
 use crate::system::secret;
-use rusqlite::{params, Connection};
-use std::collections::HashMap;
+use rusqlite::{params, Connection, OptionalExtension};
+use std::collections::{HashMap, HashSet};
+
+pub const MAX_SHELF_GROUP_NAME_CHARS: usize = 30;
+
+pub fn normalize_shelf_group_name(raw: &str) -> AppResult<String> {
+    let trimmed = raw.trim();
+    let char_len = trimmed.chars().count();
+    if char_len == 0 || char_len > MAX_SHELF_GROUP_NAME_CHARS {
+        return Err(AppError::InvalidArgument(format!(
+            "分组名称需为 1～{MAX_SHELF_GROUP_NAME_CHARS} 个字符"
+        )));
+    }
+    Ok(trimmed.to_string())
+}
+
+pub fn normalize_shelf_groups_list(raw: &[String]) -> Vec<String> {
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+    for item in raw {
+        let trimmed = item.trim();
+        let len = trimmed.chars().count();
+        if len == 0 || len > MAX_SHELF_GROUP_NAME_CHARS {
+            continue;
+        }
+        let key = trimmed.to_lowercase();
+        if seen.insert(key) {
+            out.push(trimmed.to_string());
+        }
+    }
+    out
+}
+
+pub fn get_shelf_groups_with_ts(conn: &Connection) -> AppResult<(Vec<String>, i64)> {
+    let row: Option<(String, i64)> = conn
+        .query_row(
+            "SELECT value, updated_at FROM app_settings WHERE key = 'shelfGroups';",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    let Some((raw, ts)) = row else {
+        return Ok((Vec::new(), 0));
+    };
+    let parsed: Vec<String> = serde_json::from_str(&raw).unwrap_or_default();
+    Ok((normalize_shelf_groups_list(&parsed), ts.max(0)))
+}
+
+pub fn set_shelf_groups_with_ts(
+    conn: &Connection,
+    groups: &[String],
+    ts: i64,
+) -> AppResult<Vec<String>> {
+    let normalized = normalize_shelf_groups_list(groups);
+    upsert_json(conn, "shelfGroups", &normalized, ts.max(0))?;
+    Ok(normalized)
+}
 
 fn load_settings_map(conn: &Connection) -> AppResult<HashMap<String, String>> {
     let mut stmt = conn.prepare("SELECT key, value FROM app_settings;")?;
@@ -158,6 +213,11 @@ pub fn get_app_settings_with_conn(conn: &Connection) -> AppResult<AppSettings> {
         )),
         webdav_sync_books: parse_key(&map, "webdavSyncBooks", d.webdav_sync_books),
         webdav_last_sync_at: parse_key(&map, "webdavLastSyncAt", d.webdav_last_sync_at).max(0),
+        shelf_groups: normalize_shelf_groups_list(&parse_key(
+            &map,
+            "shelfGroups",
+            d.shelf_groups,
+        )),
     })
 }
 
@@ -478,6 +538,10 @@ pub fn update_app_settings(db: &DbManager, patch: &AppSettingsPatch) -> AppResul
         }
         if let Some(v) = patch.webdav_last_sync_at {
             upsert_json(tx, "webdavLastSyncAt", &v.max(0), now)?;
+        }
+        if let Some(v) = &patch.shelf_groups {
+            let normalized = normalize_shelf_groups_list(v);
+            upsert_json(tx, "shelfGroups", &normalized, now)?;
         }
         get_app_settings_with_conn(tx)
     })

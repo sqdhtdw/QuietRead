@@ -1,5 +1,6 @@
 pub mod chapter_splitter;
 pub mod converter;
+pub mod cover;
 pub mod encoding;
 pub mod epub;
 pub mod html_sanitizer;
@@ -556,16 +557,55 @@ pub fn reparse_book(db: &DbManager, data_dir: &Path, book_id: &str) -> AppResult
 
 /// 删除书籍数据库记录并清理对应缓存与封面文件
 pub fn delete_book_and_assets(db: &DbManager, data_dir: &Path, book_id: &str) -> AppResult<()> {
+    delete_book_with_options(db, data_dir, book_id, true)
+}
+
+/// 删除书籍数据库记录，并按需清理应用专属缓存与封面文件（永不触碰用户原始源文件）
+pub fn delete_book_with_options(
+    db: &DbManager,
+    data_dir: &Path,
+    book_id: &str,
+    delete_local_cache: bool,
+) -> AppResult<()> {
     let record = books_repo::delete_book_record(db, book_id)?;
-    let cache_abs = data_dir.join(&record.cache_path);
-    if cache_abs.exists() {
-        let _ = fs::remove_file(cache_abs);
-    }
-    if let Some(cover_rel) = record.cover_path {
-        let cover_abs = data_dir.join(cover_rel);
-        if cover_abs.exists() {
-            let _ = fs::remove_file(cover_abs);
-        }
+    if delete_local_cache {
+        cleanup_managed_book_assets(data_dir, &record);
     }
     Ok(())
+}
+
+/// 批量移除书架书籍（可选同时清理本地缓存与受管封面文件）
+pub fn batch_delete_books(
+    db: &DbManager,
+    data_dir: &Path,
+    book_ids: &[String],
+    delete_local_cache: bool,
+) -> AppResult<usize> {
+    let mut removed = 0usize;
+    for id in book_ids {
+        match books_repo::delete_book_record(db, id) {
+            Ok(record) => {
+                if delete_local_cache {
+                    cleanup_managed_book_assets(data_dir, &record);
+                }
+                removed += 1;
+            }
+            Err(AppError::NotFound(_)) => continue,
+            Err(err) => return Err(err),
+        }
+    }
+    Ok(removed)
+}
+
+fn cleanup_managed_book_assets(data_dir: &Path, record: &BookRecord) {
+    let cache_rel = record.cache_path.trim();
+    if cache_rel.starts_with("cache/") && !cache_rel.contains("..") && !cache_rel.contains('\\') {
+        let cache_abs = data_dir.join(cache_rel);
+        if cache_abs.is_file() {
+            let _ = fs::remove_file(cache_abs);
+        }
+    }
+    if let Some(cover_rel) = record.cover_path.as_deref() {
+        cover::remove_managed_cover_file(data_dir, cover_rel);
+    }
 }

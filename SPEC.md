@@ -7,7 +7,7 @@
 ## 1. 项目定位与实测基准环境
 
 ### 1.1 产品定位
-- **项目名称**：QuietRead（当前版本：`1.2.1`）
+- **项目名称**：QuietRead（当前版本：`1.3.0`）
 - **目标平台**：Windows 10 / Windows 11（x86_64，WebView2）
 - **核心理念**：参考 **Typora** 与 **Apple Books**，打造安静、克制、高留白、低干扰的轻量级本地小说阅读器，让正文始终处于视觉绝对中心，同时兼顾大体积 TXT（数十 MB、上万章）与标准 EPUB 图文书的流畅阅读。
 - **数据原则**：本地优先、离线可读；个人书库、缓存与 SQLite 数据库仅存于本机应用数据目录，严禁上传或纳入 Git 版本控制（仅应用内更新按需请求 GitHub Releases 公开清单）。
@@ -47,6 +47,7 @@
 | `encoding_rs` | 流式转码（UTF-8 / GBK / GB18030 / UTF-16LE / UTF-16BE → UTF-8） |
 | `regex` | 中文章节识别、广告净化正则编译与匹配、可选正则全文检索 |
 | `zip` | 读取 EPUB 归档容器与按需提取 XHTML / 插图字节流（禁用不必要的加密/压缩特性保持轻量） |
+| `image` (0.25) | 仅启用 `png` / `jpeg` / `webp` 轻量纯 Rust 特性（`default-features = false`），用于用户自定义书籍封面格式校验、Lanczos3 等比缩放至宽 `360px` 与编码落盘 |
 | `roxmltree` | 零拷贝、轻量稳定的 XML 解析（`container.xml`、`.opf`、`.ncx`、XHTML） |
 | `hanconv` (0.6) | 繁简互转（`t2s` / `s2t`），在输出章节标题与正文文本时按需实时转换（0.3.x 已 yank，锁定 0.6 系列） |
 | `serde` / `serde_json` | IPC DTO、配置表 JSON 序列化与反序列化 |
@@ -228,7 +229,7 @@ com.quietread.app/
   - `db_path: PathBuf`
   - `write_conn: Mutex<Connection>`：所有写操作（导入入库、进度保存、书签/标签/净化规则/配置变更）通过 `with_write` / `with_transaction` 串行化，彻底消除多线程写锁冲突。
   - 轻量只读查询通过独立 `read_conn: Mutex<Connection>`（`SQLITE_OPEN_READ_ONLY`）执行；耗时后台任务（全文检索、后台重解析）在 `tokio::task::spawn_blocking` 内按需打开短期只读连接，充分利用 WAL 模式实现**读写并发互不阻塞**。
-- Schema 迁移：基于 `PRAGMA user_version` 在应用启动与备份恢复时于事务内顺序执行增量迁移（当前目标版本 `user_version = 5`：`v2` 为 `books` 表幂等新增 `external_source_key TEXT` 列及非空部分唯一索引 `idx_books_external_source_key`；`v3` 幂等新增 `book_highlights` 表及 `(book_id, chapter_index)` 索引、`daily_reading_stats` 表；`v4` 幂等新增 `book_ai_messages` 表；`v5` 幂等新增 `sync_tombstones` 删除墓碑表，并为 `bookmarks` 增补 `sync_id`/`updated_at`、为 `purify_rules` 增补 `sync_id` 以防跨设备自增主键冲突；并保持 `REQUIRED_TABLES` 为核心 8 表以兼容旧备份导入升级），并幂等写入内置默认净化规则与默认配置。
+- Schema 迁移：基于 `PRAGMA user_version` 在应用启动与备份恢复时于事务内顺序执行增量迁移（当前目标版本 `user_version = 6`：`v2` 为 `books` 表幂等新增 `external_source_key TEXT` 列及非空部分唯一索引 `idx_books_external_source_key`；`v3` 幂等新增 `book_highlights` 表及 `(book_id, chapter_index)` 索引、`daily_reading_stats` 表；`v4` 幂等新增 `book_ai_messages` 表；`v5` 幂等新增 `sync_tombstones` 删除墓碑表，并为 `bookmarks` 增补 `sync_id`/`updated_at`、为 `purify_rules` 增补 `sync_id` 以防跨设备自增主键冲突；`v6` 为 `books` 表幂等新增 `group_name` / `group_updated_at` 及索引 `idx_books_group_name` 支持自定义书架分组与 WebDAV 时间戳防复活同步；并保持 `REQUIRED_TABLES` 为核心 8 表以兼容旧备份导入升级），并幂等写入内置默认净化规则与默认配置。
 
 ### 3.6 系统集成设计
 - **单实例与文件关联打开**：
@@ -462,7 +463,7 @@ QuietRead/
 
 ---
 
-## 6. SQLite 表结构设计（Schema v5）
+## 6. SQLite 表结构设计（Schema v6）
 
 时间字段统一采用 **UTC 毫秒 Unix 时间戳（`INTEGER`）**；布尔值采用 `INTEGER`（`0` / `1`）。
 
@@ -489,7 +490,9 @@ CREATE TABLE IF NOT EXISTS books (
     last_read_at          INTEGER,                       -- 最近阅读时间，未读为 NULL
     added_at              INTEGER NOT NULL,
     updated_at            INTEGER NOT NULL,
-    external_source_key   TEXT                           -- 可选外部来源唯一键（如 tomato:<book_id>）
+    external_source_key   TEXT,                          -- 可选外部来源唯一键（如 tomato:<book_id>）
+    group_name            TEXT NOT NULL DEFAULT '',      -- 书架自定义分组名（空串表示「未分组」，v6 新增）
+    group_updated_at      INTEGER NOT NULL DEFAULT 0     -- 分组归属最近变更时间戳（供 WebDAV 同步防复活，v6 新增）
 );
 
 CREATE INDEX IF NOT EXISTS idx_books_shelf_order
@@ -498,6 +501,8 @@ CREATE INDEX IF NOT EXISTS idx_books_status
     ON books (reading_status);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_books_external_source_key
     ON books (external_source_key) WHERE external_source_key IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_books_group_name
+    ON books (group_name);
 
 -- 2. 分类标签表
 CREATE TABLE IF NOT EXISTS tags (
@@ -706,6 +711,7 @@ CREATE INDEX IF NOT EXISTS idx_sync_tombstones_deleted_at
 | `webdavPassword` | `string` | `""` | WebDAV 应用密码（Windows DPAPI `dpapi_hex:` 静态加密落盘，导出备份与云端 `sync-state.json` 均严格清除/不上传，`reset_reader_settings` 保留） |
 | `webdavSyncBooks` | `boolean` | `false` | 开启后串行同步小于 `50 MiB` 的本地 EPUB/TXT 原书文件至 `/QuietRead/books/<hash>.<ext>`（`reset_reader_settings` 保留） |
 | `webdavLastSyncAt` | `number` | `0` | 最近一次 WebDAV 同步完成的 UTC 毫秒时间戳（`reset_reader_settings` 保留） |
+| `shelfGroups` | `string[]` | `[]` | 书架自定义分组顺序列表（保留空分组顺序，按 `app_settings.updated_at` 参与 WebDAV 双向同步，`reset_reader_settings` 保留） |
 
 ---
 
@@ -724,11 +730,13 @@ pub struct CommandError {
 ```
 
 ### 7.2 核心 DTO 概要（Rust → TS 统一 `camelCase`）
-- `BookQuery { status: Option<String>, tag_id: Option<i64>, keyword: Option<String>, sort_by: Option<String> }`（`sort_by`: `"recent" | "added" | "title"`）
-- `BookSummary { id, title, author, format, cover_url, total_chars, total_chapters, reading_status, is_pinned, current_chapter_index, read_percent, tag_ids, last_read_at, added_at, external_source_key }`
+- `BookQuery { status: Option<String>, tag_id: Option<i64>, keyword: Option<String>, sort_by: Option<String>, group_name: Option<String>, ungrouped_only: Option<bool> }`（`sort_by`: `"recent" | "added" | "title" | "progress"`）
+- `ShelfGroupItem { name: String, book_count: i64 }`
+- `BookStatusCounts { all: i64, reading: i64, unread: i64, finished: i64 }`
+- `BookSummary { id, title, author, format, cover_url, total_chars, total_chapters, reading_status, is_pinned, current_chapter_index, read_percent, tag_ids, last_read_at, added_at, external_source_key, group_name }`
 - `BookDetail { summary: BookSummary, description, source_path, source_encoding, file_size, chapter_rule_override, zh_convert_override, updated_at }`
 - `ImportItemResult { source_path, status: "imported" | "updated" | "up_to_date" | "duplicate" | "failed", book: Option<BookSummary>, error: Option<String> }`
-- `BookMetaPatch { title: Option<String>, author: Option<String>, description: Option<String>, reading_status: Option<String>, chapter_rule_override: Option<Option<String>>, zh_convert_override: Option<Option<String>> }`
+- `BookMetaPatch { title: Option<String>, author: Option<String>, description: Option<String>, reading_status: Option<String>, group_name: Option<String>, chapter_rule_override: Option<Option<String>>, zh_convert_override: Option<Option<String>> }`
 - `ReparseResult { book: BookDetail, used_source_file: bool, notice: Option<String> }`
 - `TagItem { id, name, sort_order, book_count }`
 - `ChapterMeta { chapter_index, title, level, char_count, fragment: Option<String> }`
@@ -749,7 +757,7 @@ pub struct CommandError {
 - `AppInfo { version: String, data_dir: String, db_size_bytes: u64, cache_size_bytes: u64 }`
 - `BackupSummary { path: String, size_bytes: u64, book_count: i64, bookmark_count: i64, tag_count: i64, rule_count: i64, exported_or_restored_at: i64 }`
 - `WebDavProgressUpdate { book_id, title, chapter_index, scroll_ratio, anchor_snippet }`
-- `WebDavSyncSummary { synced_at, books_matched, books_imported, books_uploaded, progress_updated: Vec<WebDavProgressUpdate>, bookmarks_merged, highlights_merged, ai_messages_merged, rules_merged, stats_merged, remote_not_modified, uploaded_snapshot }`
+- `WebDavSyncSummary { synced_at, books_matched, books_imported, books_uploaded, progress_updated: Vec<WebDavProgressUpdate>, bookmarks_merged, highlights_merged, ai_messages_merged, rules_merged, stats_merged, groups_updated, remote_not_modified, uploaded_snapshot }`
 
 ### 7.3 全部 Tauri Command 签名列表
 
@@ -763,6 +771,39 @@ pub async fn import_or_update_book(state: State<'_, AppState>, path: String, ext
 
 #[tauri::command]
 pub async fn get_books(state: State<'_, AppState>, query: BookQuery) -> Result<Vec<BookSummary>, CommandError>;
+
+#[tauri::command]
+pub async fn get_book_status_counts(state: State<'_, AppState>, query: BookQuery) -> Result<BookStatusCounts, CommandError>;
+
+#[tauri::command]
+pub async fn list_shelf_groups(state: State<'_, AppState>) -> Result<Vec<ShelfGroupItem>, CommandError>;
+
+#[tauri::command]
+pub async fn create_shelf_group(state: State<'_, AppState>, name: String) -> Result<Vec<String>, CommandError>;
+
+#[tauri::command]
+pub async fn rename_shelf_group(state: State<'_, AppState>, old_name: String, new_name: String) -> Result<Vec<String>, CommandError>;
+
+#[tauri::command]
+pub async fn reorder_shelf_groups(state: State<'_, AppState>, groups: Vec<String>) -> Result<Vec<String>, CommandError>;
+
+#[tauri::command]
+pub async fn delete_shelf_group(state: State<'_, AppState>, name: String) -> Result<Vec<String>, CommandError>;
+
+#[tauri::command]
+pub async fn set_books_group(state: State<'_, AppState>, book_ids: Vec<String>, group_name: String) -> Result<usize, CommandError>;
+
+#[tauri::command]
+pub async fn batch_update_books_status(state: State<'_, AppState>, book_ids: Vec<String>, reading_status: String) -> Result<usize, CommandError>;
+
+#[tauri::command]
+pub async fn batch_delete_books(state: State<'_, AppState>, book_ids: Vec<String>, delete_local_cache: bool) -> Result<usize, CommandError>;
+
+#[tauri::command]
+pub async fn set_book_cover(state: State<'_, AppState>, book_id: String, image_path: String) -> Result<BookDetail, CommandError>;
+
+#[tauri::command]
+pub async fn clear_book_cover(state: State<'_, AppState>, book_id: String) -> Result<BookDetail, CommandError>;
 
 #[tauri::command]
 pub async fn get_book_detail(state: State<'_, AppState>, book_id: String) -> Result<BookDetail, CommandError>;
@@ -906,6 +947,9 @@ pub async fn set_boss_key(app: AppHandle, state: State<'_, AppState>, enabled: b
 pub async fn get_app_info(state: State<'_, AppState>) -> Result<AppInfo, CommandError>;
 
 #[tauri::command]
+pub async fn open_data_dir(state: State<'_, AppState>) -> Result<(), CommandError>;
+
+#[tauri::command]
 pub async fn export_backup(state: State<'_, AppState>, dest_path: String) -> Result<BackupSummary, CommandError>;
 
 #[tauri::command]
@@ -980,7 +1024,7 @@ pub async fn sync_webdav_now(app: AppHandle, state: State<'_, AppState>, silent:
 | `app://tray-toggle-pin` | `{ alwaysOnTop: boolean }` | 用户从系统托盘菜单切换窗口置顶时同步 UI 图标 |
 | `app://library-updated` | `{ bookId: string, title: string, action: "imported" \| "updated" \| "up_to_date" \| "batch", totalChapters: number, source: "watch_folder" \| "watch_scan" \| "provider" \| "webdav" }` | 监听目录、外部下载器或 WebDAV 原书同步完成入库/追更后通知刷新书架与当前阅读书籍 |
 | `app://provider-job-updated` | `DownloadJob` | 本地串行下载队列任务排队、进度变化、导入或终态更新 |
-| `webdav://sync-completed` | `{ syncedAt: number, silent: boolean, updatedProgressBooks: WebDavProgressUpdate[], booksImported: number, annotationsUpdatedBookIds: string[], rulesMerged: number, statsMerged: number }` | WebDAV 双向同步完成后通知更新同步时间、刷新书架与标注，并在当前阅读书籍进度被远端更新时平滑定位与温和提示 |
+| `webdav://sync-completed` | `{ syncedAt: number, silent: boolean, updatedProgressBooks: WebDavProgressUpdate[], booksImported: number, annotationsUpdatedBookIds: string[], rulesMerged: number, statsMerged: number, groupsUpdated: boolean }` | WebDAV 双向同步完成后通知更新同步时间、刷新书架与分组/标注，并在当前阅读书籍进度被远端更新时平滑定位与温和提示 |
 | `ai://stream-chunk` | `{ requestId: string, bookId: string, delta: string }` | AI 流式对话 SSE 增量内容片段推送 |
 | `ai://stream-done` | `{ requestId: string, bookId: string, canceled: boolean, message: BookAiMessage \| null }` | AI 流式对话正常完成或用户中止（如有非空片段则附持久化消息与停止标记） |
 | `ai://stream-error` | `{ requestId: string, bookId: string, message: string, partialMessage: BookAiMessage \| null }` | AI 流式对话请求失败、超时或接口返回错误（如有已生成非空片段则一并持久化返回） |

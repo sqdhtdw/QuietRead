@@ -1,9 +1,13 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import {
   BookOpen,
+  Check,
+  CheckSquare,
+  ChevronRight,
   Download,
   Filter,
+  FolderInput,
   FolderOpen,
   Pencil,
   Pin,
@@ -11,10 +15,11 @@ import {
   RefreshCw,
   Trash2,
 } from "lucide-vue-next";
-import type { BookSummary } from "@/types";
+import type { BookSummary, ShelfGroupItem } from "@/types";
 
 const props = defineProps<{
   book: BookSummary | null;
+  groups: ShelfGroupItem[];
   x: number;
   y: number;
 }>();
@@ -24,6 +29,8 @@ const emit = defineEmits<{
   open: [book: BookSummary];
   togglePin: [book: BookSummary];
   edit: [book: BookSummary];
+  moveGroup: [book: BookSummary, groupName: string];
+  startBatch: [book: BookSummary];
   updateSerial: [book: BookSummary];
   reparse: [book: BookSummary];
   purify: [book: BookSummary];
@@ -31,17 +38,90 @@ const emit = defineEmits<{
   delete: [book: BookSummary];
 }>();
 
-const menuStyle = computed(() => {
-  const menuW = 172;
-  const menuH = props.book?.externalSourceKey ? 284 : 252;
-  const left = Math.max(8, Math.min(props.x, window.innerWidth - menuW - 8));
+const MENU_WIDTH = 178;
+const SUBMENU_WIDTH = 164;
+const SUBMENU_BRIDGE_GAP = 10;
+const SUBMENU_CLOSE_DELAY_MS = 180;
+
+const groupSubOpen = ref(false);
+const groupSubPinned = ref(false);
+let subCloseTimer: number | null = null;
+
+function cancelSubClose() {
+  if (subCloseTimer !== null) {
+    window.clearTimeout(subCloseTimer);
+    subCloseTimer = null;
+  }
+}
+
+function resetSubMenu() {
+  cancelSubClose();
+  groupSubOpen.value = false;
+  groupSubPinned.value = false;
+}
+
+function openGroupSub() {
+  cancelSubClose();
+  groupSubOpen.value = true;
+}
+
+function scheduleCloseGroupSub() {
+  if (groupSubPinned.value) return;
+  cancelSubClose();
+  subCloseTimer = window.setTimeout(() => {
+    subCloseTimer = null;
+    groupSubOpen.value = false;
+  }, SUBMENU_CLOSE_DELAY_MS);
+}
+
+function handleTriggerClick() {
+  cancelSubClose();
+  if (groupSubPinned.value) {
+    groupSubPinned.value = false;
+    groupSubOpen.value = false;
+  } else {
+    groupSubPinned.value = true;
+    groupSubOpen.value = true;
+  }
+}
+
+function handleSelectGroup(book: BookSummary, groupName: string) {
+  resetSubMenu();
+  emit("moveGroup", book, groupName);
+}
+
+watch(
+  () => props.book,
+  () => {
+    resetSubMenu();
+  },
+);
+
+const menuPos = computed(() => {
+  const menuH = props.book?.externalSourceKey ? 348 : 316;
+  const left = Math.max(8, Math.min(props.x, window.innerWidth - MENU_WIDTH - 8));
   const top = Math.max(8, Math.min(props.y, window.innerHeight - menuH - 8));
-  return { left: `${left}px`, top: `${top}px` };
+  return { left, top };
 });
+
+const menuStyle = computed(() => ({
+  left: `${menuPos.value.left}px`,
+  top: `${menuPos.value.top}px`,
+}));
+
+const openSubLeft = computed(() => {
+  const rightSpace = window.innerWidth - (menuPos.value.left + MENU_WIDTH);
+  return rightSpace < SUBMENU_WIDTH + SUBMENU_BRIDGE_GAP + 8;
+});
+
+function handleClose() {
+  resetSubMenu();
+  emit("close");
+}
 
 function handleKeyDown(event: KeyboardEvent) {
   if (event.key === "Escape") {
-    emit("close");
+    handleClose();
   }
 }
 
@@ -50,12 +130,13 @@ onMounted(() => {
 });
 
 onBeforeUnmount(() => {
+  cancelSubClose();
   window.removeEventListener("keydown", handleKeyDown);
 });
 </script>
 
 <template>
-  <div v-if="book" class="menu-backdrop" @click="emit('close')" @contextmenu.prevent="emit('close')">
+  <div v-if="book" class="menu-backdrop" @click="handleClose" @contextmenu.prevent="handleClose">
     <div class="context-menu" :style="menuStyle" role="menu" @click.stop>
       <button type="button" class="menu-item" role="menuitem" @click="emit('open', book)">
         <BookOpen :size="14" :stroke-width="1.6" />
@@ -68,7 +149,64 @@ onBeforeUnmount(() => {
       </button>
       <button type="button" class="menu-item" role="menuitem" @click="emit('edit', book)">
         <Pencil :size="14" :stroke-width="1.6" />
-        <span>编辑信息与标签</span>
+        <span>编辑信息</span>
+      </button>
+      <div
+        class="menu-sub-wrap"
+        @mouseenter="openGroupSub"
+        @mouseleave="scheduleCloseGroupSub"
+      >
+        <button
+          type="button"
+          class="menu-item menu-sub-trigger"
+          :class="{ 'is-open': groupSubOpen }"
+          role="menuitem"
+          aria-haspopup="menu"
+          :aria-expanded="groupSubOpen"
+          @click.stop="handleTriggerClick"
+        >
+          <FolderInput :size="14" :stroke-width="1.6" />
+          <span class="menu-sub-label">移动到分组</span>
+          <ChevronRight :size="13" :stroke-width="1.6" class="menu-sub-arrow" />
+        </button>
+        <div
+          v-if="groupSubOpen"
+          class="submenu-bridge"
+          :class="{ 'is-left': openSubLeft }"
+          @mouseenter="openGroupSub"
+          @mouseleave="scheduleCloseGroupSub"
+        >
+          <div class="submenu" role="menu">
+            <button
+              type="button"
+              class="menu-item"
+              role="menuitem"
+              @click.stop="handleSelectGroup(book, '')"
+            >
+              <span class="sub-check-slot">
+                <Check v-if="!book.groupName" :size="12" :stroke-width="2" />
+              </span>
+              <span class="text-ellipsis">未分组</span>
+            </button>
+            <button
+              v-for="g in groups"
+              :key="g.name"
+              type="button"
+              class="menu-item"
+              role="menuitem"
+              @click.stop="handleSelectGroup(book, g.name)"
+            >
+              <span class="sub-check-slot">
+                <Check v-if="book.groupName === g.name" :size="12" :stroke-width="2" />
+              </span>
+              <span class="text-ellipsis">{{ g.name }}</span>
+            </button>
+          </div>
+        </div>
+      </div>
+      <button type="button" class="menu-item" role="menuitem" @click="emit('startBatch', book)">
+        <CheckSquare :size="14" :stroke-width="1.6" />
+        <span>多选整理</span>
       </button>
       <button
         v-if="book.externalSourceKey"
@@ -115,12 +253,65 @@ onBeforeUnmount(() => {
 
 .context-menu {
   position: fixed;
-  width: 172px;
+  width: 178px;
   padding: 4px;
   border-radius: var(--radius-md);
   border: 1px solid var(--border-strong);
   background-color: var(--bg-elevated);
   box-shadow: var(--shadow-subtle);
+}
+
+.menu-sub-wrap {
+  position: relative;
+}
+
+.menu-sub-label {
+  flex: 1;
+}
+
+.menu-sub-arrow {
+  color: var(--text-muted);
+  flex-shrink: 0;
+}
+
+.menu-sub-trigger.is-open {
+  background-color: var(--bg-hover);
+}
+
+/* 透明桥接外层紧贴父菜单边缘，消除水平移入二级菜单时的悬停断层 */
+.submenu-bridge {
+  position: absolute;
+  top: -4px;
+  left: calc(100% - 2px);
+  padding-left: 10px;
+  z-index: 62;
+}
+
+.submenu-bridge.is-left {
+  left: auto;
+  right: calc(100% - 2px);
+  padding-left: 0;
+  padding-right: 10px;
+}
+
+.submenu {
+  width: 164px;
+  max-height: 240px;
+  overflow-y: auto;
+  padding: 4px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-strong);
+  background-color: var(--bg-elevated);
+  box-shadow: var(--shadow-subtle);
+}
+
+.sub-check-slot {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  flex-shrink: 0;
+  color: var(--accent);
 }
 
 .menu-item {

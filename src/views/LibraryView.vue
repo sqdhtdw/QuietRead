@@ -3,18 +3,21 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { confirm } from "@tauri-apps/plugin-dialog";
 import { BarChart2, BookOpen, FolderPlus, Moon, Search, Settings, Sun, Upload, X } from "lucide-vue-next";
 import TitleBar from "@/components/layout/TitleBar.vue";
+import BatchActionBar from "@/components/library/BatchActionBar.vue";
+import BatchDeleteDialog from "@/components/library/BatchDeleteDialog.vue";
 import BookCard from "@/components/library/BookCard.vue";
 import BookContextMenu from "@/components/library/BookContextMenu.vue";
 import BookMetaDialog from "@/components/library/BookMetaDialog.vue";
 import BookSearchDialog from "@/components/library/BookSearchDialog.vue";
 import ReadingStatsDialog from "@/components/library/ReadingStatsDialog.vue";
+import ShelfGroupBar from "@/components/library/ShelfGroupBar.vue";
 import TagFilterBar from "@/components/library/TagFilterBar.vue";
 import PurifyRuleDrawer from "@/components/settings/PurifyRuleDrawer.vue";
 import SystemSettingsDialog from "@/components/settings/SystemSettingsDialog.vue";
 import { libraryStore } from "@/stores/library";
 import { providerStore } from "@/stores/provider";
 import { settingsStore } from "@/stores/settings";
-import type { BookSummary, TagItem } from "@/types";
+import type { BookSummary, SettingsTabId, TagItem } from "@/types";
 
 const emit = defineEmits<{
   openBook: [bookId: string];
@@ -32,8 +35,18 @@ const contextMenu = ref<{ book: BookSummary | null; x: number; y: number }>({
 const editingBookId = ref<string | null>(null);
 const purifyTarget = ref<{ id: string; title: string } | null>(null);
 const settingsOpen = ref(false);
+const settingsInitialTab = ref<SettingsTabId>("general");
 const searchDialogOpen = ref(false);
 const statsOpen = ref(false);
+const batchDeleteOpen = ref(false);
+const batchDeleting = ref(false);
+
+function openSettingsAt(tab: SettingsTabId) {
+  settingsInitialTab.value = tab;
+  settingsOpen.value = true;
+}
+
+const selectedSet = computed(() => new Set(lib.selectedBookIds));
 
 const tagNameMap = computed(() => {
   const map = new Map<number, string>();
@@ -44,7 +57,11 @@ const tagNameMap = computed(() => {
 });
 
 const hasActiveFilter = computed(
-  () => lib.statusFilter !== "all" || lib.tagIdFilter !== null || lib.keyword.trim().length > 0,
+  () =>
+    lib.groupFilter.mode !== "all" ||
+    lib.statusFilter !== "all" ||
+    lib.tagIdFilter !== null ||
+    lib.keyword.trim().length > 0,
 );
 
 const importStageText = computed(() => {
@@ -84,6 +101,7 @@ function clearSearch() {
 function resetFilters() {
   searchDraft.value = "";
   lib.keyword = "";
+  lib.groupFilter = { mode: "all" };
   lib.statusFilter = "all";
   lib.tagIdFilter = null;
   void libraryStore.fetchBooks();
@@ -136,14 +154,69 @@ async function handleDeleteTag(tag: TagItem) {
   }
 }
 
+async function handleDeleteGroup(name: string) {
+  const ok = await confirm(
+    `确定删除分组「${name}」吗？原属该分组的书籍将安全归入「未分组」，不会被删除。`,
+    {
+      title: "删除分组",
+      kind: "warning",
+      okLabel: "删除分组",
+      cancelLabel: "取消",
+    },
+  );
+  if (ok) {
+    await libraryStore.removeGroup(name);
+  }
+}
+
+function handleToggleBatch() {
+  if (lib.batchMode) {
+    libraryStore.exitBatchMode();
+  } else {
+    libraryStore.enterBatchMode();
+  }
+}
+
+async function handleBatchMoveGroup(groupName: string) {
+  await libraryStore.moveBooksToGroup([...lib.selectedBookIds], groupName);
+}
+
+async function handleConfirmBatchDelete(deleteLocalCache: boolean) {
+  if (batchDeleting.value) return;
+  batchDeleting.value = true;
+  try {
+    await libraryStore.batchRemoveSelected(deleteLocalCache);
+    batchDeleteOpen.value = false;
+  } finally {
+    batchDeleting.value = false;
+  }
+}
+
+function handleLibraryKeyDown(event: KeyboardEvent) {
+  if (
+    event.key === "Escape" &&
+    lib.batchMode &&
+    !batchDeleteOpen.value &&
+    !settingsOpen.value &&
+    !searchDialogOpen.value &&
+    !statsOpen.value &&
+    !editingBookId.value &&
+    !purifyTarget.value
+  ) {
+    libraryStore.exitBatchMode();
+  }
+}
+
 onMounted(() => {
   void libraryStore.refreshAll();
+  window.addEventListener("keydown", handleLibraryKeyDown);
 });
 
 onBeforeUnmount(() => {
   if (searchTimer !== null) {
     window.clearTimeout(searchTimer);
   }
+  window.removeEventListener("keydown", handleLibraryKeyDown);
 });
 </script>
 
@@ -197,7 +270,7 @@ onBeforeUnmount(() => {
           class="icon-btn"
           title="系统设置"
           aria-label="系统设置"
-          @click="settingsOpen = true"
+          @click="openSettingsAt('general')"
         >
           <Settings :size="15" :stroke-width="1.6" />
         </button>
@@ -225,13 +298,26 @@ onBeforeUnmount(() => {
       {{ importStageText }}
     </div>
 
+    <ShelfGroupBar
+      :groups="lib.groups"
+      :active-filter="lib.groupFilter"
+      :all-count="lib.allBooksCount"
+      :ungrouped-count="lib.ungroupedCount"
+      @select="libraryStore.setGroupFilter"
+      @create-group="(name) => void libraryStore.addGroup(name)"
+      @rename-group="(oldName, newName) => void libraryStore.editGroup(oldName, newName)"
+      @reorder-group="(name, dir) => void libraryStore.moveGroupOrder(name, dir)"
+      @delete-group="(name) => void handleDeleteGroup(name)"
+    />
+
     <TagFilterBar
       :status="lib.statusFilter"
+      :status-counts="lib.statusCounts"
       :tag-id="lib.tagIdFilter"
       :tags="lib.tags"
       :sort-by="lib.sortBy"
       :view-mode="lib.viewMode"
-      :total-count="lib.books.length"
+      :batch-mode="lib.batchMode"
       @update:status="
         (val) => {
           lib.statusFilter = val;
@@ -251,6 +337,7 @@ onBeforeUnmount(() => {
         }
       "
       @update:view-mode="libraryStore.setViewMode"
+      @toggle-batch="handleToggleBatch"
       @create-tag="libraryStore.addTag"
       @rename-tag="(tag, name) => libraryStore.editTag(tag.id, name)"
       @delete-tag="handleDeleteTag"
@@ -288,8 +375,11 @@ onBeforeUnmount(() => {
           :book="book"
           view-mode="grid"
           :tag-names="resolveTagNames(book.tagIds)"
+          :batch-mode="lib.batchMode"
+          :selected="selectedSet.has(book.id)"
           @open="handleOpenBook"
           @menu="openMenu"
+          @toggle-select="(b, shift) => libraryStore.toggleSelectBook(b.id, shift)"
         />
       </div>
 
@@ -300,14 +390,32 @@ onBeforeUnmount(() => {
           :book="book"
           view-mode="list"
           :tag-names="resolveTagNames(book.tagIds)"
+          :batch-mode="lib.batchMode"
+          :selected="selectedSet.has(book.id)"
           @open="handleOpenBook"
           @menu="openMenu"
+          @toggle-select="(b, shift) => libraryStore.toggleSelectBook(b.id, shift)"
         />
       </div>
     </main>
 
+    <BatchActionBar
+      v-if="lib.batchMode"
+      :selected-count="lib.selectedBookIds.length"
+      :visible-count="lib.books.length"
+      :groups="lib.groups"
+      @select-all="libraryStore.selectAllVisible()"
+      @clear-selection="libraryStore.clearSelection()"
+      @move-to-group="(g) => void handleBatchMoveGroup(g)"
+      @mark-finished="void libraryStore.batchMarkStatus('finished')"
+      @mark-unread="void libraryStore.batchMarkStatus('unread')"
+      @remove="batchDeleteOpen = true"
+      @exit="libraryStore.exitBatchMode()"
+    />
+
     <BookContextMenu
       :book="contextMenu.book"
+      :groups="lib.groups"
       :x="contextMenu.x"
       :y="contextMenu.y"
       @close="closeMenu"
@@ -322,6 +430,18 @@ onBeforeUnmount(() => {
         (book) => {
           closeMenu();
           editingBookId = book.id;
+        }
+      "
+      @move-group="
+        (book, groupName) => {
+          closeMenu();
+          void libraryStore.moveBooksToGroup([book.id], groupName);
+        }
+      "
+      @start-batch="
+        (book) => {
+          closeMenu();
+          libraryStore.enterBatchMode(book.id);
         }
       "
       @update-serial="
@@ -354,8 +474,17 @@ onBeforeUnmount(() => {
     <BookMetaDialog
       :book-id="editingBookId"
       :tags="lib.tags"
+      :groups="lib.groups"
       @close="editingBookId = null"
       @saved="void libraryStore.refreshAll()"
+    />
+
+    <BatchDeleteDialog
+      :open="batchDeleteOpen"
+      :count="lib.selectedBookIds.length"
+      :busy="batchDeleting"
+      @close="batchDeleteOpen = false"
+      @confirm="(deleteCache) => void handleConfirmBatchDelete(deleteCache)"
     />
 
     <PurifyRuleDrawer
@@ -370,7 +499,7 @@ onBeforeUnmount(() => {
       :open="searchDialogOpen"
       :suspended="settingsOpen || statsOpen"
       @close="searchDialogOpen = false"
-      @open-settings="settingsOpen = true"
+      @open-settings="openSettingsAt('sources')"
       @open-book="(bookId) => emit('openBook', bookId)"
     />
 
@@ -378,6 +507,7 @@ onBeforeUnmount(() => {
 
     <SystemSettingsDialog
       :open="settingsOpen"
+      :initial-tab="settingsInitialTab"
       @close="settingsOpen = false"
       @restored="void libraryStore.refreshAll()"
     />

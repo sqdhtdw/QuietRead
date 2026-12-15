@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed } from "vue";
-import { Pause, Play, SkipBack, SkipForward, Square, Timer } from "lucide-vue-next";
+import { Pause, Play, Settings, SkipBack, SkipForward, Square, Timer } from "lucide-vue-next";
 import type { EdgeVoiceInfo } from "@/api/tts";
 import {
   TTS_ENGINE_OPTIONS,
@@ -37,6 +37,7 @@ const emit = defineEmits<{
   changeRate: [rate: number];
   changeVoice: [voiceURI: string];
   changeSleep: [mode: TtsSleepMode];
+  openSettings: [];
   stop: [];
 }>();
 
@@ -153,13 +154,15 @@ const segmentLabel = computed(() =>
         </option>
       </select>
 
-      <span
+      <button
         v-else
+        type="button"
         class="tts-custom-chip text-ellipsis"
-        :title="`自定义接口：${customVoiceLabel}（可在系统设置中修改）`"
+        :title="`自定义接口：${customVoiceLabel}（点击前往听书设置）`"
+        @click="emit('openSettings')"
       >
         {{ customVoiceLabel }}
-      </span>
+      </button>
 
       <span v-if="fallbackToLocal" class="tts-fallback-badge" title="网络语音不可用，已自动切换为本地离线语音">
         已降级本地
@@ -182,6 +185,16 @@ const segmentLabel = computed(() =>
       </div>
 
       <span class="tts-progress">{{ segmentLabel }}</span>
+
+      <button
+        type="button"
+        class="icon-btn tts-btn"
+        title="听书语音设置"
+        aria-label="听书语音设置"
+        @click="emit('openSettings')"
+      >
+        <Settings :size="13" :stroke-width="1.6" />
+      </button>
 
       <button
         type="button"
@@ -284,6 +297,12 @@ const segmentLabel = computed(() =>
   background-color: var(--bg-page);
   color: var(--text-secondary);
   font-size: 12px;
+  cursor: pointer;
+}
+
+.tts-custom-chip:hover {
+  border-color: var(--border-strong);
+  color: var(--text-primary);
 }
 
 .tts-fallback-badge {

@@ -6,6 +6,7 @@ export type DayThemeId = "paper" | "sepia" | "sage";
 export type CloseBehavior = "exit" | "tray";
 export type ReadingMode = "scroll" | "paginated-single" | "paginated-dual";
 export type TtsEngineId = "local" | "edge" | "custom";
+export type SettingsTabId = "general" | "sources" | "tts" | "ai" | "sync" | "about";
 
 export interface AppSettings {
   theme: ThemeId;
@@ -63,6 +64,7 @@ export interface AppSettings {
   webdavPassword: string;
   webdavSyncBooks: boolean;
   webdavLastSyncAt: number;
+  shelfGroups: string[];
 }
 
 export interface AppSettingsPatch {
@@ -121,6 +123,7 @@ export interface AppSettingsPatch {
   webdavPassword?: string;
   webdavSyncBooks?: boolean;
   webdavLastSyncAt?: number;
+  shelfGroups?: string[];
 }
 
 export interface SystemFont {

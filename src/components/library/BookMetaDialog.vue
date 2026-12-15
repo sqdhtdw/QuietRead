@@ -1,16 +1,24 @@
 <script setup lang="ts">
-import { reactive, ref, watch } from "vue";
-import { X } from "lucide-vue-next";
-import { getBookDetail, reparseBook, updateBookMeta } from "@/api/books";
+import { computed, reactive, ref, watch } from "vue";
+import { open as openDialog } from "@tauri-apps/plugin-dialog";
+import { ImagePlus, Trash2, X } from "lucide-vue-next";
+import {
+  clearBookCover,
+  getBookDetail,
+  reparseBook,
+  setBookCover,
+  updateBookMeta,
+} from "@/api/books";
 import { formatApiError } from "@/api/client";
 import { setBookTags } from "@/api/tags";
 import { toastStore } from "@/stores/toast";
-import type { BookDetail, ReadingStatus, TagItem } from "@/types";
-import { formatCharCount, formatFileSize } from "@/utils/format";
+import type { BookDetail, ReadingStatus, ShelfGroupItem, TagItem } from "@/types";
+import { coverToneIndex, formatCharCount, formatFileSize } from "@/utils/format";
 
 const props = defineProps<{
   bookId: string | null;
   tags: TagItem[];
+  groups: ShelfGroupItem[];
 }>();
 
 const emit = defineEmits<{
@@ -20,6 +28,8 @@ const emit = defineEmits<{
 
 const loading = ref(false);
 const saving = ref(false);
+const coverBusy = ref(false);
+const coverImageFailed = ref(false);
 const detail = ref<BookDetail | null>(null);
 const selectedTags = ref<number[]>([]);
 const form = reactive<{
@@ -27,14 +37,21 @@ const form = reactive<{
   author: string;
   description: string;
   readingStatus: ReadingStatus;
+  groupName: string;
   chapterRuleOverride: string;
 }>({
   title: "",
   author: "",
   description: "",
   readingStatus: "unread",
+  groupName: "",
   chapterRuleOverride: "",
 });
+
+const hasCover = computed(() => Boolean(detail.value?.summary.coverUrl) && !coverImageFailed.value);
+const coverTone = computed(() =>
+  `var(--cover-bg-${coverToneIndex(form.title || detail.value?.summary.title || "")})`,
+);
 
 watch(
   () => props.bookId,
@@ -44,6 +61,7 @@ watch(
       return;
     }
     loading.value = true;
+    coverImageFailed.value = false;
     try {
       const loaded = await getBookDetail(id);
       detail.value = loaded;
@@ -51,6 +69,7 @@ watch(
       form.author = loaded.summary.author;
       form.description = loaded.description;
       form.readingStatus = loaded.summary.readingStatus;
+      form.groupName = loaded.summary.groupName || "";
       form.chapterRuleOverride = loaded.chapterRuleOverride ?? "";
       selectedTags.value = [...loaded.summary.tagIds];
     } catch (err) {
@@ -62,6 +81,45 @@ watch(
   },
   { immediate: true },
 );
+
+async function handlePickCover() {
+  if (!detail.value || coverBusy.value) return;
+  try {
+    const selected = await openDialog({
+      title: "选择自定义书籍封面图片",
+      multiple: false,
+      directory: false,
+      filters: [{ name: "封面图片", extensions: ["png", "jpg", "jpeg", "webp"] }],
+    });
+    if (!selected || Array.isArray(selected)) return;
+    coverBusy.value = true;
+    const updated = await setBookCover(detail.value.summary.id, selected);
+    detail.value = updated;
+    coverImageFailed.value = false;
+    emit("saved");
+    toastStore.success("书籍封面已更新");
+  } catch (err) {
+    toastStore.error(formatApiError(err, "设置自定义封面失败"));
+  } finally {
+    coverBusy.value = false;
+  }
+}
+
+async function handleClearCover() {
+  if (!detail.value || coverBusy.value || !detail.value.summary.coverUrl) return;
+  coverBusy.value = true;
+  try {
+    const updated = await clearBookCover(detail.value.summary.id);
+    detail.value = updated;
+    coverImageFailed.value = false;
+    emit("saved");
+    toastStore.info("已恢复默认纸质封面");
+  } catch (err) {
+    toastStore.error(formatApiError(err, "清除封面失败"));
+  } finally {
+    coverBusy.value = false;
+  }
+}
 
 function toggleTag(tagId: number) {
   const idx = selectedTags.value.indexOf(tagId);
@@ -87,6 +145,7 @@ async function handleSave(andReparse: boolean) {
       author: form.author.trim(),
       description: form.description.trim(),
       readingStatus: form.readingStatus,
+      groupName: form.groupName,
       chapterRuleOverride: form.chapterRuleOverride.trim() || null,
     });
     await setBookTags(id, selectedTags.value);
@@ -121,6 +180,46 @@ async function handleSave(andReparse: boolean) {
       <div v-if="loading" class="modal-loading">正在读取信息…</div>
 
       <form v-else-if="detail" class="modal-body" @submit.prevent="handleSave(false)">
+        <div class="cover-editor-row">
+          <div class="cover-preview" :style="hasCover ? undefined : { backgroundColor: coverTone }">
+            <img
+              v-if="hasCover"
+              :src="detail.summary.coverUrl!"
+              :alt="form.title"
+              class="cover-preview-img"
+              @error="coverImageFailed = true"
+            />
+            <span v-else class="cover-preview-char">
+              {{ (form.title || detail.summary.title).slice(0, 1) }}
+            </span>
+          </div>
+          <div class="cover-editor-info">
+            <span class="field-label">自定义封面</span>
+            <p class="cover-hint">支持 PNG、JPG、WebP（≤ 20 MiB），自动等比缩放至宽 360px。</p>
+            <div class="cover-editor-actions">
+              <button
+                type="button"
+                class="btn cover-btn"
+                :disabled="coverBusy || saving"
+                @click="void handlePickCover()"
+              >
+                <ImagePlus :size="13" :stroke-width="1.6" />
+                <span>{{ coverBusy ? "处理中…" : "更换封面" }}</span>
+              </button>
+              <button
+                v-if="detail.summary.coverUrl"
+                type="button"
+                class="btn cover-btn"
+                :disabled="coverBusy || saving"
+                @click="void handleClearCover()"
+              >
+                <Trash2 :size="13" :stroke-width="1.6" />
+                <span>移除封面</span>
+              </button>
+            </div>
+          </div>
+        </div>
+
         <label class="field">
           <span class="field-label">书名</span>
           <input v-model="form.title" class="field-input" maxlength="120" required />
@@ -136,10 +235,20 @@ async function handleSave(andReparse: boolean) {
             <select v-model="form.readingStatus" class="field-input">
               <option value="unread">未读</option>
               <option value="reading">在读</option>
-              <option value="finished">已读</option>
+              <option value="finished">已读完</option>
             </select>
           </label>
         </div>
+
+        <label class="field">
+          <span class="field-label">所属分组</span>
+          <select v-model="form.groupName" class="field-input">
+            <option value="">未分组</option>
+            <option v-for="g in groups" :key="g.name" :value="g.name">
+              {{ g.name }}
+            </option>
+          </select>
+        </label>
 
         <label class="field">
           <span class="field-label">简介</span>
@@ -212,7 +321,10 @@ async function handleSave(andReparse: boolean) {
 
 .modal-card {
   width: 100%;
-  max-width: 460px;
+  max-width: 480px;
+  max-height: 88vh;
+  display: flex;
+  flex-direction: column;
   border-radius: var(--radius-md);
   border: 1px solid var(--border-strong);
   background-color: var(--bg-elevated);
@@ -227,6 +339,7 @@ async function handleSave(andReparse: boolean) {
   height: 44px;
   padding: 0 10px 0 18px;
   border-bottom: 1px solid var(--border-subtle);
+  flex-shrink: 0;
 }
 
 .modal-title {
@@ -245,8 +358,71 @@ async function handleSave(andReparse: boolean) {
 .modal-body {
   display: flex;
   flex-direction: column;
+  gap: 13px;
+  padding: 16px 18px 18px;
+  overflow-y: auto;
+}
+
+.cover-editor-row {
+  display: flex;
+  align-items: center;
   gap: 14px;
-  padding: 18px;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-subtle);
+  background-color: var(--bg-page);
+}
+
+.cover-preview {
+  width: 58px;
+  height: 78px;
+  border-radius: 3px;
+  border: 1px solid var(--border-subtle);
+  overflow: hidden;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.cover-preview-img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.cover-preview-char {
+  font-family: var(--font-reader-default);
+  font-size: 20px;
+  color: var(--cover-ink);
+}
+
+.cover-editor-info {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.cover-hint {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--text-muted);
+}
+
+.cover-editor-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.cover-btn {
+  height: 26px;
+  padding: 0 9px;
+  font-size: 12px;
 }
 
 .field-row {

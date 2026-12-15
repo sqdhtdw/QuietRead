@@ -3,7 +3,7 @@ use crate::models::now_millis;
 use rusqlite::{params, Connection};
 use sha2::{Digest, Sha256};
 
-pub const CURRENT_SCHEMA_VERSION: i32 = 5;
+pub const CURRENT_SCHEMA_VERSION: i32 = 6;
 
 pub const REQUIRED_TABLES: &[&str] = &[
     "books",
@@ -284,6 +284,27 @@ pub fn run_migrations(conn: &mut Connection) -> AppResult<()> {
                 "CREATE UNIQUE INDEX IF NOT EXISTS idx_purify_rules_sync_id
                  ON purify_rules (sync_id)
                  WHERE sync_id IS NOT NULL;",
+            )?;
+        }
+
+        tx.pragma_update(None, "user_version", 5)?;
+    }
+
+    if version < 6 {
+        if table_exists(&tx, "books")? {
+            if !column_exists(&tx, "books", "group_name")? {
+                tx.execute_batch(
+                    "ALTER TABLE books ADD COLUMN group_name TEXT NOT NULL DEFAULT '';",
+                )?;
+            }
+            if !column_exists(&tx, "books", "group_updated_at")? {
+                tx.execute_batch(
+                    "ALTER TABLE books ADD COLUMN group_updated_at INTEGER NOT NULL DEFAULT 0;",
+                )?;
+            }
+            tx.execute_batch(
+                "CREATE INDEX IF NOT EXISTS idx_books_group_name
+                 ON books (group_name);",
             )?;
         }
 

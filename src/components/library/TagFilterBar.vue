@@ -1,15 +1,22 @@
 <script setup lang="ts">
 import { nextTick, onBeforeUnmount, onMounted, ref } from "vue";
-import { LayoutGrid, List, Pencil, Plus, Trash2 } from "lucide-vue-next";
-import type { BookSortBy, BookStatusFilter, LibraryViewMode, TagItem } from "@/types";
+import { CheckSquare, LayoutGrid, List, Pencil, Plus, Trash2 } from "lucide-vue-next";
+import type {
+  BookSortBy,
+  BookStatusCounts,
+  BookStatusFilter,
+  LibraryViewMode,
+  TagItem,
+} from "@/types";
 
 const props = defineProps<{
   status: BookStatusFilter;
+  statusCounts: BookStatusCounts;
   tagId: number | null;
   tags: TagItem[];
   sortBy: BookSortBy;
   viewMode: LibraryViewMode;
-  totalCount: number;
+  batchMode: boolean;
 }>();
 
 const emit = defineEmits<{
@@ -17,6 +24,7 @@ const emit = defineEmits<{
   "update:tagId": [value: number | null];
   "update:sortBy": [value: BookSortBy];
   "update:viewMode": [value: LibraryViewMode];
+  toggleBatch: [];
   createTag: [name: string];
   renameTag: [tag: TagItem, name: string];
   deleteTag: [tag: TagItem];
@@ -26,8 +34,21 @@ const STATUS_OPTIONS: { value: BookStatusFilter; label: string }[] = [
   { value: "all", label: "全部" },
   { value: "reading", label: "在读" },
   { value: "unread", label: "未读" },
-  { value: "finished", label: "已读" },
+  { value: "finished", label: "已读完" },
 ];
+
+function countForStatus(value: BookStatusFilter): number {
+  switch (value) {
+    case "reading":
+      return props.statusCounts.reading;
+    case "unread":
+      return props.statusCounts.unread;
+    case "finished":
+      return props.statusCounts.finished;
+    default:
+      return props.statusCounts.all;
+  }
+}
 
 const creating = ref(false);
 const newTagName = ref("");
@@ -124,7 +145,8 @@ onBeforeUnmount(() => {
           :aria-selected="status === opt.value"
           @click="selectStatus(opt.value)"
         >
-          {{ opt.label }}
+          <span>{{ opt.label }}</span>
+          <span class="chip-count">{{ countForStatus(opt.value) }}</span>
         </button>
       </div>
 
@@ -182,7 +204,6 @@ onBeforeUnmount(() => {
     </div>
 
     <div class="filter-controls">
-      <span class="book-total">{{ totalCount }} 本</span>
       <select
         class="sort-select"
         :value="sortBy"
@@ -190,9 +211,21 @@ onBeforeUnmount(() => {
         @change="emit('update:sortBy', ($event.target as HTMLSelectElement).value as BookSortBy)"
       >
         <option value="recent">最近阅读</option>
-        <option value="added">最近导入</option>
-        <option value="title">按书名</option>
+        <option value="added">最近添加</option>
+        <option value="title">书名</option>
+        <option value="progress">阅读进度</option>
       </select>
+
+      <button
+        type="button"
+        class="batch-toggle-btn"
+        :class="{ 'is-active': batchMode }"
+        :title="batchMode ? '退出批量整理' : '批量整理书籍'"
+        @click="emit('toggleBatch')"
+      >
+        <CheckSquare :size="13" :stroke-width="1.6" />
+        <span>{{ batchMode ? "完成整理" : "批量整理" }}</span>
+      </button>
 
       <div class="view-switch" role="group" aria-label="视图切换">
         <button
@@ -358,6 +391,34 @@ onBeforeUnmount(() => {
 .sort-select:hover {
   border-color: var(--border-strong);
   color: var(--text-primary);
+}
+
+.batch-toggle-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 26px;
+  padding: 0 9px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-subtle);
+  background-color: var(--bg-page);
+  color: var(--text-secondary);
+  font-size: 12px;
+  white-space: nowrap;
+  transition: border-color var(--transition-fast), background-color var(--transition-fast),
+    color var(--transition-fast);
+}
+
+.batch-toggle-btn:hover {
+  border-color: var(--border-strong);
+  color: var(--text-primary);
+}
+
+.batch-toggle-btn.is-active {
+  border-color: var(--accent);
+  background-color: var(--bg-active);
+  color: var(--text-primary);
+  font-weight: 500;
 }
 
 .view-switch {

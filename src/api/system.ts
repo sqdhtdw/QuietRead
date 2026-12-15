@@ -39,6 +39,10 @@ export function getAppInfo(): Promise<AppInfo> {
   return invokeApi<AppInfo>("get_app_info");
 }
 
+export function openDataDir(): Promise<void> {
+  return invokeApi<void>("open_data_dir");
+}
+
 export function exportBackup(destPath: string): Promise<BackupSummary> {
   return invokeApi<BackupSummary>("export_backup", { destPath });
 }

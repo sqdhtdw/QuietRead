@@ -2,7 +2,7 @@ export type BookFormat = "txt" | "epub";
 export type ReadingStatus = "unread" | "reading" | "finished";
 export type BookStatusFilter = "all" | ReadingStatus;
 export type ZhConvertMode = "none" | "t2s" | "s2t";
-export type BookSortBy = "recent" | "added" | "title";
+export type BookSortBy = "recent" | "added" | "title" | "progress";
 export type LibraryViewMode = "grid" | "list";
 
 export interface BookQuery {
@@ -10,6 +10,20 @@ export interface BookQuery {
   tagId?: number | null;
   keyword?: string;
   sortBy?: BookSortBy;
+  groupName?: string | null;
+  ungroupedOnly?: boolean;
+}
+
+export interface ShelfGroupItem {
+  name: string;
+  bookCount: number;
+}
+
+export interface BookStatusCounts {
+  all: number;
+  reading: number;
+  unread: number;
+  finished: number;
 }
 
 export interface BookSummary {
@@ -28,6 +42,7 @@ export interface BookSummary {
   lastReadAt: number | null;
   addedAt: number;
   externalSourceKey: string | null;
+  groupName: string;
 }
 
 export interface BookDetail {
@@ -53,6 +68,7 @@ export interface BookMetaPatch {
   author?: string;
   description?: string;
   readingStatus?: ReadingStatus;
+  groupName?: string;
   chapterRuleOverride?: string | null;
   zhConvertOverride?: ZhConvertMode | null;
 }

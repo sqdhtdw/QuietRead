@@ -3872,3 +3872,455 @@ fn webdav_mock_server_bidirectional_merge_tombstones_and_zero_secret_leak() {
     stop_flag.store(true, Ordering::Relaxed);
     let _ = server_handle.join();
 }
+
+#[test]
+fn shelf_groups_crud_dissolve_filter_sort_and_batch_operations() {
+    use crate::db::{books_repo, reader_repo, settings_repo};
+    use crate::models::{BookQuery, SaveProgressPayload};
+
+    let (dir, db) = setup_temp_env();
+    let p1 = dir.path().join("星海漫游.txt");
+    let p2 = dir.path().join("古今闲谈.txt");
+    let p3 = dir.path().join("山居笔记.txt");
+    fs::write(&p1, "第一章 启航\n深空无垠。\n\n第二章 跃迁\n星光如瀑。\n").unwrap();
+    fs::write(&p2, "第一章 序言\n古往今来。\n\n第二章 尾声\n时光荏苒。\n").unwrap();
+    fs::write(&p3, "第一章 清晨\n松风入户。\n").unwrap();
+
+    let b1 = engine::import_single_book(&db, dir.path(), p1.to_str().unwrap(), |_| {})
+        .book
+        .unwrap()
+        .id;
+    let b2 = engine::import_single_book(&db, dir.path(), p2.to_str().unwrap(), |_| {})
+        .book
+        .unwrap()
+        .id;
+    let b3 = engine::import_single_book(&db, dir.path(), p3.to_str().unwrap(), |_| {})
+        .book
+        .unwrap()
+        .id;
+
+    // 1. 分组创建、判重、重排与空分组保留
+    let g1 = books_repo::create_shelf_group(&db, "科幻").expect("create sci-fi");
+    assert_eq!(g1, vec!["科幻".to_string()]);
+    assert!(books_repo::create_shelf_group(&db, "科幻").is_err());
+    books_repo::create_shelf_group(&db, "历史").expect("create history");
+    let g3 = books_repo::create_shelf_group(&db, "空分组").expect("create empty");
+    assert_eq!(g3, vec!["科幻", "历史", "空分组"]);
+
+    let reordered = books_repo::reorder_shelf_groups(
+        &db,
+        &["空分组".to_string(), "历史".to_string(), "科幻".to_string()],
+    )
+    .expect("reorder groups");
+    assert_eq!(reordered, vec!["空分组", "历史", "科幻"]);
+
+    // reset_reader_settings 保留 shelfGroups
+    let after_reset = settings_repo::reset_reader_settings(&db).expect("reset reader");
+    assert_eq!(after_reset.shelf_groups, vec!["空分组", "历史", "科幻"]);
+
+    // 2. 单本/批量归类与重命名联动
+    let moved = books_repo::set_books_group(&db, &[b1.clone(), b2.clone()], "科幻")
+        .expect("batch move to sci-fi");
+    assert_eq!(moved, 2);
+
+    let items = books_repo::list_shelf_groups(&db).expect("list groups");
+    assert_eq!(items.len(), 3);
+    assert_eq!(items[0].name, "空分组");
+    assert_eq!(items[0].book_count, 0);
+    assert_eq!(items[2].name, "科幻");
+    assert_eq!(items[2].book_count, 2);
+
+    books_repo::rename_shelf_group(&db, "科幻", "硬科幻").expect("rename group");
+    assert_eq!(
+        books_repo::get_book_record(&db, &b1).unwrap().group_name,
+        "硬科幻"
+    );
+
+    // 3. 分组筛选、状态计数与阅读进度排序
+    reader_repo::save_reading_progress(
+        &db,
+        &SaveProgressPayload {
+            book_id: b1.clone(),
+            chapter_index: 0,
+            scroll_ratio: 0.4,
+            anchor_snippet: "深空".to_string(),
+        },
+    )
+    .unwrap();
+    reader_repo::save_reading_progress(
+        &db,
+        &SaveProgressPayload {
+            book_id: b2.clone(),
+            chapter_index: 1,
+            scroll_ratio: 0.9,
+            anchor_snippet: "时光".to_string(),
+        },
+    )
+    .unwrap();
+
+    let grouped = books_repo::get_books(
+        &db,
+        &BookQuery {
+            group_name: Some("硬科幻".to_string()),
+            sort_by: Some("progress".to_string()),
+            ..Default::default()
+        },
+    )
+    .expect("filter by group and sort by progress");
+    assert_eq!(grouped.len(), 2);
+    assert_eq!(grouped[0].id, b2);
+    assert_eq!(grouped[1].id, b1);
+
+    let ungrouped = books_repo::get_books(
+        &db,
+        &BookQuery {
+            ungrouped_only: Some(true),
+            ..Default::default()
+        },
+    )
+    .expect("filter ungrouped");
+    assert_eq!(ungrouped.len(), 1);
+    assert_eq!(ungrouped[0].id, b3);
+
+    // 4. 删除分组安全解散：组内书籍自动归入未分组
+    let remaining = books_repo::delete_shelf_group(&db, "硬科幻").expect("dissolve group");
+    assert_eq!(remaining, vec!["空分组", "历史"]);
+    assert_eq!(books_repo::get_book_record(&db, &b1).unwrap().group_name, "");
+    assert_eq!(books_repo::get_book_record(&db, &b2).unwrap().group_name, "");
+
+    // 5. 批量标记状态与状态计数校验
+    let marked = books_repo::batch_update_books_status(&db, &[b1.clone(), b3.clone()], "finished")
+        .expect("batch mark finished");
+    assert_eq!(marked, 2);
+    let counts = books_repo::get_book_status_counts(&db, &BookQuery::default()).unwrap();
+    assert_eq!(counts.all, 3);
+    assert_eq!(counts.finished, 2);
+    assert_eq!(counts.reading, 1);
+    assert_eq!(counts.unread, 0);
+
+    books_repo::batch_update_books_status(&db, &[b1.clone()], "unread").expect("batch reset unread");
+    let prog_b1 = reader_repo::get_reading_progress(&db, &b1).unwrap();
+    assert_eq!(prog_b1.chapter_index, 0);
+    assert_eq!(prog_b1.read_percent, 0.0);
+
+    // 6. 批量移除：验证 delete_local_cache = false 保留缓存、true 清理缓存但保留原始源文件
+    let cache_b1 = dir
+        .path()
+        .join(&books_repo::get_book_record(&db, &b1).unwrap().cache_path);
+    let cache_b2 = dir
+        .path()
+        .join(&books_repo::get_book_record(&db, &b2).unwrap().cache_path);
+    assert!(cache_b1.is_file() && cache_b2.is_file());
+
+    let del_keep = engine::batch_delete_books(&db, dir.path(), &[b1.clone()], false)
+        .expect("batch delete keeping cache");
+    assert_eq!(del_keep, 1);
+    assert!(cache_b1.is_file(), "cache must remain when delete_local_cache=false");
+    assert!(books_repo::get_book_record(&db, &b1).is_err());
+
+    let del_purge = engine::batch_delete_books(&db, dir.path(), &[b2.clone()], true)
+        .expect("batch delete purging cache");
+    assert_eq!(del_purge, 1);
+    assert!(!cache_b2.exists(), "cache must be deleted when delete_local_cache=true");
+    assert!(p2.is_file(), "original source file must never be deleted");
+}
+
+#[test]
+fn book_custom_cover_resize_encode_cleanup_and_security_guards() {
+    use crate::db::books_repo;
+    use crate::engine::cover::{
+        clear_book_cover, resolve_managed_cover_path, set_book_custom_cover, TARGET_COVER_WIDTH,
+    };
+    use image::{ImageFormat, Rgb, RgbImage, Rgba, RgbaImage};
+
+    let (dir, db) = setup_temp_env();
+    let txt_path = dir.path().join("封面测试书.txt");
+    fs::write(&txt_path, "第一章 序章\n纸页清香。\n").unwrap();
+    let book_id = engine::import_single_book(&db, dir.path(), txt_path.to_str().unwrap(), |_| {})
+        .book
+        .unwrap()
+        .id;
+
+    // 1. 构造 720x960 不透明 PNG，验证等比缩放至 360x480 并以 JPG 写入 covers/
+    let png_src = dir.path().join("src_large.png");
+    let mut rgb_img = RgbImage::new(720, 960);
+    for (x, y, pixel) in rgb_img.enumerate_pixels_mut() {
+        *pixel = Rgb([(x % 256) as u8, (y % 256) as u8, 128]);
+    }
+    rgb_img.save_with_format(&png_src, ImageFormat::Png).unwrap();
+
+    let d1 = set_book_custom_cover(&db, dir.path(), &book_id, png_src.to_str().unwrap())
+        .expect("set png cover");
+    let url1 = d1.summary.cover_url.clone().expect("cover url 1");
+    assert!(url1.contains("?v="));
+    let rec1 = books_repo::get_book_record(&db, &book_id).unwrap();
+    let cov1_rel = rec1.cover_path.clone().expect("cover_path 1");
+    assert!(cov1_rel.starts_with("covers/") && cov1_rel.ends_with(".jpg"));
+    let cov1_abs = dir.path().join(&cov1_rel);
+    assert!(cov1_abs.is_file());
+
+    let loaded1 = image::open(&cov1_abs).expect("decode saved cover 1");
+    assert_eq!(loaded1.width(), TARGET_COVER_WIDTH);
+    assert_eq!(loaded1.height(), 480);
+
+    // 2. 构造带透明通道的 500x500 WebP，验证等比缩放至 360x360 并保留为 PNG，且旧封面被清理
+    let webp_src = dir.path().join("src_alpha.webp");
+    let mut rgba_img = RgbaImage::new(500, 500);
+    for (_, _, p) in rgba_img.enumerate_pixels_mut() {
+        *p = Rgba([80, 120, 90, 180]);
+    }
+    rgba_img
+        .save_with_format(&webp_src, ImageFormat::WebP)
+        .unwrap();
+
+    // 稍微等待 2ms 确保时间戳文件名不同
+    std::thread::sleep(std::time::Duration::from_millis(2));
+    let d2 = set_book_custom_cover(&db, dir.path(), &book_id, webp_src.to_str().unwrap())
+        .expect("set webp cover");
+    let url2 = d2.summary.cover_url.clone().expect("cover url 2");
+    assert_ne!(url1, url2, "cover url cache-busting query must change");
+    let rec2 = books_repo::get_book_record(&db, &book_id).unwrap();
+    let cov2_rel = rec2.cover_path.clone().expect("cover_path 2");
+    assert!(cov2_rel.starts_with("covers/") && cov2_rel.ends_with(".png"));
+    let cov2_abs = dir.path().join(&cov2_rel);
+    assert!(cov2_abs.is_file());
+    assert!(!cov1_abs.exists(), "old custom cover must be cleaned up");
+
+    let loaded2 = image::open(&cov2_abs).expect("decode saved cover 2");
+    assert_eq!(loaded2.width(), TARGET_COVER_WIDTH);
+    assert_eq!(loaded2.height(), TARGET_COVER_WIDTH);
+
+    // 3. 清除封面：数据库置空且清理文件
+    let d3 = clear_book_cover(&db, dir.path(), &book_id).expect("clear cover");
+    assert!(d3.summary.cover_url.is_none());
+    assert!(!cov2_abs.exists());
+
+    // 4. 安全路径防护：拒绝路径穿越与非法扩展/损坏文件
+    let outside = dir.path().join("outside.png");
+    fs::write(&outside, b"not-an-image").unwrap();
+    assert!(resolve_managed_cover_path(dir.path(), "covers/../outside.png").is_none());
+    assert!(resolve_managed_cover_path(dir.path(), "../outside.png").is_none());
+    assert!(resolve_managed_cover_path(dir.path(), "covers\\bad.png").is_none());
+    assert!(set_book_custom_cover(&db, dir.path(), &book_id, outside.to_str().unwrap()).is_err());
+    assert!(outside.is_file(), "external file must never be removed");
+}
+
+#[test]
+fn webdav_sync_preserves_and_resolves_shelf_groups_without_resurrection() {
+    use crate::db::{books_repo, settings_repo};
+    use crate::models::{now_millis, AppSettingsPatch};
+    use crate::system::webdav::run_sync;
+    use std::collections::{HashMap, HashSet};
+    use std::io::{Read as _, Write as _};
+    use std::net::TcpListener;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, Mutex};
+    use std::thread;
+    use std::time::Duration;
+    use tokio::sync::Mutex as AsyncMutex;
+
+    #[derive(Default)]
+    struct DavStore {
+        dirs: HashSet<String>,
+        files: HashMap<String, (Vec<u8>, String)>,
+        etag_seq: u64,
+    }
+
+    let store = Arc::new(Mutex::new(DavStore::default()));
+    let stop = Arc::new(AtomicBool::new(false));
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock dav");
+    listener.set_nonblocking(true).unwrap();
+    let addr = listener.local_addr().unwrap();
+
+    let store_s = Arc::clone(&store);
+    let stop_s = Arc::clone(&stop);
+    let server = thread::spawn(move || {
+        while !stop_s.load(Ordering::Relaxed) {
+            let (mut stream, _) = match listener.accept() {
+                Ok(p) => p,
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    thread::sleep(Duration::from_millis(8));
+                    continue;
+                }
+                Err(_) => break,
+            };
+            let _ = stream.set_nonblocking(false);
+            let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+            let mut raw = Vec::new();
+            let mut buf = [0u8; 4096];
+            let mut header_end = None;
+            let mut content_len = 0usize;
+            while let Ok(n) = stream.read(&mut buf) {
+                if n == 0 {
+                    break;
+                }
+                raw.extend_from_slice(&buf[..n]);
+                if header_end.is_none() {
+                    if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                        header_end = Some(pos + 4);
+                        for line in String::from_utf8_lossy(&raw[..pos]).lines().skip(1) {
+                            if let Some((k, v)) = line.split_once(':') {
+                                if k.trim().eq_ignore_ascii_case("content-length") {
+                                    content_len = v.trim().parse().unwrap_or(0);
+                                }
+                            }
+                        }
+                    }
+                }
+                if let Some(end) = header_end {
+                    if raw.len() >= end + content_len {
+                        break;
+                    }
+                }
+            }
+            let Some(end) = header_end else {
+                continue;
+            };
+            let head = String::from_utf8_lossy(&raw[..end - 4]);
+            let mut lines = head.lines();
+            let req_line = lines.next().unwrap_or_default();
+            let mut parts = req_line.split_whitespace();
+            let method = parts.next().unwrap_or_default().to_string();
+            let path = parts.next().unwrap_or_default().to_string();
+            let mut hdrs = HashMap::new();
+            for line in lines {
+                if let Some((k, v)) = line.split_once(':') {
+                    hdrs.insert(k.trim().to_ascii_lowercase(), v.trim().to_string());
+                }
+            }
+            let body = raw[end..end.saturating_add(content_len).min(raw.len())].to_vec();
+
+            let mut st = store_s.lock().unwrap();
+            match method.as_str() {
+                "MKCOL" => {
+                    let norm = path.trim_end_matches('/').to_string();
+                    if st.dirs.insert(norm) {
+                        let _ = stream.write_all(b"HTTP/1.1 201 Created\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                    } else {
+                        let _ = stream.write_all(b"HTTP/1.1 405 Method Not Allowed\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                    }
+                }
+                "GET" => {
+                    if let Some((data, etag)) = st.files.get(&path).cloned() {
+                        if hdrs.get("if-none-match").map(String::as_str) == Some(etag.as_str()) {
+                            let _ = stream.write_all(format!("HTTP/1.1 304 Not Modified\r\nETag: {etag}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").as_bytes());
+                        } else {
+                            let _ = stream.write_all(format!("HTTP/1.1 200 OK\r\nETag: {etag}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", data.len()).as_bytes());
+                            let _ = stream.write_all(&data);
+                        }
+                    } else {
+                        let _ = stream.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                    }
+                }
+                "PUT" => {
+                    st.etag_seq += 1;
+                    let etag = format!("\"g-{}\"", st.etag_seq);
+                    st.files.insert(path, (body, etag.clone()));
+                    let _ = stream.write_all(format!("HTTP/1.1 201 Created\r\nETag: {etag}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").as_bytes());
+                }
+                _ => {
+                    let _ = stream.write_all(b"HTTP/1.1 405 Method Not Allowed\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                }
+            }
+        }
+    });
+
+    let (dir_a, db_a_raw) = setup_temp_env();
+    let (dir_b, db_b_raw) = setup_temp_env();
+    let db_a = Arc::new(db_a_raw);
+    let db_b = Arc::new(db_b_raw);
+    let dav_url = format!("http://{addr}/dav/");
+
+    for db in [&db_a, &db_b] {
+        settings_repo::update_app_settings(
+            db,
+            &AppSettingsPatch {
+                webdav_enabled: Some(true),
+                webdav_url: Some(dav_url.clone()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    }
+
+    let txt = "第一章 序\n月色如水。\n";
+    let pa = dir_a.path().join("月夜集.txt");
+    let pb = dir_b.path().join("月夜集.txt");
+    fs::write(&pa, txt).unwrap();
+    fs::write(&pb, txt).unwrap();
+    let ba = engine::import_single_book(&db_a, dir_a.path(), pa.to_str().unwrap(), |_| {})
+        .book
+        .unwrap()
+        .id;
+    let bb = engine::import_single_book(&db_b, dir_b.path(), pb.to_str().unwrap(), |_| {})
+        .book
+        .unwrap()
+        .id;
+
+    // 设备 A 建立分组顺序并将书籍放入「科幻」
+    books_repo::create_shelf_group(&db_a, "科幻").unwrap();
+    books_repo::create_shelf_group(&db_a, "历史").unwrap();
+    books_repo::create_shelf_group(&db_a, "待读").unwrap();
+    books_repo::set_books_group(&db_a, &[ba.clone()], "科幻").unwrap();
+
+    let lock_a = Arc::new(AsyncMutex::new(()));
+    let lock_b = Arc::new(AsyncMutex::new(()));
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+
+    rt.block_on(async {
+        run_sync(None, Arc::clone(&db_a), dir_a.path().to_path_buf(), Arc::clone(&lock_a), false)
+            .await
+            .expect("A push groups");
+
+        let b_pull = run_sync(None, Arc::clone(&db_b), dir_b.path().to_path_buf(), Arc::clone(&lock_b), false)
+            .await
+            .expect("B pull groups");
+        assert!(b_pull.groups_updated);
+        assert_eq!(
+            settings_repo::get_app_settings(&db_b).unwrap().shelf_groups,
+            vec!["科幻", "历史", "待读"]
+        );
+        assert_eq!(books_repo::get_book_record(&db_b, &bb).unwrap().group_name, "科幻");
+
+        // 设备 B 稍晚删除「待读」、解散「科幻」（使书归入未分组）并调整分组列表，推送至云端
+        let later = now_millis() + 5_000;
+        books_repo::delete_shelf_group(&db_b, "待读").unwrap();
+        books_repo::delete_shelf_group(&db_b, "科幻").unwrap();
+        // 显式推进时间戳，模拟跨设备时钟先后
+        db_b.with_write(|conn| {
+            conn.execute(
+                "UPDATE books SET group_updated_at = ?1 WHERE id = ?2;",
+                rusqlite::params![later, bb],
+            )?;
+            settings_repo::set_shelf_groups_with_ts(conn, &["历史".to_string()], later)?;
+            Ok(())
+        })
+        .unwrap();
+
+        let b_push = run_sync(None, Arc::clone(&db_b), dir_b.path().to_path_buf(), Arc::clone(&lock_b), false)
+            .await
+            .expect("B push dissolved group");
+        assert!(b_push.uploaded_snapshot);
+
+        // 设备 A 拉取合并：验证被删除/解散的分组不会复活，书籍精确归回「未分组」
+        let a_pull = run_sync(None, Arc::clone(&db_a), dir_a.path().to_path_buf(), Arc::clone(&lock_a), false)
+            .await
+            .expect("A pull dissolved group");
+        assert!(a_pull.groups_updated);
+        assert_eq!(
+            settings_repo::get_app_settings(&db_a).unwrap().shelf_groups,
+            vec!["历史"]
+        );
+        assert_eq!(
+            books_repo::get_book_record(&db_a, &ba).unwrap().group_name,
+            "",
+            "book dissolved back to ungrouped must not resurrect old group"
+        );
+    });
+
+    stop.store(true, Ordering::Relaxed);
+    let _ = server.join();
+}

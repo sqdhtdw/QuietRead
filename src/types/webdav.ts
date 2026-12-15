@@ -22,6 +22,7 @@ export interface WebDavSyncSummary {
   aiMessagesMerged: number;
   rulesMerged: number;
   statsMerged: number;
+  groupsUpdated: boolean;
   remoteNotModified: boolean;
   uploadedSnapshot: boolean;
 }
@@ -34,4 +35,5 @@ export interface WebDavSyncCompletedEvent {
   annotationsUpdatedBookIds: string[];
   rulesMerged: number;
   statsMerged: number;
+  groupsUpdated: boolean;
 }

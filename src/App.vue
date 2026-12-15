@@ -199,8 +199,11 @@ onMounted(async () => {
       await listen<WebDavSyncCompletedEvent>("webdav://sync-completed", (event) => {
         const payload = event.payload;
         settingsStore.syncWebDavLastSyncAt(payload.syncedAt);
-        if (payload.booksImported > 0 || payload.updatedProgressBooks.length > 0) {
-          void libraryStore.fetchBooks();
+        if (payload.groupsUpdated) {
+          void settingsStore.load();
+          void libraryStore.refreshAll();
+        } else if (payload.booksImported > 0 || payload.updatedProgressBooks.length > 0) {
+          void libraryStore.refreshAll();
         }
         const currentBookId = readerStore.state.book?.summary.id;
         if (activeView.value === "reader" && currentBookId) {

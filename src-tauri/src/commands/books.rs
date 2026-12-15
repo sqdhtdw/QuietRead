@@ -2,8 +2,8 @@ use crate::db::books_repo;
 use crate::engine;
 use crate::error::{AppError, CommandError};
 use crate::models::{
-    BookDetail, BookMetaPatch, BookQuery, BookSummary, ImportItemResult, ImportProgressEvent,
-    ReparseResult,
+    BookDetail, BookMetaPatch, BookQuery, BookStatusCounts, BookSummary, ImportItemResult,
+    ImportProgressEvent, ReparseResult, ShelfGroupItem,
 };
 use crate::state::AppState;
 use std::path::Path;
@@ -85,6 +85,153 @@ pub async fn get_books(
         .await
         .map_err(|e| AppError::Internal(e.to_string()).to_command_error())?
         .map_err(Into::into)
+}
+
+#[tauri::command]
+pub async fn get_book_status_counts(
+    state: State<'_, AppState>,
+    query: BookQuery,
+) -> Result<BookStatusCounts, CommandError> {
+    let db = Arc::clone(&state.db);
+    tokio::task::spawn_blocking(move || books_repo::get_book_status_counts(&db, &query))
+        .await
+        .map_err(|e| AppError::Internal(e.to_string()).to_command_error())?
+        .map_err(Into::into)
+}
+
+#[tauri::command]
+pub async fn list_shelf_groups(
+    state: State<'_, AppState>,
+) -> Result<Vec<ShelfGroupItem>, CommandError> {
+    let db = Arc::clone(&state.db);
+    tokio::task::spawn_blocking(move || books_repo::list_shelf_groups(&db))
+        .await
+        .map_err(|e| AppError::Internal(e.to_string()).to_command_error())?
+        .map_err(Into::into)
+}
+
+#[tauri::command]
+pub async fn create_shelf_group(
+    state: State<'_, AppState>,
+    name: String,
+) -> Result<Vec<String>, CommandError> {
+    let db = Arc::clone(&state.db);
+    tokio::task::spawn_blocking(move || books_repo::create_shelf_group(&db, &name))
+        .await
+        .map_err(|e| AppError::Internal(e.to_string()).to_command_error())?
+        .map_err(Into::into)
+}
+
+#[tauri::command]
+pub async fn rename_shelf_group(
+    state: State<'_, AppState>,
+    old_name: String,
+    new_name: String,
+) -> Result<Vec<String>, CommandError> {
+    let db = Arc::clone(&state.db);
+    tokio::task::spawn_blocking(move || books_repo::rename_shelf_group(&db, &old_name, &new_name))
+        .await
+        .map_err(|e| AppError::Internal(e.to_string()).to_command_error())?
+        .map_err(Into::into)
+}
+
+#[tauri::command]
+pub async fn reorder_shelf_groups(
+    state: State<'_, AppState>,
+    groups: Vec<String>,
+) -> Result<Vec<String>, CommandError> {
+    let db = Arc::clone(&state.db);
+    tokio::task::spawn_blocking(move || books_repo::reorder_shelf_groups(&db, &groups))
+        .await
+        .map_err(|e| AppError::Internal(e.to_string()).to_command_error())?
+        .map_err(Into::into)
+}
+
+#[tauri::command]
+pub async fn delete_shelf_group(
+    state: State<'_, AppState>,
+    name: String,
+) -> Result<Vec<String>, CommandError> {
+    let db = Arc::clone(&state.db);
+    tokio::task::spawn_blocking(move || books_repo::delete_shelf_group(&db, &name))
+        .await
+        .map_err(|e| AppError::Internal(e.to_string()).to_command_error())?
+        .map_err(Into::into)
+}
+
+#[tauri::command]
+pub async fn set_books_group(
+    state: State<'_, AppState>,
+    book_ids: Vec<String>,
+    group_name: String,
+) -> Result<usize, CommandError> {
+    let db = Arc::clone(&state.db);
+    tokio::task::spawn_blocking(move || books_repo::set_books_group(&db, &book_ids, &group_name))
+        .await
+        .map_err(|e| AppError::Internal(e.to_string()).to_command_error())?
+        .map_err(Into::into)
+}
+
+#[tauri::command]
+pub async fn batch_update_books_status(
+    state: State<'_, AppState>,
+    book_ids: Vec<String>,
+    reading_status: String,
+) -> Result<usize, CommandError> {
+    let db = Arc::clone(&state.db);
+    tokio::task::spawn_blocking(move || {
+        books_repo::batch_update_books_status(&db, &book_ids, &reading_status)
+    })
+    .await
+    .map_err(|e| AppError::Internal(e.to_string()).to_command_error())?
+    .map_err(Into::into)
+}
+
+#[tauri::command]
+pub async fn batch_delete_books(
+    state: State<'_, AppState>,
+    book_ids: Vec<String>,
+    delete_local_cache: bool,
+) -> Result<usize, CommandError> {
+    let db = Arc::clone(&state.db);
+    let data_dir = state.data_dir.clone();
+    tokio::task::spawn_blocking(move || {
+        engine::batch_delete_books(&db, &data_dir, &book_ids, delete_local_cache)
+    })
+    .await
+    .map_err(|e| AppError::Internal(e.to_string()).to_command_error())?
+    .map_err(Into::into)
+}
+
+#[tauri::command]
+pub async fn set_book_cover(
+    state: State<'_, AppState>,
+    book_id: String,
+    image_path: String,
+) -> Result<BookDetail, CommandError> {
+    let db = Arc::clone(&state.db);
+    let data_dir = state.data_dir.clone();
+    tokio::task::spawn_blocking(move || {
+        engine::cover::set_book_custom_cover(&db, &data_dir, &book_id, &image_path)
+    })
+    .await
+    .map_err(|e| AppError::Internal(e.to_string()).to_command_error())?
+    .map_err(Into::into)
+}
+
+#[tauri::command]
+pub async fn clear_book_cover(
+    state: State<'_, AppState>,
+    book_id: String,
+) -> Result<BookDetail, CommandError> {
+    let db = Arc::clone(&state.db);
+    let data_dir = state.data_dir.clone();
+    tokio::task::spawn_blocking(move || {
+        engine::cover::clear_book_cover(&db, &data_dir, &book_id)
+    })
+    .await
+    .map_err(|e| AppError::Internal(e.to_string()).to_command_error())?
+    .map_err(Into::into)
 }
 
 #[tauri::command]

@@ -67,6 +67,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   webdavPassword: "",
   webdavSyncBooks: false,
   webdavLastSyncAt: 0,
+  shelfGroups: [],
 };
 
 const systemPrefersDark = ref(

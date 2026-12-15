@@ -205,6 +205,10 @@ pub struct SyncBookEntry {
     #[serde(default)]
     pub is_pinned: bool,
     #[serde(default)]
+    pub group_name: String,
+    #[serde(default)]
+    pub group_updated_at: i64,
+    #[serde(default)]
     pub last_read_at: Option<i64>,
     #[serde(default)]
     pub progress: Option<SyncReadingProgress>,
@@ -233,6 +237,10 @@ pub struct SyncStateSnapshot {
     pub daily_reading_stats: Vec<SyncDailyStat>,
     #[serde(default)]
     pub deleted_ids: SyncDeletedIds,
+    #[serde(default)]
+    pub shelf_groups: Vec<String>,
+    #[serde(default)]
+    pub shelf_groups_updated_at: i64,
 }
 
 fn default_schema_version() -> u32 {
@@ -277,6 +285,8 @@ struct LocalBookRow {
     is_pinned: bool,
     last_read_at: Option<i64>,
     external_source_key: Option<String>,
+    group_name: String,
+    group_updated_at: i64,
 }
 
 #[derive(Default)]
@@ -289,6 +299,7 @@ struct MergeOutcome {
     ai_messages_merged: usize,
     rules_merged: usize,
     stats_merged: usize,
+    groups_updated: bool,
     preserved_remote_books: Vec<SyncBookEntry>,
     remote_book_paths: HashMap<String, String>,
 }
@@ -761,7 +772,7 @@ fn load_local_books_with_conn(conn: &Connection) -> AppResult<Vec<LocalBookRow>>
     let mut stmt = conn.prepare(
         "SELECT id, title, author, format, file_hash, source_path, cache_path,
                 file_size, total_chapters, reading_status, is_pinned, last_read_at,
-                external_source_key
+                external_source_key, group_name, group_updated_at
          FROM books;",
     )?;
     let rows = stmt.query_map([], |row| {
@@ -779,6 +790,8 @@ fn load_local_books_with_conn(conn: &Connection) -> AppResult<Vec<LocalBookRow>>
             is_pinned: row.get::<_, i64>(10)? != 0,
             last_read_at: row.get(11)?,
             external_source_key: row.get(12)?,
+            group_name: row.get(13)?,
+            group_updated_at: row.get(14)?,
         })
     })?;
     rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
@@ -1036,6 +1049,37 @@ fn apply_remote_snapshot_to_db(
                 outcome
                     .remote_book_paths
                     .insert(local_book.id.clone(), rel.to_string());
+            }
+
+            // 0. 书籍所属分组按 group_updated_at 较新者生效（防止解散分组或移回未分组后复活）
+            let remote_group = {
+                let trimmed = remote_book.group_name.trim();
+                if trimmed.is_empty() {
+                    String::new()
+                } else {
+                    settings_repo::normalize_shelf_group_name(trimmed).unwrap_or_default()
+                }
+            };
+            let remote_group_ts = remote_book.group_updated_at.max(0);
+            let local_group_ts = local_book.group_updated_at.max(0);
+            let adopt_remote_group = remote_group_ts > local_group_ts
+                || (remote_group_ts == 0
+                    && local_group_ts == 0
+                    && local_book.group_name.is_empty()
+                    && !remote_group.is_empty());
+            if adopt_remote_group
+                && (remote_group != local_book.group_name || remote_group_ts > local_group_ts)
+            {
+                let effective_ts = remote_group_ts.max(local_group_ts);
+                tx.execute(
+                    "UPDATE books
+                     SET group_name = ?1, group_updated_at = ?2, updated_at = ?3
+                     WHERE id = ?4;",
+                    params![remote_group, effective_ts, now, local_book.id],
+                )?;
+                if remote_group != local_book.group_name {
+                    outcome.groups_updated = true;
+                }
             }
 
             // 1. 阅读进度与已读状态（按 last_read_at 较新者生效）
@@ -1356,6 +1400,53 @@ fn apply_remote_snapshot_to_db(
             }
         }
 
+        // 8. 自定义分组顺序列表按 shelfGroupsUpdatedAt 时间戳合并（确保删除/重排分组不复活）
+        let (local_groups, local_groups_ts) = settings_repo::get_shelf_groups_with_ts(tx)?;
+        let remote_groups = settings_repo::normalize_shelf_groups_list(&remote.shelf_groups);
+        let remote_groups_ts = remote.shelf_groups_updated_at.max(0);
+        let active_book_groups: Vec<String> = {
+            let mut stmt = tx.prepare(
+                "SELECT DISTINCT group_name FROM books WHERE group_name != '' ORDER BY group_name ASC;",
+            )?;
+            let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
+            rows.collect::<Result<Vec<_>, _>>()?
+        };
+
+        let remote_groups_win = remote_groups_ts > local_groups_ts
+            || (remote_groups_ts == 0
+                && local_groups_ts == 0
+                && local_groups.is_empty()
+                && !remote_groups.is_empty());
+        let mut merged_groups = if remote_groups_win {
+            remote_groups.clone()
+        } else {
+            local_groups.clone()
+        };
+        let mut seen_groups: HashSet<String> =
+            merged_groups.iter().map(|g| g.to_lowercase()).collect();
+        for used in active_book_groups {
+            if seen_groups.insert(used.to_lowercase()) {
+                merged_groups.push(used);
+            }
+        }
+        let target_groups_ts = if remote_groups_win {
+            remote_groups_ts.max(local_groups_ts)
+        } else {
+            local_groups_ts
+        };
+        if merged_groups != local_groups || (remote_groups_win && target_groups_ts > local_groups_ts)
+        {
+            let write_ts = if merged_groups != local_groups && !remote_groups_win {
+                local_groups_ts.max(now)
+            } else {
+                target_groups_ts
+            };
+            settings_repo::set_shelf_groups_with_ts(tx, &merged_groups, write_ts)?;
+            if merged_groups != local_groups {
+                outcome.groups_updated = true;
+            }
+        }
+
         outcome.annotations_updated_book_ids = annotation_touched_books.into_iter().collect();
         Ok(outcome)
     })
@@ -1564,6 +1655,8 @@ pub fn build_sync_snapshot(
                 book_file_path,
                 reading_status: book.reading_status.clone(),
                 is_pinned: book.is_pinned,
+                group_name: book.group_name.clone(),
+                group_updated_at: book.group_updated_at,
                 last_read_at: book.last_read_at,
                 progress,
                 bookmarks,
@@ -1627,6 +1720,8 @@ pub fn build_sync_snapshot(
             }
         }
 
+        let (shelf_groups, shelf_groups_updated_at) = settings_repo::get_shelf_groups_with_ts(conn)?;
+
         let mut snapshot = SyncStateSnapshot {
             schema_version: SNAPSHOT_SCHEMA_VERSION,
             updated_at: now,
@@ -1634,6 +1729,8 @@ pub fn build_sync_snapshot(
             global_purify_rules,
             daily_reading_stats,
             deleted_ids,
+            shelf_groups,
+            shelf_groups_updated_at,
         };
         normalize_snapshot(&mut snapshot);
         Ok(snapshot)
@@ -1948,6 +2045,7 @@ pub async fn run_sync(
             summary.ai_messages_merged = outcome.ai_messages_merged;
             summary.rules_merged = outcome.rules_merged;
             summary.stats_merged = outcome.stats_merged;
+            summary.groups_updated = outcome.groups_updated;
             annotations_updated_book_ids = outcome.annotations_updated_book_ids;
             preserved_remote_books = outcome.preserved_remote_books;
             known_book_paths = outcome.remote_book_paths;
@@ -2003,6 +2101,7 @@ pub async fn run_sync(
                     summary.ai_messages_merged = outcome.ai_messages_merged;
                     summary.rules_merged = outcome.rules_merged;
                     summary.stats_merged = outcome.stats_merged;
+                    summary.groups_updated = outcome.groups_updated;
                     annotations_updated_book_ids = outcome.annotations_updated_book_ids;
                     preserved_remote_books = outcome.preserved_remote_books;
                     known_book_paths.extend(outcome.remote_book_paths);
@@ -2093,6 +2192,7 @@ pub async fn run_sync(
                 annotations_updated_book_ids,
                 rules_merged: summary.rules_merged,
                 stats_merged: summary.stats_merged,
+                groups_updated: summary.groups_updated,
             },
         );
     }
