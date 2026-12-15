@@ -1,7 +1,7 @@
 use crate::db::DbManager;
 use crate::error::{AppError, AppResult};
-use crate::models::{now_millis, BookAiMessage};
-use rusqlite::params;
+use crate::models::{now_millis, BookAiMessage, BookAiRecap, SaveBookAiRecapPayload};
+use rusqlite::{params, OptionalExtension};
 use sha2::{Digest, Sha256};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -122,5 +122,85 @@ pub fn clear_book_ai_messages(db: &DbManager, book_id: &str) -> AppResult<usize>
             crate::db::record_sync_tombstone(tx, "ai_message", &id, now)?;
         }
         Ok(affected)
+    })
+}
+
+pub fn get_book_ai_recap(db: &DbManager, book_id: &str) -> AppResult<Option<BookAiRecap>> {
+    let clean_book_id = book_id.trim();
+    if clean_book_id.is_empty() {
+        return Err(AppError::InvalidArgument("书籍 ID 不能为空".to_string()));
+    }
+    db.with_read(|conn| {
+        conn.query_row(
+            "SELECT book_id, up_to_chapter_index, summary_text, characters_json, updated_at
+             FROM book_ai_recaps
+             WHERE book_id = ?1;",
+            params![clean_book_id],
+            |row| {
+                Ok(BookAiRecap {
+                    book_id: row.get(0)?,
+                    up_to_chapter_index: row.get(1)?,
+                    summary_text: row.get(2)?,
+                    characters_json: row.get(3)?,
+                    updated_at: row.get(4)?,
+                })
+            },
+        )
+        .optional()
+        .map_err(Into::into)
+    })
+}
+
+pub fn save_book_ai_recap(
+    db: &DbManager,
+    payload: &SaveBookAiRecapPayload,
+) -> AppResult<BookAiRecap> {
+    let clean_book_id = payload.book_id.trim();
+    if clean_book_id.is_empty() {
+        return Err(AppError::InvalidArgument("书籍 ID 不能为空".to_string()));
+    }
+    let safe_chapter = payload.up_to_chapter_index.max(0);
+    let clean_summary = payload.summary_text.trim();
+    let clean_chars_raw = payload.characters_json.trim();
+    let clean_chars = if clean_chars_raw.is_empty() {
+        "[]"
+    } else {
+        clean_chars_raw
+    };
+    if clean_summary.is_empty() && clean_chars == "[]" {
+        return Err(AppError::InvalidArgument(
+            "阶段提要与角色列表不能同时为空".to_string(),
+        ));
+    }
+    let now = now_millis();
+
+    db.with_write(|conn| {
+        let exists: i64 = conn.query_row(
+            "SELECT COUNT(1) FROM books WHERE id = ?1;",
+            params![clean_book_id],
+            |row| row.get(0),
+        )?;
+        if exists == 0 {
+            return Err(AppError::NotFound(format!("未找到书籍：{clean_book_id}")));
+        }
+        conn.execute(
+            "INSERT INTO book_ai_recaps (book_id, up_to_chapter_index, summary_text, characters_json, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT(book_id) DO UPDATE SET
+                 up_to_chapter_index = excluded.up_to_chapter_index,
+                 summary_text = excluded.summary_text,
+                 characters_json = excluded.characters_json,
+                 updated_at = excluded.updated_at;",
+            params![clean_book_id, safe_chapter, clean_summary, clean_chars, now],
+        )?;
+        Ok(())
+    })?;
+
+    Ok(BookAiRecap {
+        book_id: clean_book_id.to_string(),
+        up_to_chapter_index: safe_chapter,
+        summary_text: clean_summary.to_string(),
+        characters_json: clean_chars.to_string(),
+        updated_at: now,
     })
 }

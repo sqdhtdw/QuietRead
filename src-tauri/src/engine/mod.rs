@@ -17,8 +17,11 @@ use crate::engine::txt::{infer_title_and_author, normalize_txt_to_cache};
 use crate::error::{AppError, AppResult};
 use crate::models::{now_millis, BookRecord, ImportItemResult, NewBookRecord, ReparseResult};
 use sha2::{Digest, Sha256};
+use std::collections::HashSet;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+
+pub const MAX_IMPORT_DIR_DEPTH: usize = 5;
 
 #[derive(Debug, Clone, Default)]
 pub struct ImportOrUpdateOptions<'a> {
@@ -35,6 +38,102 @@ pub fn is_supported_book_path(path: &Path) -> bool {
             .and_then(|e| e.to_str())
             .map(|e| e.eq_ignore_ascii_case("txt") || e.eq_ignore_ascii_case("epub"))
             .unwrap_or(false)
+}
+
+pub(crate) fn strip_win_verbatim_prefix(path: &str) -> String {
+    if let Some(rest) = path.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{rest}")
+    } else if let Some(rest) = path.strip_prefix(r"\\?\") {
+        rest.to_string()
+    } else {
+        path.to_string()
+    }
+}
+
+pub(crate) fn normalize_fs_path_for_dedup(path: &Path) -> (String, String) {
+    let resolved = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+    let display = strip_win_verbatim_prefix(&resolved.to_string_lossy());
+    #[cfg(windows)]
+    let key = display.to_lowercase();
+    #[cfg(not(windows))]
+    let key = display.clone();
+    (display, key)
+}
+
+/// 展开导入路径列表：支持 .txt/.epub 文件与文件夹（递归扫描最多 MAX_IMPORT_DIR_DEPTH 层子目录，跳过目录符号链接并去重）
+pub fn expand_import_paths(raw_paths: &[String]) -> Vec<String> {
+    let mut expanded = Vec::new();
+    let mut seen_files: HashSet<String> = HashSet::new();
+    let mut seen_dirs: HashSet<String> = HashSet::new();
+
+    for raw in raw_paths {
+        let trimmed = raw.trim().trim_matches('"').trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let path = Path::new(trimmed);
+        let Ok(sym_meta) = fs::symlink_metadata(path) else {
+            continue;
+        };
+        if path.is_file() {
+            if is_supported_book_path(path) {
+                let (display, key) = normalize_fs_path_for_dedup(path);
+                if seen_files.insert(key) {
+                    expanded.push(display);
+                }
+            }
+        } else if !sym_meta.file_type().is_symlink() && sym_meta.is_dir() {
+            collect_books_in_dir(
+                path,
+                0,
+                MAX_IMPORT_DIR_DEPTH,
+                &mut seen_dirs,
+                &mut seen_files,
+                &mut expanded,
+            );
+        }
+    }
+
+    expanded
+}
+
+fn collect_books_in_dir(
+    dir: &Path,
+    depth: usize,
+    max_depth: usize,
+    seen_dirs: &mut HashSet<String>,
+    seen_files: &mut HashSet<String>,
+    out: &mut Vec<String>,
+) {
+    let (_, dir_key) = normalize_fs_path_for_dedup(dir);
+    if !seen_dirs.insert(dir_key) {
+        return;
+    }
+
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    let mut child_paths: Vec<PathBuf> = entries.flatten().map(|entry| entry.path()).collect();
+    child_paths.sort();
+
+    for child in child_paths {
+        let Ok(meta) = fs::symlink_metadata(&child) else {
+            continue;
+        };
+        if meta.file_type().is_symlink() {
+            continue;
+        }
+        if meta.is_file() {
+            if is_supported_book_path(&child) {
+                let (display, key) = normalize_fs_path_for_dedup(&child);
+                if seen_files.insert(key) {
+                    out.push(display);
+                }
+            }
+        } else if meta.is_dir() && depth < max_depth {
+            collect_books_in_dir(&child, depth + 1, max_depth, seen_dirs, seen_files, out);
+        }
+    }
 }
 
 /// 分配满足 24 位小写 hex 约束且不与既有 books.id 冲突的新主键

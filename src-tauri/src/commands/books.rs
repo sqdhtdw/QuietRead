@@ -18,11 +18,12 @@ pub async fn import_books(
 ) -> Result<Vec<ImportItemResult>, CommandError> {
     let db = Arc::clone(&state.db);
     let data_dir = state.data_dir.clone();
-    let total = paths.len();
 
     tokio::task::spawn_blocking(move || {
+        let expanded = engine::expand_import_paths(&paths);
+        let total = expanded.len();
         let mut results = Vec::with_capacity(total);
-        for (idx, path) in paths.into_iter().enumerate() {
+        for (idx, path) in expanded.into_iter().enumerate() {
             let file_name = Path::new(&path)
                 .file_name()
                 .and_then(|s| s.to_str())

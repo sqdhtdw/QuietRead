@@ -1,31 +1,44 @@
-use crate::db::{ai_repo, DbManager};
+use crate::db::{ai_repo, books_repo, chapters_repo, purify_repo, DbManager};
+use crate::engine::converter::ZhConvertMode;
+use crate::engine::epub::read_epub_chapter_plain_text;
+use crate::engine::purifier::TextPurifier;
+use crate::engine::txt::read_raw_chapter_utf8;
 use crate::error::{AppError, AppResult};
 use crate::models::{
     AiHistoryMessage, AiStreamChunkEvent, AiStreamDoneEvent, AiStreamErrorEvent, AppSettings,
-    BookAiMessage, DEFAULT_AI_SYSTEM_PROMPT,
+    BookAiCharacter, BookAiMessage, BookAiRecap, SaveBookAiRecapPayload, DEFAULT_AI_SYSTEM_PROMPT,
 };
 use crate::system::startup_log;
 use futures_util::StreamExt;
 use reqwest::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE, USER_AGENT};
 use reqwest::{Client, Response};
 use serde_json::{json, Value};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::fs::File;
 use std::future::Future;
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 use tauri::{AppHandle, Emitter};
 use tokio::sync::Notify;
 use url::Url;
+use zip::ZipArchive;
 
 pub const MAX_CONTEXT_CHARS: usize = 12_000;
 pub const MAX_HISTORY_MESSAGES: usize = 12;
+pub const MAX_RECAP_CONTEXT_CHARS: usize = 10_000;
+const MAX_RECAP_PREV_SUMMARY_CHARS: usize = 2_400;
+const MAX_RECAP_PREV_CHARS_JSON_CHARS: usize = 2_400;
+const MAX_RECAP_CHAPTER_WINDOW: usize = 12;
+const MAX_RECAP_CHARACTERS: usize = 40;
 const MAX_HISTORY_ITEM_CHARS: usize = 4_000;
 const MAX_QUOTE_CHARS: usize = 2_000;
 const MAX_SSE_LINE_BYTES: usize = 2 * 1024 * 1024;
 const MAX_ERROR_BODY_BYTES: usize = 64 * 1024;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const STREAM_CHUNK_TIMEOUT: Duration = Duration::from_secs(60);
+const RECAP_REQUEST_TIMEOUT: Duration = Duration::from_secs(90);
 const TEST_TIMEOUT: Duration = Duration::from_secs(15);
 const CANCELED_SUFFIX: &str = "\n\n（已停止生成）";
 
@@ -440,6 +453,499 @@ pub async fn test_connection(settings: &AppSettings) -> AppResult<String> {
         }
     }
     Ok(format!("连接成功，模型 {model} 可用"))
+}
+
+/// 按字数预算截断拼接多章切片，优先保障临近当前章的内容完整并严格控制总字符数不超限
+pub fn assemble_recap_chapter_slices(
+    chapters: &[(i64, String, String)],
+    max_chars: usize,
+) -> String {
+    if chapters.is_empty() || max_chars == 0 {
+        return String::new();
+    }
+    let mut non_empty: Vec<(i64, String, String)> = chapters
+        .iter()
+        .filter_map(|(idx, title, body)| {
+            let trimmed = body.trim();
+            if trimmed.is_empty() {
+                None
+            } else {
+                Some((*idx, title.trim().to_string(), trimmed.to_string()))
+            }
+        })
+        .collect();
+    if non_empty.is_empty() {
+        return String::new();
+    }
+
+    let mut sections: Vec<String> = Vec::with_capacity(non_empty.len());
+    let mut remaining_budget = max_chars;
+    let total_count = non_empty.len();
+
+    // 从最接近当前章的章节倒序分配预算，再按正序输出，避免早期章节挤占当前章上下文
+    non_empty.reverse();
+    for (pos, (idx, title, body)) in non_empty.into_iter().enumerate() {
+        if remaining_budget == 0 {
+            break;
+        }
+        let chapters_left = total_count - pos;
+        let heading = if title.is_empty() {
+            format!("【第 {} 章】\n", idx + 1)
+        } else {
+            format!("【第 {} 章 · {title}】\n", idx + 1)
+        };
+        let heading_chars = heading.chars().count();
+        if remaining_budget <= heading_chars + 16 {
+            break;
+        }
+
+        let fair_share = (remaining_budget / chapters_left).max(400);
+        let body_budget = fair_share.min(remaining_budget).saturating_sub(heading_chars + 2);
+        let (excerpt, truncated) = truncate_chars_with_flag(&body, body_budget);
+        let section = if truncated {
+            format!("{heading}{excerpt}…")
+        } else {
+            format!("{heading}{excerpt}")
+        };
+        let used = section.chars().count() + 2;
+        remaining_budget = remaining_budget.saturating_sub(used);
+        sections.push(section);
+    }
+
+    sections.reverse();
+    sections.join("\n\n")
+}
+
+/// 剥离模型输出中可能包裹的 Markdown 代码围栏，并容错解析结构化 JSON；失败时优雅降级为纯文本摘要
+pub fn parse_recap_response(raw: &str) -> (String, String) {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return (String::new(), "[]".to_string());
+    }
+    let unfenced = strip_markdown_code_fence(trimmed);
+    let candidate = try_parse_recap_json(&unfenced).or_else(|| {
+        let start = unfenced.find('{')?;
+        let end = unfenced.rfind('}')?;
+        if end > start {
+            try_parse_recap_json(&unfenced[start..=end])
+        } else {
+            None
+        }
+    });
+
+    if let Some((summary, characters)) = candidate {
+        let chars_json =
+            serde_json::to_string(&characters).unwrap_or_else(|_| "[]".to_string());
+        let final_summary = if summary.is_empty() {
+            "已完成截至当前章节的角色梳理。".to_string()
+        } else {
+            summary
+        };
+        return (final_summary, chars_json);
+    }
+
+    (unfenced, "[]".to_string())
+}
+
+fn strip_markdown_code_fence(input: &str) -> String {
+    let trimmed = input.trim();
+    if let Some(first_fence) = trimmed.find("```") {
+        let after_open = &trimmed[first_fence + 3..];
+        let content_start = match after_open.find('\n') {
+            Some(pos) => &after_open[pos + 1..],
+            None => after_open,
+        };
+        if let Some(close_pos) = content_start.rfind("```") {
+            let inner = content_start[..close_pos].trim();
+            if !inner.is_empty() {
+                return inner.to_string();
+            }
+        }
+    }
+    trimmed.to_string()
+}
+
+fn try_parse_recap_json(text: &str) -> Option<(String, Vec<BookAiCharacter>)> {
+    let value: Value = serde_json::from_str(text.trim()).ok()?;
+    let obj = value.as_object()?;
+
+    let summary = pick_first_string(
+        obj,
+        &["summary", "summaryText", "summary_text", "recap", "plotSummary"],
+    )
+    .unwrap_or_default();
+
+    let mut characters = Vec::new();
+    let raw_chars = obj
+        .get("characters")
+        .or_else(|| obj.get("roles"))
+        .or_else(|| obj.get("characterList"))
+        .and_then(Value::as_array);
+    if let Some(arr) = raw_chars {
+        for item in arr.iter().take(MAX_RECAP_CHARACTERS) {
+            let Some(c_obj) = item.as_object() else {
+                continue;
+            };
+            let Some(name) = pick_first_string(c_obj, &["name", "character", "title"]) else {
+                continue;
+            };
+            let role =
+                pick_first_string(c_obj, &["role", "identity", "stance", "identityOrStance"])
+                    .unwrap_or_default();
+            let relations =
+                pick_first_string(c_obj, &["relations", "relation", "relationships", "keyRelations"])
+                    .unwrap_or_default();
+            let status =
+                pick_first_string(c_obj, &["status", "currentStatus", "state"]).unwrap_or_default();
+            characters.push(BookAiCharacter {
+                name,
+                role,
+                relations,
+                status,
+            });
+        }
+    }
+
+    if summary.is_empty() && characters.is_empty() {
+        return None;
+    }
+    Some((summary, characters))
+}
+
+fn pick_first_string(
+    obj: &serde_json::Map<String, Value>,
+    keys: &[&str],
+) -> Option<String> {
+    for key in keys {
+        if let Some(s) = obj.get(*key).and_then(Value::as_str) {
+            let trimmed = s.trim();
+            if !trimmed.is_empty() {
+                return Some(trimmed.to_string());
+            }
+        }
+    }
+    None
+}
+
+fn load_recent_chapter_slices_for_recap(
+    db: &DbManager,
+    data_dir: &Path,
+    settings: &AppSettings,
+    book_id: &str,
+    current_chapter_index: i64,
+    prev_recap: Option<&BookAiRecap>,
+) -> AppResult<(String, i64, String, Option<BookAiRecap>)> {
+    let book = books_repo::get_book_record(db, book_id)?;
+    let chapters = chapters_repo::list_chapter_records(db, book_id)?;
+    if chapters.is_empty() {
+        return Err(AppError::NotFound("当前书籍暂无可分析章节".to_string()));
+    }
+
+    let max_idx = (chapters.len() as i64) - 1;
+    let target_idx = current_chapter_index.clamp(0, max_idx);
+    let zh_mode = ZhConvertMode::resolve(
+        None,
+        book.zh_convert_override.as_deref(),
+        &settings.zh_convert,
+    )?;
+
+    // 防剧透：仅复用不晚于当前阅读进度的旧提要
+    let valid_prev = prev_recap
+        .filter(|recap| recap.up_to_chapter_index <= target_idx)
+        .cloned();
+
+    let window_start = target_idx.saturating_sub((MAX_RECAP_CHAPTER_WINDOW as i64) - 1);
+    let start_idx = match &valid_prev {
+        Some(prev) if prev.up_to_chapter_index < target_idx => {
+            (prev.up_to_chapter_index + 1).max(window_start)
+        }
+        _ => window_start,
+    };
+
+    let selected: Vec<_> = chapters
+        .iter()
+        .filter(|ch| ch.chapter_index >= start_idx && ch.chapter_index <= target_idx)
+        .collect();
+
+    let cache_abs = data_dir.join(&book.cache_path);
+    let mut raw_slices: Vec<(i64, String, String)> = Vec::with_capacity(selected.len());
+
+    if book.format == "txt" {
+        for ch in selected {
+            if let Ok(raw) = read_raw_chapter_utf8(&cache_abs, ch.byte_start, ch.byte_end) {
+                let text = zh_mode.convert(&raw).into_owned();
+                let title = zh_mode.convert(&ch.title).into_owned();
+                raw_slices.push((ch.chapter_index, title, text));
+            }
+        }
+    } else {
+        let rules = purify_repo::list_active_rules(db, Some(&book.id))?;
+        let purifier = TextPurifier::compile(&rules)?;
+        let file = File::open(&cache_abs)?;
+        let mut archive = ZipArchive::new(file)?;
+        let mut visited_hrefs = HashSet::new();
+        for ch in selected {
+            let Some(href) = ch.href.as_deref() else {
+                continue;
+            };
+            if !visited_hrefs.insert(href.to_string()) {
+                continue;
+            }
+            if let Ok(text) = read_epub_chapter_plain_text(&mut archive, href, &purifier, zh_mode) {
+                let title = zh_mode.convert(&ch.title).into_owned();
+                raw_slices.push((ch.chapter_index, title, text));
+            }
+        }
+    }
+
+    let chapter_context = assemble_recap_chapter_slices(&raw_slices, MAX_RECAP_CONTEXT_CHARS);
+    if chapter_context.trim().is_empty() && valid_prev.is_none() {
+        return Err(AppError::NotFound("未能读取到有效章节正文内容".to_string()));
+    }
+
+    Ok((book.title, target_idx, chapter_context, valid_prev))
+}
+
+fn build_recap_messages(
+    book_title: &str,
+    target_chapter_index: i64,
+    prev_recap: Option<&BookAiRecap>,
+    chapter_context: &str,
+) -> Vec<Value> {
+    let system_prompt = "你是 QuietRead 的克制阅读整理助手。请仅依据提供的既有前情提要与截至当前阅读进度的章节正文，更新阶段前情提要并梳理核心出场人物。严禁捏造未出现的情节，严禁剧透后续章节。\n\
+必须严格只输出一个合法 JSON 对象，不要附加任何额外解释文字，格式如下：\n\
+{\n\
+  \"summary\": \"分条或分段概括截至当前章的核心剧情推进（200～500字，克制简洁）\",\n\
+  \"characters\": [\n\
+    {\n\
+      \"name\": \"人物姓名\",\n\
+      \"role\": \"身份或立场（一句话）\",\n\
+      \"relations\": \"与主角或其他关键人物的关联\",\n\
+      \"status\": \"截至当前章节的状态或去向\"\n\
+    }\n\
+  ]\n\
+}";
+
+    let mut user_sections = vec![format!(
+        "书名：《{book_title}》\n目标进度：截至第 {} 章（chapterIndex = {target_chapter_index}）",
+        target_chapter_index + 1
+    )];
+
+    if let Some(prev) = prev_recap {
+        let (prev_sum, _) =
+            truncate_chars_with_flag(prev.summary_text.trim(), MAX_RECAP_PREV_SUMMARY_CHARS);
+        let (prev_chars, _) =
+            truncate_chars_with_flag(prev.characters_json.trim(), MAX_RECAP_PREV_CHARS_JSON_CHARS);
+        user_sections.push(format!(
+            "已有旧提要（覆盖至第 {} 章）：\n{prev_sum}\n\n已有旧角色列表 JSON：\n{prev_chars}",
+            prev.up_to_chapter_index + 1
+        ));
+    }
+
+    if !chapter_context.trim().is_empty() {
+        user_sections.push(format!(
+            "新增/近期章节正文切片（已按上下文预算截断）：\n\n{chapter_context}"
+        ));
+    }
+
+    user_sections.push(
+        "请融合上述信息，输出截至当前章节的最新阶段前情提要与核心人物卡片 JSON。".to_string(),
+    );
+
+    vec![
+        json!({ "role": "system", "content": system_prompt }),
+        json!({ "role": "user", "content": user_sections.join("\n\n---\n\n") }),
+    ]
+}
+
+pub struct RecapGenerateParams {
+    pub request_id: String,
+    pub book_id: String,
+    pub current_chapter_index: i64,
+}
+
+/// 生成或增量更新书籍的阶段前情提要与核心人物卡片（与普通对话历史解耦，支持取消令牌）
+pub async fn generate_book_ai_recap(
+    db: Arc<DbManager>,
+    data_dir: &Path,
+    manager: Arc<AiStreamManager>,
+    settings: AppSettings,
+    params: RecapGenerateParams,
+    token: Arc<CancelToken>,
+) -> AppResult<BookAiRecap> {
+    let result = generate_book_ai_recap_inner(
+        &db,
+        data_dir,
+        &settings,
+        &params.book_id,
+        params.current_chapter_index,
+        &token,
+    )
+    .await;
+    manager.remove(&params.request_id, &token);
+    result
+}
+
+async fn generate_book_ai_recap_inner(
+    db: &Arc<DbManager>,
+    data_dir: &Path,
+    settings: &AppSettings,
+    book_id: &str,
+    current_chapter_index: i64,
+    token: &Arc<CancelToken>,
+) -> AppResult<BookAiRecap> {
+    let (endpoint, loopback) = validate_ai_settings(settings)?;
+    let client = http_client(loopback)?;
+
+    let db_prepare = Arc::clone(db);
+    let data_dir_owned = data_dir.to_path_buf();
+    let settings_clone = settings.clone();
+    let bid_prepare = book_id.to_string();
+
+    let (book_title, target_idx, chapter_context, valid_prev) =
+        tokio::task::spawn_blocking(move || {
+            let existing = ai_repo::get_book_ai_recap(&db_prepare, &bid_prepare)?;
+            load_recent_chapter_slices_for_recap(
+                &db_prepare,
+                &data_dir_owned,
+                &settings_clone,
+                &bid_prepare,
+                current_chapter_index,
+                existing.as_ref(),
+            )
+        })
+        .await
+        .map_err(|e| AppError::Internal(format!("准备提要上下文失败：{e}")))??;
+
+    if token.is_canceled() {
+        return Err(AppError::Internal("已取消生成阶段提要".to_string()));
+    }
+
+    let messages = build_recap_messages(&book_title, target_idx, valid_prev.as_ref(), &chapter_context);
+    let mut req = client
+        .post(&endpoint)
+        .header(CONTENT_TYPE, "application/json")
+        .header(ACCEPT, "application/json, text/event-stream")
+        .header(USER_AGENT, "QuietRead/1.4")
+        .json(&json!({
+            "model": settings.ai_model.trim(),
+            "messages": messages,
+            "stream": false,
+        }));
+    let api_key = settings.ai_api_key.trim();
+    if !api_key.is_empty() {
+        req = req.header(AUTHORIZATION, format!("Bearer {api_key}"));
+    }
+
+    let Some(send_res) = token
+        .race(tokio::time::timeout(RECAP_REQUEST_TIMEOUT, req.send()))
+        .await
+    else {
+        return Err(AppError::Internal("已取消生成阶段提要".to_string()));
+    };
+
+    let resp = match send_res {
+        Ok(Ok(r)) => r,
+        Ok(Err(err)) => {
+            return Err(AppError::ProviderUnavailable(format!(
+                "请求 AI 接口失败：{err}"
+            )));
+        }
+        Err(_) => {
+            return Err(AppError::ProviderUnavailable(
+                "生成阶段提要超时，请稍后重试".to_string(),
+            ));
+        }
+    };
+
+    let status = resp.status();
+    if !status.is_success() {
+        let body = read_limited_text(resp, MAX_ERROR_BODY_BYTES).await;
+        return Err(format_http_error(status.as_u16(), &body));
+    }
+
+    let is_sse = resp
+        .headers()
+        .get(CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|ct| ct.to_ascii_lowercase().contains("text/event-stream"));
+
+    let raw_content = if is_sse {
+        let mut parser = SseLineParser::new();
+        let mut acc = String::new();
+        let mut stream = resp.bytes_stream();
+        while let Some(next_item) = token
+            .race(tokio::time::timeout(STREAM_CHUNK_TIMEOUT, stream.next()))
+            .await
+        {
+            match next_item {
+                Ok(Some(Ok(bytes))) => {
+                    for ev in parser.push_chunk(&bytes)? {
+                        match ev {
+                            SseEvent::Delta(d) => acc.push_str(&d),
+                            SseEvent::Done => break,
+                            SseEvent::Error(e) => {
+                                return Err(AppError::ProviderUnavailable(format!(
+                                    "AI 接口返回错误：{e}"
+                                )));
+                            }
+                        }
+                    }
+                }
+                Ok(Some(Err(err))) => {
+                    return Err(AppError::ProviderUnavailable(format!(
+                        "读取 AI 响应中断：{err}"
+                    )));
+                }
+                Ok(None) => break,
+                Err(_) => {
+                    return Err(AppError::ProviderUnavailable(
+                        "读取 AI 提要响应超时".to_string(),
+                    ));
+                }
+            }
+        }
+        if token.is_canceled() {
+            return Err(AppError::Internal("已取消生成阶段提要".to_string()));
+        }
+        for ev in parser.finish() {
+            if let SseEvent::Delta(d) = ev {
+                acc.push_str(&d);
+            }
+        }
+        acc
+    } else {
+        let Some(body) = token.race(read_limited_text(resp, MAX_SSE_LINE_BYTES)).await else {
+            return Err(AppError::Internal("已取消生成阶段提要".to_string()));
+        };
+        let value: Value = serde_json::from_str(&body)
+            .map_err(|_| AppError::ProviderUnavailable("AI 响应格式无法解析".to_string()))?;
+        if let Some(err_msg) = extract_error_message(&value) {
+            return Err(AppError::ProviderUnavailable(format!(
+                "AI 接口返回错误：{err_msg}"
+            )));
+        }
+        extract_non_stream_content(&value)
+            .ok_or_else(|| AppError::ProviderUnavailable("AI 未返回有效提要内容".to_string()))?
+    };
+
+    let (summary_text, characters_json) = parse_recap_response(&raw_content);
+    if summary_text.trim().is_empty() && characters_json == "[]" {
+        return Err(AppError::ProviderUnavailable(
+            "AI 返回内容为空，未能生成阶段提要".to_string(),
+        ));
+    }
+
+    let db_save = Arc::clone(db);
+    let payload = SaveBookAiRecapPayload {
+        book_id: book_id.to_string(),
+        up_to_chapter_index: target_idx,
+        summary_text,
+        characters_json,
+    };
+    tokio::task::spawn_blocking(move || ai_repo::save_book_ai_recap(&db_save, &payload))
+        .await
+        .map_err(|e| AppError::Internal(format!("保存阶段提要失败：{e}")))?
 }
 
 pub struct StreamChatParams {

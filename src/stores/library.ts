@@ -31,8 +31,12 @@ import type {
   ShelfGroupItem,
   TagItem,
 } from "@/types";
-import { isSupportedBookPath } from "@/utils/format";
 import { toastStore } from "./toast";
+
+export interface ImportPathsOptions {
+  /** 单本导入/匹配完成时，在 Toast 提供「立即阅读」操作按钮 */
+  onOpenBook?: (bookId: string) => void;
+}
 
 export type ShelfGroupFilter =
   | { mode: "all" }
@@ -396,19 +400,26 @@ async function pickAndImportFiles(): Promise<string | null> {
   }
 }
 
-/** 导入指定路径数组，返回第一本成功导入或已存在的书籍 ID（便于单实例直接打开） */
-async function importFromPaths(rawPaths: string[]): Promise<string | null> {
-  const validPaths = Array.from(new Set(rawPaths.filter(isSupportedBookPath)));
-  if (validPaths.length === 0) {
-    if (rawPaths.length > 0) {
-      toastStore.info("仅支持导入 .txt 与 .epub 格式文件");
-    }
+/** 导入指定路径数组（支持文件与文件夹，后端递归展开最多 5 层子目录），返回第一本成功导入或已存在的书籍 ID */
+async function importFromPaths(
+  rawPaths: string[],
+  options?: ImportPathsOptions,
+): Promise<string | null> {
+  const cleanedPaths = Array.from(
+    new Set(rawPaths.map((p) => p.trim()).filter((p) => p.length > 0)),
+  );
+  if (cleanedPaths.length === 0) {
     return null;
   }
 
   state.importing = true;
   try {
-    const results = await importBooks(validPaths);
+    const results = await importBooks(cleanedPaths);
+    if (results.length === 0) {
+      toastStore.info("未发现可导入的 .epub 或 .txt 书籍");
+      return null;
+    }
+
     let importedCount = 0;
     let duplicateCount = 0;
     let failedCount = 0;
@@ -433,22 +444,34 @@ async function importFromPaths(rawPaths: string[]): Promise<string | null> {
     }
 
     if (results.length === 1) {
+      const singleBook = results[0].book;
+      const openAction =
+        options?.onOpenBook && singleBook
+          ? {
+              label: "立即阅读",
+              onClick: () => options.onOpenBook?.(singleBook.id),
+            }
+          : undefined;
+      const toastDuration = openAction ? 4800 : undefined;
+
       if (importedCount === 1) {
-        toastStore.success(`已导入《${results[0].book?.title ?? "书籍"}》`);
+        toastStore.success(`已导入《${singleBook?.title ?? "书籍"}》`, toastDuration, openAction);
       } else if (duplicateCount === 1) {
-        toastStore.info(`《${results[0].book?.title ?? "该书"}》已在书架中`);
+        toastStore.info(`《${singleBook?.title ?? "该书"}》已在书架中`, toastDuration, openAction);
       } else {
         toastStore.error(firstError || "导入失败");
       }
     } else {
       const parts: string[] = [];
-      if (importedCount > 0) parts.push(`导入 ${importedCount} 本`);
+      if (importedCount > 0) parts.push(`新增导入 ${importedCount} 本`);
       if (duplicateCount > 0) parts.push(`跳过重复 ${duplicateCount} 本`);
       if (failedCount > 0) parts.push(`失败 ${failedCount} 本`);
       if (failedCount > 0) {
         toastStore.error(`${parts.join("，")}${firstError ? `（${firstError}）` : ""}`);
-      } else {
+      } else if (importedCount > 0) {
         toastStore.success(parts.join("，"));
+      } else {
+        toastStore.info(parts.join("，"));
       }
     }
 

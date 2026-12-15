@@ -7,7 +7,7 @@
 ## 1. 项目定位与实测基准环境
 
 ### 1.1 产品定位
-- **项目名称**：QuietRead（当前版本：`1.3.0`）
+- **项目名称**：QuietRead（当前版本：`1.4.0`）
 - **目标平台**：Windows 10 / Windows 11（x86_64，WebView2）
 - **核心理念**：参考 **Typora** 与 **Apple Books**，打造安静、克制、高留白、低干扰的轻量级本地小说阅读器，让正文始终处于视觉绝对中心，同时兼顾大体积 TXT（数十 MB、上万章）与标准 EPUB 图文书的流畅阅读。
 - **数据原则**：本地优先、离线可读；个人书库、缓存与 SQLite 数据库仅存于本机应用数据目录，严禁上传或纳入 Git 版本控制（仅应用内更新按需请求 GitHub Releases 公开清单）。
@@ -64,7 +64,7 @@
 ### 2.3 窗口与安全配置（`src-tauri/tauri.conf.json` 要点）
 - 主窗口 `label` 固定为 `"main"`，初始配置：`decorations: false`（自定义极简无边框标题栏）、`shadow: true`（保留 Windows 原生边缘微阴影与窗口吸附）、`resizable: true`、`width: 1120`、`height: 760`、`minWidth: 680`、`minHeight: 480`、`visible: false`（待首帧主题 CSS 与窗口尺寸应用完毕后再由前端/启动钩子显示，避免启动白屏闪烁）。
 - **透明度实现说明**：Tauri 2 核心窗口能力 schema **不提供**内置 `core:window:allow-set-opacity` 权限。整窗不透明度调节（范围 `0.35`～`1.0`）统一由后端自定义 Command `set_window_opacity` 实现：当 `opacity < 0.999` 时为窗口附加 Win32 `WS_EX_LAYERED` 样式位并调用 `SetLayeredWindowAttributes`；当 `opacity >= 0.999` 时**移除 `WS_EX_LAYERED` 样式位**并通知窗口刷新，避免 100% 不透明状态下 DWM 仍有分层合成开销，同时无需启用 `transparent: true`，完整保留 Windows 10/11 原生窗口阴影与 Aero Snap 性能。
-- **安装包目标与更新产物**：`bundle.targets` 锁定为 `["nsis"]`，仅生成 Windows `.exe` 安装包，并开启 `bundle.createUpdaterArtifacts: true` 输出签名校验文件；`plugins.updater.endpoints` 顺序配置双端点（优先 `https://gh-proxy.com/https://github.com/sqdhtdw/QuietRead/releases/latest/download/latest-mirror.json`，失败自动回退官方 `latest.json`；工作流支持通过仓库变量 `vars.UPDATER_MIRROR_PREFIX` 替换镜像前缀），配置 Ed25519 公钥（私钥严禁入库）且 `windows.installMode` 设为 `"passive"`。工作流固定提取 Tag 附注传给 `releaseBody` 并关闭 `generateReleaseNotes`，前端 `UpdateDialog.vue` 剥离 Markdown 标记后纯文本插值渲染。
+- **安装包目标、文件关联与更新产物**：`bundle.targets` 锁定为 `["nsis"]`，仅生成 Windows `.exe` 安装包，在 `bundle.fileAssociations` 配置 `.epub`（`application/epub+zip`）与 `.txt`（`text/plain`）系统文件关联，并开启 `bundle.createUpdaterArtifacts: true` 输出签名校验文件；`plugins.updater.endpoints` 顺序配置双端点（优先 `https://gh-proxy.com/https://github.com/sqdhtdw/QuietRead/releases/latest/download/latest-mirror.json`，失败自动回退官方 `latest.json`；工作流支持通过仓库变量 `vars.UPDATER_MIRROR_PREFIX` 替换镜像前缀），配置 Ed25519 公钥（私钥严禁入库）且 `windows.installMode` 设为 `"passive"`。工作流固定提取 Tag 附注传给 `releaseBody` 并关闭 `generateReleaseNotes`，前端 `UpdateDialog.vue` 剥离 Markdown 标记后纯文本插值渲染。
 - **文件系统隔离**：前端不引入 `tauri-plugin-fs`，所有文件读写、备份导入导出均由 Rust 后端受控完成；定位源文件 `reveal_book_in_explorer` 直接由 Rust 调用 `explorer.exe /select,<path>` 实现。
 - **CSP 策略**：严格限制 `default-src 'self'`，允许 `img-src 'self' data: http://quietread.localhost https://quietread.localhost`、`media-src 'self' blob: data:`（供多引擎 TTS 合成音频 `Blob` URL 播放）与 `style-src 'self' 'unsafe-inline'`（仅用于动态排版 CSS 变量），禁止 `unsafe-eval` 与任何远程外链资源加载。
 
@@ -229,14 +229,17 @@ com.quietread.app/
   - `db_path: PathBuf`
   - `write_conn: Mutex<Connection>`：所有写操作（导入入库、进度保存、书签/标签/净化规则/配置变更）通过 `with_write` / `with_transaction` 串行化，彻底消除多线程写锁冲突。
   - 轻量只读查询通过独立 `read_conn: Mutex<Connection>`（`SQLITE_OPEN_READ_ONLY`）执行；耗时后台任务（全文检索、后台重解析）在 `tokio::task::spawn_blocking` 内按需打开短期只读连接，充分利用 WAL 模式实现**读写并发互不阻塞**。
-- Schema 迁移：基于 `PRAGMA user_version` 在应用启动与备份恢复时于事务内顺序执行增量迁移（当前目标版本 `user_version = 6`：`v2` 为 `books` 表幂等新增 `external_source_key TEXT` 列及非空部分唯一索引 `idx_books_external_source_key`；`v3` 幂等新增 `book_highlights` 表及 `(book_id, chapter_index)` 索引、`daily_reading_stats` 表；`v4` 幂等新增 `book_ai_messages` 表；`v5` 幂等新增 `sync_tombstones` 删除墓碑表，并为 `bookmarks` 增补 `sync_id`/`updated_at`、为 `purify_rules` 增补 `sync_id` 以防跨设备自增主键冲突；`v6` 为 `books` 表幂等新增 `group_name` / `group_updated_at` 及索引 `idx_books_group_name` 支持自定义书架分组与 WebDAV 时间戳防复活同步；并保持 `REQUIRED_TABLES` 为核心 8 表以兼容旧备份导入升级），并幂等写入内置默认净化规则与默认配置。
+- Schema 迁移：基于 `PRAGMA user_version` 在应用启动与备份恢复时于事务内顺序执行增量迁移（当前目标版本 `user_version = 7`：`v2` 为 `books` 表幂等新增 `external_source_key TEXT` 列及非空部分唯一索引 `idx_books_external_source_key`；`v3` 幂等新增 `book_highlights` 表及 `(book_id, chapter_index)` 索引、`daily_reading_stats` 表；`v4` 幂等新增 `book_ai_messages` 表；`v5` 幂等新增 `sync_tombstones` 删除墓碑表，并为 `bookmarks` 增补 `sync_id`/`updated_at`、为 `purify_rules` 增补 `sync_id` 以防跨设备自增主键冲突；`v6` 为 `books` 表幂等新增 `group_name` / `group_updated_at` 及索引 `idx_books_group_name` 支持自定义书架分组与 WebDAV 时间戳防复活同步；`v7` 幂等新增独立阶段提要与角色卡片表 `book_ai_recaps` 并通过外键 `ON DELETE CASCADE` 随删书级联清理；并保持 `REQUIRED_TABLES` 为核心 8 表以兼容旧备份导入自动升级），并幂等写入内置默认净化规则与默认配置。
 
 ### 3.6 系统集成设计
-- **单实例与文件关联打开**：
-  - `tauri-plugin-single-instance` 作为首个插件注册。
-  - 冷启动（`std::env::args_os().skip(1)`）与二次启动回调均复用统一参数提取函数：筛选存在且后缀为 `.txt` / `.epub`（大小写不敏感）的常规文件路径。
-  - 若前端尚未完成挂载，路径暂存于受 `Mutex<Vec<String>>` 保护的 `AppState.pending_open_files`，前端初始化后主动调用 `get_pending_open_files()` 消费并触发导入/打开。
-  - 若实例已在运行，唤醒主窗口（`show` → `unminimize` → `set_focus`），并向 `"main"` 派发 `app://open-files` 事件。
+- **单实例、文件关联打开与目录拖拽展开**：
+  - `tauri-plugin-single-instance` 作为首个插件注册，并在 `tauri.conf.json` 的 `bundle.fileAssociations` 注册 `.epub` 与 `.txt` 系统关联。
+  - 冷启动（`std::env::args_os().skip(1)`）与二次启动回调（透传进程 `cwd`）均复用 `extract_book_paths_with_cwd`：支持相对路径解析、引号剥离与 `file://` URI 转换，筛选存在且后缀为 `.txt` / `.epub`（大小写不敏感）的常规文件路径并去重。
+  - 冷启动路径暂存于受 `Mutex<Vec<String>>` 保护的 `AppState.pending_open_files`，前端挂载后主动消费 `get_pending_open_files()`；二次启动时唤醒聚焦主窗口（`show` → `unminimize` → `set_focus`），压入队列并向 `"main"` 派发 `app://open-files`，前端统一串行消费队列，自动导入或匹配已有书籍记录并直接切换至阅读视图打开。
+  - 窗口内原生拖拽（`getCurrentWebview().onDragDropEvent`）支持 `.epub`、`.txt` 及文件夹：拖拽悬停展示极简 `1px` 虚线框提示（无模糊遮罩）；`import_books` 调用 `engine::expand_import_paths` 自动展开目录（最多递归 5 层子目录，跳过符号链接并去重）批量入库并刷新书架；单本拖入时保持当前视图不强制跳转，弹出附带「立即阅读」操作按钮的极简 Toast。
+- **孤立封面与冗余缓存安全清理**：
+  - `scan_redundant_cache` / `clean_redundant_cache` 仅扫描 `{app_data_dir}/covers/`（比对 `books.cover_path`）、`{app_data_dir}/cache/` 与 `{app_data_dir}/books/`（比对 `books.cache_path`）下未被数据库引用的常规文件，以及残留的 `pre-sync-backup.db.tmp`。
+  - 严格安全守卫：跳过修改时间距今不足 `60` 秒的文件，跳过符号链接并校验 `canonicalize()` 边界；严禁触碰 `quietread.db*`、`pre-sync-backup.db`、`webdav-sync-cache.json`、`fonts/`、`logs/`、`tomato-bridge/` 及任何 `books.source_path` 外部源文件；清理时仅删除目标文件，完整保留 `cache/`、`covers/`、`books/` 等目录结构。设置页「关于与更新」提供扫描明细、确认清理与存储占用自动刷新。
 - **Windows 系统字体枚举**：
   - 在 `spawn_blocking` 中调用 Win32 `GetDC(0)` + `EnumFontFamiliesExW`（`lfCharSet = DEFAULT_CHARSET`）遍历字体家族名 `lfFaceName`，完成后释放 DC。
   - 过滤空名与 `@` 开头的竖排字体，利用 `BTreeSet` 去重；响应中标记推荐阅读字体（从本机**实际存在**的 `LXGW WenKai` / `霞鹜文楷`、`Source Han Serif SC` / `思源宋体`、`Source Han Sans SC` / `思源黑体`、`FangSong` / `仿宋`、`KaiTi` / `楷体`、`SimSun` / `宋体`、`Microsoft YaHei` / `微软雅黑` 等中识别）供前端置顶分组展示。
@@ -277,12 +280,13 @@ com.quietread.app/
      - 顶部极简自定义标题栏（应用名、轻量搜索输入、明暗快捷切换、系统设置弹窗入口、导入按钮、窗口最小化/最大化/关闭）。
      - 标题栏下方为单行极简标签筛选栏（`全部`、`在读`、`未读`、`已读` + 用户自定义标签胶囊，支持右键重命名/删除与 `+` 新建标签），右侧提供排序切换与网格/列表双视图切换。
      - 主体为高留白响应式书架网格 / 列表；EPUB 展示原书封面，TXT 生成素雅纯色纸质封面（仅印书名、作者与低调 `TXT` 标识，**无复杂图案或渐变**）；网格卡片统一 `3 / 4` 封面比例、`align-items: stretch` 与固定 2 行书名占位，底部次要文字与 `2px` 极细阅读进度线水平对齐。
-     - 支持右键上下文菜单（置顶/取消置顶、编辑信息与标签、重新解析目录、净化规则、打开源文件位置、移出书架）与全窗口拖放 `.txt` / `.epub` 导入。
+     - 支持右键上下文菜单（置顶/取消置顶、编辑信息与标签、重新解析目录、净化规则、打开源文件位置、移出书架）与全窗口拖放 `.txt` / `.epub` 文件及文件夹导入（悬停展示极简 `1px` 虚线框提示，无模糊遮罩）。
   2. **阅读视图（ReaderView）**：
      - 进入后正文为绝对中心，默认收起所有功能面板，零常驻侧栏。
      - 顶部极简工具栏采用绝对定位覆盖与沉浸式自动隐藏交互：无抽屉/弹窗打开时，鼠标静止 2 秒或移出顶部 48px 区域后，顶栏仅通过 `opacity` / `transform` 平滑淡出（正文零跳动、禁用 `backdrop-filter`），滚动条同步隐藏（鼠标移近右侧 22px 边缘时临时显现）；鼠标移入顶部 48px 区域或轻点正文中央（排除选字与交互元素）即重新唤出。顶栏包含：返回书架、书名/当前章节名、目录、书签、书内搜索、排版设置、广告净化规则、离线听书、窗口置顶及窗口控制按钮。
-     - 底部极细静默信息条（高 28px，低对比度次要色）：左侧上一章/下一章轻按钮，中间极细 `2px` 全书进度线，右侧章节序号与百分比进度。
-     - 目录（TOC）、书签（支持行内备注编辑与 `Ctrl+Enter` 保存）、书内全文检索、排版面板（滑块 `@input` 纯前端预览、`@change` / 150ms 防抖落库）、净化规则抽屉（支持 `global`/`book` 筛选、增删改启停、内置折叠式正则试运行及“应用到当前书籍”自动重载）均以**按需唤出的轻量抽屉 / 弹出层**呈现，点击外部无模糊浅遮罩或按 `Esc` 立即关闭。
+     - 底部极细静默信息条（高 28px，低对比度次要色）：左侧上一章/下一章轻按钮，中间极细 `2px` 全书进度线，右侧章节序号与百分比进度；阅读区右侧边缘提供 `10px` 宽的微缩进度刻度热区（核心 `1px` 纯色细轨 + `6px` 书签/划线短横线刻度，悬停平直浮标展示章节与摘要、点击直达定位，摸鱼小窗或无书签划线时自动隐藏）。
+     - **摸鱼小窗失焦淡化与等宽伪装**：小窗顶栏内置「失焦自动淡化」与「等宽代码伪装」快捷图标按钮；开启 `miniAutoFade` 后仅在鼠标移出且窗口未聚焦时调用独立临时淡化接口降至 `miniIdleOpacity`（`0.15`～`0.60`），鼠标移入或窗口重新聚焦即刻恢复（不抢焦点），退出小窗或关闭开关立即强制还原透明度；开启 `miniStealthCodeMode` 时切换系统等宽字体、紧凑行距、CSS 计数器低调左侧行号列（不污染选词与复制）与 `// 章节标题` 注释头。
+     - 目录（TOC）、书签（支持行内备注编辑与 `Ctrl+Enter` 保存）、书内全文检索、排版面板（滑块 `@input` 纯前端预览、`@change` / 150ms 防抖落库）、AI 小助手抽屉（支持「对话 / 前情与角色」双模式切换，阶段前情提要与角色卡片独立持久化于 `book_ai_recaps`，支持增量更新、JSON 围栏容错提取与纯文本降级、一键复制）、净化规则抽屉（支持 `global`/`book` 筛选、增删改启停、内置折叠式正则试运行及“应用到当前书籍”自动重载）均以**按需唤出的轻量抽屉 / 弹出层**呈现，点击外部无模糊浅遮罩或按 `Esc` 立即关闭。
      - **多引擎听书（TTS，默认本地离线优先）**：默认使用 WebView2 原生 `window.speechSynthesis`（完整保留系统音色并将 `zh-CN` / `zh-TW` / `zh-HK` 与 `Multilingual` 音色归入优先组）；同时支持在控制栏与设置页切换 **微软在线自然语音（`edge`）** 与 **自定义 OpenAI 兼容接口（`custom`）**（仅路径为空或 `/v1` 时自动补全 `/v1/audio/speech`）。网络引擎通过后端 `tts_synthesize` 合成音频返回前端以 `Blob` URL 播放，朗读第 `i` 段时并发预取第 `i+1` 段，切段/调速/切引擎/停止时取消过期预取并释放对象 URL；遇断网或接口异常弹一次提示并无缝降级回本地离线语音继续朗读，完整兼容逐句高亮跟随、翻页定位、语速 `0.8x`～`2.0x`、自动跨章与睡眠定时。
 
 ### 4.2 内置纸张主题 Token
@@ -649,6 +653,16 @@ CREATE TABLE IF NOT EXISTS sync_tombstones (
 
 CREATE INDEX IF NOT EXISTS idx_sync_tombstones_deleted_at
     ON sync_tombstones (deleted_at);
+
+-- 13. 按书独立持久化的 AI 阶段前情提要与角色卡片表（v7 新增，与普通对话解耦，删书级联清理）
+CREATE TABLE IF NOT EXISTS book_ai_recaps (
+    book_id             TEXT PRIMARY KEY,
+    up_to_chapter_index INTEGER NOT NULL DEFAULT 0,
+    summary_text        TEXT NOT NULL DEFAULT '',
+    characters_json     TEXT NOT NULL DEFAULT '[]',
+    updated_at          INTEGER NOT NULL,
+    FOREIGN KEY (book_id) REFERENCES books(id) ON DELETE CASCADE
+);
 ```
 
 > 注：Schema v5 同时为 `bookmarks` 幂等增补 `sync_id TEXT`（部分唯一索引）与 `updated_at INTEGER`，为 `purify_rules` 幂等增补 `sync_id TEXT`（内置规则采用固定哈希 ID），用于跨设备 WebDAV 同步按稳定 ID 合并而不影响本地自增主键 API。
@@ -677,6 +691,9 @@ CREATE INDEX IF NOT EXISTS idx_sync_tombstones_deleted_at
 | `miniWindowHeight` | `number` | `260` | 摸鱼小窗记忆逻辑高度（px，范围 `160`～`720`，拖拽小窗后 400ms 防抖保存） |
 | `miniWindowOpacity` | `number` | `90` | 摸鱼小窗不透明度（百分比，范围 `30`～`100`） |
 | `miniWindowAlwaysOnTop` | `boolean` | `true` | 进入摸鱼小窗时是否置顶显示 |
+| `miniAutoFade` | `boolean` | `false` | 摸鱼小窗在鼠标移出且窗口失焦时是否自动淡化（`reset_reader_settings` 保留） |
+| `miniIdleOpacity` | `number` | `0.25` | 摸鱼小窗失焦淡化不透明度（范围 `0.15`～`0.60`，`reset_reader_settings` 保留） |
+| `miniStealthCodeMode` | `boolean` | `false` | 摸鱼小窗是否启用等宽字体、左侧行号列与 `//` 注释标题伪装样式（`reset_reader_settings` 保留） |
 | `windowOpacity` | `number` | `1.0` | 主窗口不透明度（范围 `0.35`～`1.0`） |
 | `alwaysOnTop` | `boolean` | `false` | 启动时窗口置顶偏好 |
 | `closeBehavior` | `"exit" \| "tray"` | `"exit"` | 点击关闭按钮行为 |
@@ -755,6 +772,8 @@ pub struct CommandError {
 - `AppSettings` / `AppSettingsPatch`（字段与第 6 节 `app_settings` 默认键一一对应）
 - `SystemFont { family: String, recommended: bool }`
 - `AppInfo { version: String, data_dir: String, db_size_bytes: u64, cache_size_bytes: u64 }`
+- `RedundantCacheScanResult { orphan_cover_count: usize, orphan_cover_bytes: u64, redundant_cache_count: usize, redundant_cache_bytes: u64, total_reclaimable_bytes: u64, skipped_recent_count: usize }`
+- `RedundantCacheCleanResult { removed_cover_count: usize, removed_cache_count: usize, freed_bytes: u64, failed_count: usize }`
 - `BackupSummary { path: String, size_bytes: u64, book_count: i64, bookmark_count: i64, tag_count: i64, rule_count: i64, exported_or_restored_at: i64 }`
 - `WebDavProgressUpdate { book_id, title, chapter_index, scroll_ratio, anchor_snippet }`
 - `WebDavSyncSummary { synced_at, books_matched, books_imported, books_uploaded, progress_updated: Vec<WebDavProgressUpdate>, bookmarks_merged, highlights_merged, ai_messages_merged, rules_merged, stats_merged, groups_updated, remote_not_modified, uploaded_snapshot }`
@@ -941,10 +960,19 @@ pub async fn set_window_opacity(window: WebviewWindow, state: State<'_, AppState
 pub fn set_mini_window_mode(window: WebviewWindow, state: State<'_, AppState>, enabled: bool) -> Result<bool, CommandError>;
 
 #[tauri::command]
+pub fn set_mini_window_fade_state(window: WebviewWindow, state: State<'_, AppState>, faded: bool) -> Result<f64, CommandError>;
+
+#[tauri::command]
 pub async fn set_boss_key(app: AppHandle, state: State<'_, AppState>, enabled: bool, shortcut: String) -> Result<(), CommandError>;
 
 #[tauri::command]
 pub async fn get_app_info(state: State<'_, AppState>) -> Result<AppInfo, CommandError>;
+
+#[tauri::command]
+pub async fn scan_redundant_cache(state: State<'_, AppState>) -> Result<RedundantCacheScanResult, CommandError>;
+
+#[tauri::command]
+pub async fn clean_redundant_cache(state: State<'_, AppState>) -> Result<RedundantCacheCleanResult, CommandError>;
 
 #[tauri::command]
 pub async fn open_data_dir(state: State<'_, AppState>) -> Result<(), CommandError>;
@@ -1007,6 +1035,15 @@ pub fn ai_cancel_stream(state: State<'_, AppState>, request_id: String) -> bool;
 
 #[tauri::command]
 pub async fn test_ai_connection(state: State<'_, AppState>) -> Result<String, CommandError>;
+
+#[tauri::command]
+pub async fn get_book_ai_recap(state: State<'_, AppState>, book_id: String) -> Result<Option<BookAiRecap>, CommandError>;
+
+#[tauri::command]
+pub async fn save_book_ai_recap(state: State<'_, AppState>, payload: SaveBookAiRecapPayload) -> Result<BookAiRecap, CommandError>;
+
+#[tauri::command]
+pub async fn generate_book_ai_recap(state: State<'_, AppState>, request_id: String, book_id: String, current_chapter_index: i64) -> Result<BookAiRecap, CommandError>;
 
 // WebDAV 轻量云同步（commands/webdav.rs）
 #[tauri::command]

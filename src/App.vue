@@ -98,12 +98,45 @@ function backToLibrary() {
   scheduleDebouncedWebDavPush();
 }
 
+let incomingOpenQueue: Promise<void> = Promise.resolve();
+
 async function handleIncomingExternalFiles(paths: string[], openImmediately: boolean) {
   if (paths.length === 0) return;
-  const firstBookId = await libraryStore.importFromPaths(paths);
+  const firstBookId = await libraryStore.importFromPaths(
+    paths,
+    openImmediately
+      ? undefined
+      : {
+          onOpenBook: (bookId) => {
+            void openBookInReader(bookId);
+          },
+        },
+  );
   if (openImmediately && firstBookId) {
     await openBookInReader(firstBookId);
   }
+}
+
+function enqueueExternalOpen(paths: string[]) {
+  if (paths.length === 0) return;
+  incomingOpenQueue = incomingOpenQueue
+    .then(() => handleIncomingExternalFiles(paths, true))
+    .catch(() => {
+      // 忽略单次打开异常，保持后续队列可继续消费
+    });
+}
+
+async function consumePendingOpenFiles(): Promise<boolean> {
+  let pending: string[] = [];
+  try {
+    pending = await getPendingOpenFiles();
+  } catch {
+    return false;
+  }
+  if (pending.length === 0) return false;
+  enqueueExternalOpen(pending);
+  await incomingOpenQueue;
+  return true;
 }
 
 const { isDragging } = useFileDrop((paths) => {
@@ -149,8 +182,8 @@ onMounted(async () => {
 
   try {
     unlisteners.push(
-      await listen<OpenFilesEvent>("app://open-files", (event) => {
-        void handleIncomingExternalFiles(event.payload.paths ?? [], true);
+      await listen<OpenFilesEvent>("app://open-files", () => {
+        void consumePendingOpenFiles();
       }),
     );
     unlisteners.push(
@@ -232,15 +265,9 @@ onMounted(async () => {
     // 忽略非 Tauri 环境
   }
 
-  try {
-    const pending = await getPendingOpenFiles();
-    if (pending.length > 0) {
-      await handleIncomingExternalFiles(pending, true);
-      scheduleSilentStartupWebDavSync();
-      return;
-    }
-  } catch {
-    // 忽略读取待打开队列异常
+  if (await consumePendingOpenFiles()) {
+    scheduleSilentStartupWebDavSync();
+    return;
   }
 
   try {
@@ -275,8 +302,8 @@ onBeforeUnmount(() => {
     <div v-if="isDragging" class="drop-overlay" aria-live="polite">
       <div class="drop-box">
         <Upload :size="24" :stroke-width="1.4" />
-        <p class="drop-title">松开鼠标导入书籍</p>
-        <p class="drop-desc">支持 TXT 与 EPUB 格式</p>
+        <p class="drop-title">松开鼠标导入电子书或文件夹</p>
+        <p class="drop-desc">支持 .epub、.txt 文件及文件夹（自动扫描子目录）</p>
       </div>
     </div>
 
@@ -302,7 +329,7 @@ onBeforeUnmount(() => {
 .drop-box {
   width: 100%;
   height: 100%;
-  border: 1.5px dashed var(--accent);
+  border: 1px dashed var(--accent);
   border-radius: var(--radius-md);
   background-color: var(--bg-elevated);
   opacity: 0.96;

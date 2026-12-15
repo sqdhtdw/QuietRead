@@ -431,6 +431,37 @@ pub struct BookAiMessage {
     pub created_at: i64,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct BookAiCharacter {
+    pub name: String,
+    #[serde(default)]
+    pub role: String,
+    #[serde(default)]
+    pub relations: String,
+    #[serde(default)]
+    pub status: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct BookAiRecap {
+    pub book_id: String,
+    pub up_to_chapter_index: i64,
+    pub summary_text: String,
+    pub characters_json: String,
+    pub updated_at: i64,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SaveBookAiRecapPayload {
+    pub book_id: String,
+    pub up_to_chapter_index: i64,
+    pub summary_text: String,
+    pub characters_json: String,
+}
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AiHistoryMessage {
@@ -490,6 +521,9 @@ pub struct AppSettings {
     pub mini_window_height: i64,
     pub mini_window_opacity: i64,
     pub mini_window_always_on_top: bool,
+    pub mini_auto_fade: bool,
+    pub mini_idle_opacity: f64,
+    pub mini_stealth_code_mode: bool,
     pub window_opacity: f64,
     pub always_on_top: bool,
     pub close_behavior: String,
@@ -551,6 +585,9 @@ impl Default for AppSettings {
             mini_window_height: 260,
             mini_window_opacity: 90,
             mini_window_always_on_top: true,
+            mini_auto_fade: false,
+            mini_idle_opacity: 0.25,
+            mini_stealth_code_mode: false,
             window_opacity: 1.0,
             always_on_top: false,
             close_behavior: "exit".to_string(),
@@ -614,6 +651,9 @@ pub struct AppSettingsPatch {
     pub mini_window_height: Option<i64>,
     pub mini_window_opacity: Option<i64>,
     pub mini_window_always_on_top: Option<bool>,
+    pub mini_auto_fade: Option<bool>,
+    pub mini_idle_opacity: Option<f64>,
+    pub mini_stealth_code_mode: Option<bool>,
     pub window_opacity: Option<f64>,
     pub always_on_top: Option<bool>,
     pub close_behavior: Option<String>,
@@ -666,6 +706,26 @@ pub struct AppInfo {
     pub data_dir: String,
     pub db_size_bytes: u64,
     pub cache_size_bytes: u64,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct RedundantCacheScanResult {
+    pub orphan_cover_count: usize,
+    pub orphan_cover_bytes: u64,
+    pub redundant_cache_count: usize,
+    pub redundant_cache_bytes: u64,
+    pub total_reclaimable_bytes: u64,
+    pub skipped_recent_count: usize,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct RedundantCacheCleanResult {
+    pub removed_cover_count: usize,
+    pub removed_cache_count: usize,
+    pub freed_bytes: u64,
+    pub failed_count: usize,
 }
 
 #[derive(Debug, Clone, Serialize)]

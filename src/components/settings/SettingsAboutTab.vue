@@ -1,11 +1,16 @@
 <script setup lang="ts">
-import { onMounted, ref } from "vue";
-import { Copy, FolderOpen, RefreshCw } from "lucide-vue-next";
+import { computed, onMounted, ref } from "vue";
+import { Copy, FolderOpen, RefreshCw, ScanSearch, Trash2 } from "lucide-vue-next";
 import { formatApiError } from "@/api/client";
-import { getAppInfo, openDataDir } from "@/api/system";
+import {
+  cleanRedundantCache,
+  getAppInfo,
+  openDataDir,
+  scanRedundantCache,
+} from "@/api/system";
 import { toastStore } from "@/stores/toast";
 import { updaterStore } from "@/stores/updater";
-import type { AppInfo } from "@/types";
+import type { AppInfo, RedundantCacheScanResult } from "@/types";
 import { formatFileSize } from "@/utils/format";
 
 const SHORTCUT_ITEMS: { keys: string; desc: string }[] = [
@@ -25,6 +30,15 @@ const SHORTCUT_ITEMS: { keys: string; desc: string }[] = [
 const u = updaterStore.state;
 const appInfo = ref<AppInfo | null>(null);
 const infoLoading = ref(false);
+const scanningCache = ref(false);
+const cleaningCache = ref(false);
+const scanResult = ref<RedundantCacheScanResult | null>(null);
+const cacheNotice = ref("");
+
+const redundantTotalCount = computed(() => {
+  if (!scanResult.value) return 0;
+  return scanResult.value.orphanCoverCount + scanResult.value.redundantCacheCount;
+});
 
 async function loadInfo() {
   infoLoading.value = true;
@@ -35,6 +49,63 @@ async function loadInfo() {
   } finally {
     infoLoading.value = false;
   }
+}
+
+async function handleScanCache() {
+  if (scanningCache.value || cleaningCache.value) return;
+  scanningCache.value = true;
+  cacheNotice.value = "";
+  try {
+    const res = await scanRedundantCache();
+    const total = res.orphanCoverCount + res.redundantCacheCount;
+    if (total === 0) {
+      scanResult.value = null;
+      cacheNotice.value =
+        res.skippedRecentCount > 0
+          ? `未发现可清理的孤立封面或冗余缓存（已保护 ${res.skippedRecentCount} 个 1 分钟内修改的文件）`
+          : "当前目录整洁，未发现孤立封面或冗余缓存";
+    } else {
+      scanResult.value = res;
+    }
+  } catch (err) {
+    toastStore.error(formatApiError(err, "扫描冗余缓存失败"));
+  } finally {
+    scanningCache.value = false;
+  }
+}
+
+async function handleCleanCache() {
+  if (cleaningCache.value || scanningCache.value) return;
+  cleaningCache.value = true;
+  try {
+    const res = await cleanRedundantCache();
+    const removedTotal = res.removedCoverCount + res.removedCacheCount;
+    scanResult.value = null;
+    await loadInfo();
+
+    if (removedTotal > 0) {
+      const parts: string[] = [];
+      if (res.removedCoverCount > 0) parts.push(`孤立封面 ${res.removedCoverCount} 个`);
+      if (res.removedCacheCount > 0) parts.push(`冗余缓存 ${res.removedCacheCount} 个`);
+      const summary = `已清理${parts.join("、")}，释放 ${formatFileSize(res.freedBytes)}`;
+      cacheNotice.value =
+        res.failedCount > 0 ? `${summary}（${res.failedCount} 个文件暂被占用未删除）` : summary;
+      toastStore.success(summary);
+    } else if (res.failedCount > 0) {
+      cacheNotice.value = `有 ${res.failedCount} 个文件暂被占用，未能清理`;
+      toastStore.error(cacheNotice.value);
+    } else {
+      cacheNotice.value = "未发现需要清理的冗余文件";
+    }
+  } catch (err) {
+    toastStore.error(formatApiError(err, "清理冗余缓存失败"));
+  } finally {
+    cleaningCache.value = false;
+  }
+}
+
+function dismissScanResult() {
+  scanResult.value = null;
 }
 
 async function copyDataDir() {
@@ -95,9 +166,65 @@ defineExpose({ reloadInfo: loadInfo });
           <span class="info-val">{{ formatFileSize(appInfo.dbSizeBytes) }}</span>
         </div>
         <div class="info-row">
-          <span class="info-key">缓存与封面</span>
-          <span class="info-val">{{ formatFileSize(appInfo.cacheSizeBytes) }}</span>
+          <div class="version-inline">
+            <span class="info-key">缓存与封面</span>
+            <span class="info-val">{{ formatFileSize(appInfo.cacheSizeBytes) }}</span>
+          </div>
+          <button
+            type="button"
+            class="btn check-update-btn"
+            :disabled="scanningCache || cleaningCache"
+            @click="void handleScanCache()"
+          >
+            <ScanSearch :size="13" :stroke-width="1.6" />
+            <span>{{ scanningCache ? "扫描中…" : "扫描冗余缓存" }}</span>
+          </button>
         </div>
+        <div v-if="scanResult && redundantTotalCount > 0" class="cache-clean-box">
+          <div class="cache-clean-grid">
+            <div class="cache-clean-row">
+              <span class="cache-clean-label">孤立封面</span>
+              <span class="cache-clean-val">
+                {{ scanResult.orphanCoverCount }} 个 · {{ formatFileSize(scanResult.orphanCoverBytes) }}
+              </span>
+            </div>
+            <div class="cache-clean-row">
+              <span class="cache-clean-label">冗余缓存</span>
+              <span class="cache-clean-val">
+                {{ scanResult.redundantCacheCount }} 个 · {{ formatFileSize(scanResult.redundantCacheBytes) }}
+              </span>
+            </div>
+            <div class="cache-clean-row is-total">
+              <span class="cache-clean-label">预计可释放</span>
+              <span class="cache-clean-val">{{ formatFileSize(scanResult.totalReclaimableBytes) }}</span>
+            </div>
+          </div>
+          <p v-if="scanResult.skippedRecentCount > 0" class="cache-clean-hint">
+            已自动跳过 {{ scanResult.skippedRecentCount }} 个 1 分钟内修改的文件，不触碰数据库与外部源文件。
+          </p>
+          <div class="cache-clean-actions">
+            <button
+              type="button"
+              class="btn check-update-btn"
+              :disabled="cleaningCache"
+              @click="dismissScanResult"
+            >
+              取消
+            </button>
+            <button
+              type="button"
+              class="btn btn-danger check-update-btn"
+              :disabled="cleaningCache"
+              @click="void handleCleanCache()"
+            >
+              <Trash2 :size="13" :stroke-width="1.6" />
+              <span>{{ cleaningCache ? "清理中…" : "确认清理" }}</span>
+            </button>
+          </div>
+        </div>
+        <p v-else-if="cacheNotice" class="update-notice">
+          {{ cacheNotice }}
+        </p>
         <div class="info-path-row">
           <span class="info-key">应用数据目录</span>
           <div class="path-picker-row">
@@ -140,6 +267,60 @@ defineExpose({ reloadInfo: loadInfo });
 </template>
 
 <style scoped>
+.cache-clean-box {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  background-color: var(--bg-page);
+}
+
+.cache-clean-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.cache-clean-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: 12px;
+}
+
+.cache-clean-row.is-total {
+  padding-top: 5px;
+  border-top: 1px solid var(--border-subtle);
+  font-weight: 500;
+}
+
+.cache-clean-label {
+  color: var(--text-secondary);
+}
+
+.cache-clean-val {
+  color: var(--text-primary);
+  font-variant-numeric: tabular-nums;
+}
+
+.cache-clean-hint {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--text-muted);
+}
+
+.cache-clean-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  padding-top: 2px;
+}
+
 .shortcut-list {
   display: flex;
   flex-direction: column;

@@ -1,14 +1,15 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { Maximize2 } from "lucide-vue-next";
+import { Code2, Eye, EyeOff, Maximize2 } from "lucide-vue-next";
 import { formatApiError } from "@/api/client";
 import { applyPurifyRulesToBook, savePurifyRule } from "@/api/purify";
-import { setMiniWindowMode } from "@/api/system";
+import { setMiniWindowFadeState, setMiniWindowMode } from "@/api/system";
 import AppearanceDrawer from "@/components/reader/AppearanceDrawer.vue";
 import AutoReadBar from "@/components/reader/AutoReadBar.vue";
 import AiAssistantDrawer from "@/components/reader/AiAssistantDrawer.vue";
 import BookmarkDrawer from "@/components/reader/BookmarkDrawer.vue";
+import EdgeProgressRail from "@/components/reader/EdgeProgressRail.vue";
 import ImageLightbox from "@/components/reader/ImageLightbox.vue";
 import ReaderCanvas, { type PageStatePayload } from "@/components/reader/ReaderCanvas.vue";
 import ReaderStatusBar from "@/components/reader/ReaderStatusBar.vue";
@@ -64,7 +65,11 @@ const topBarRevealed = ref(true);
 const scrollbarRevealed = ref(false);
 const miniMode = ref(false);
 const miniBarRevealed = ref(false);
+const miniPointerInside = ref(true);
+const miniWindowFocused = ref(typeof document !== "undefined" ? document.hasFocus() : true);
 let miniToggleBusy = false;
+let miniFadeTimer: number | null = null;
+let lastAppliedMiniFade: boolean | null = null;
 let pointerInTopZone = false;
 let pointerInMiniTop = false;
 let pointerInScrollbarZone = false;
@@ -184,6 +189,61 @@ function clearMiniBarTimer() {
   }
 }
 
+function clearMiniFadeTimer() {
+  if (miniFadeTimer !== null) {
+    window.clearTimeout(miniFadeTimer);
+    miniFadeTimer = null;
+  }
+}
+
+function applyMiniFadeImmediate(faded: boolean) {
+  clearMiniFadeTimer();
+  if (lastAppliedMiniFade === faded) return;
+  lastAppliedMiniFade = faded;
+  void setMiniWindowFadeState(faded).catch(() => {
+    // 忽略非 Tauri 环境或切换期异常
+  });
+}
+
+function syncMiniFadeState(immediate = false) {
+  if (!miniMode.value) {
+    clearMiniFadeTimer();
+    lastAppliedMiniFade = null;
+    return;
+  }
+  const shouldFade =
+    s.data.miniAutoFade && !miniPointerInside.value && !miniWindowFocused.value;
+  if (!shouldFade) {
+    // 鼠标移入、窗口聚焦或关闭自动淡化开关时即刻恢复，不抢系统焦点
+    applyMiniFadeImmediate(false);
+    return;
+  }
+  if (immediate) {
+    applyMiniFadeImmediate(true);
+    return;
+  }
+  if (lastAppliedMiniFade === true || miniFadeTimer !== null) return;
+  miniFadeTimer = window.setTimeout(() => {
+    miniFadeTimer = null;
+    if (
+      miniMode.value &&
+      s.data.miniAutoFade &&
+      !miniPointerInside.value &&
+      !miniWindowFocused.value
+    ) {
+      applyMiniFadeImmediate(true);
+    }
+  }, 60);
+}
+
+function toggleMiniAutoFade() {
+  void settingsStore.patch({ miniAutoFade: !s.data.miniAutoFade });
+}
+
+function toggleMiniStealthCode() {
+  void settingsStore.patch({ miniStealthCodeMode: !s.data.miniStealthCodeMode });
+}
+
 function scheduleHideMiniBar(delayMs = LEAVE_TOP_HIDE_MS) {
   clearMiniBarTimer();
   if (pointerInMiniTop) return;
@@ -213,7 +273,16 @@ async function handleToggleMiniWindow(explicit?: boolean) {
     miniMode.value = applied;
     pointerInMiniTop = false;
     clearMiniBarTimer();
+    clearMiniFadeTimer();
     miniBarRevealed.value = false;
+    if (applied) {
+      miniWindowFocused.value = typeof document !== "undefined" ? document.hasFocus() : true;
+      miniPointerInside.value = true;
+      lastAppliedMiniFade = false;
+      syncMiniFadeState(true);
+    } else {
+      lastAppliedMiniFade = null;
+    }
   } catch (err) {
     toastStore.error(formatApiError(err, "切换小窗模式失败"));
   } finally {
@@ -310,6 +379,13 @@ function handlePointerMove(event: MouseEvent) {
     return;
   }
 
+  if (!miniPointerInside.value) {
+    miniPointerInside.value = true;
+    if (miniMode.value) {
+      syncMiniFadeState(true);
+    }
+  }
+
   if (miniMode.value) {
     const inMiniTop = event.clientY <= MINI_TOP_TRIGGER_HEIGHT;
     if (inMiniTop) {
@@ -361,14 +437,25 @@ function handlePointerMove(event: MouseEvent) {
   }
 }
 
+function handleDocumentMouseEnter() {
+  miniPointerInside.value = true;
+  if (miniMode.value) {
+    syncMiniFadeState(true);
+  }
+}
+
 function handleDocumentMouseLeave() {
   pointerInTopZone = false;
   pointerInMiniTop = false;
   pointerInScrollbarZone = false;
+  miniPointerInside.value = false;
   clearHideTimer();
   clearMiniBarTimer();
   clearScrollbarTimer();
   miniBarRevealed.value = false;
+  if (miniMode.value) {
+    syncMiniFadeState(false);
+  }
   if (!chromePinnedOpen.value) {
     topBarRevealed.value = false;
     scrollbarRevealed.value = false;
@@ -404,6 +491,13 @@ watch(chromePinnedOpen, (pinned) => {
     scheduleHideTopBar(IDLE_HIDE_MS);
   }
 });
+
+watch(
+  () => s.data.miniAutoFade,
+  () => {
+    syncMiniFadeState(true);
+  },
+);
 
 let autoSpeakNextChapter = false;
 let ttsResumeRafId: number | null = null;
@@ -996,6 +1090,8 @@ async function handleBack() {
   await readerStore.persistProgress(snap.scrollRatio, snap.anchorSnippet);
   await readingTracker.flush();
   if (miniMode.value) {
+    clearMiniFadeTimer();
+    lastAppliedMiniFade = null;
     try {
       await setMiniWindowMode(false);
     } catch {
@@ -1006,7 +1102,18 @@ async function handleBack() {
   emit("back");
 }
 
+function handleWindowFocus() {
+  miniWindowFocused.value = true;
+  if (miniMode.value) {
+    syncMiniFadeState(true);
+  }
+}
+
 function handleWindowBlur() {
+  miniWindowFocused.value = false;
+  if (miniMode.value) {
+    syncMiniFadeState(false);
+  }
   flushActiveProgress();
   flushAutoReadPatch();
 }
@@ -1084,8 +1191,10 @@ useReaderShortcuts({
 
 onMounted(() => {
   window.addEventListener("mousemove", handlePointerMove, { passive: true });
+  document.documentElement.addEventListener("mouseenter", handleDocumentMouseEnter);
   document.documentElement.addEventListener("mouseleave", handleDocumentMouseLeave);
   document.addEventListener("visibilitychange", handleVisibilityChange);
+  window.addEventListener("focus", handleWindowFocus);
   window.addEventListener("blur", handleWindowBlur);
   window.addEventListener("beforeunload", handleWindowBlur);
   scheduleHideTopBar(IDLE_HIDE_MS);
@@ -1096,11 +1205,14 @@ onBeforeUnmount(() => {
   flushAutoReadPatch();
   clearHideTimer();
   clearMiniBarTimer();
+  clearMiniFadeTimer();
   clearScrollbarTimer();
   cancelTtsResumeRaf();
   window.removeEventListener("mousemove", handlePointerMove);
+  document.documentElement.removeEventListener("mouseenter", handleDocumentMouseEnter);
   document.documentElement.removeEventListener("mouseleave", handleDocumentMouseLeave);
   document.removeEventListener("visibilitychange", handleVisibilityChange);
+  window.removeEventListener("focus", handleWindowFocus);
   window.removeEventListener("blur", handleWindowBlur);
   window.removeEventListener("beforeunload", handleWindowBlur);
   flushActiveProgress();
@@ -1120,16 +1232,39 @@ onBeforeUnmount(() => {
       <span class="mini-topbar-title text-ellipsis" data-tauri-drag-region>
         {{ currentChapterTitle || r.book?.summary.title || "QuietRead" }}
       </span>
-      <button
-        type="button"
-        class="mini-restore-btn"
-        title="还原窗口 (Alt+M)"
-        aria-label="还原窗口"
-        @click="void handleToggleMiniWindow(false)"
-      >
-        <Maximize2 :size="11.5" :stroke-width="1.6" />
-        <span>还原</span>
-      </button>
+      <div class="mini-topbar-actions">
+        <button
+          type="button"
+          class="mini-icon-btn"
+          :class="{ 'is-active': s.data.miniAutoFade }"
+          :title="s.data.miniAutoFade ? '关闭失焦自动淡化' : '开启失焦自动淡化'"
+          :aria-label="s.data.miniAutoFade ? '关闭失焦自动淡化' : '开启失焦自动淡化'"
+          @click="toggleMiniAutoFade"
+        >
+          <EyeOff v-if="s.data.miniAutoFade" :size="11.5" :stroke-width="1.6" />
+          <Eye v-else :size="11.5" :stroke-width="1.6" />
+        </button>
+        <button
+          type="button"
+          class="mini-icon-btn"
+          :class="{ 'is-active': s.data.miniStealthCodeMode }"
+          :title="s.data.miniStealthCodeMode ? '关闭等宽代码伪装' : '开启等宽代码伪装'"
+          :aria-label="s.data.miniStealthCodeMode ? '关闭等宽代码伪装' : '开启等宽代码伪装'"
+          @click="toggleMiniStealthCode"
+        >
+          <Code2 :size="11.5" :stroke-width="1.6" />
+        </button>
+        <button
+          type="button"
+          class="mini-restore-btn"
+          title="还原窗口 (Alt+M)"
+          aria-label="还原窗口"
+          @click="void handleToggleMiniWindow(false)"
+        >
+          <Maximize2 :size="11.5" :stroke-width="1.6" />
+          <span>还原</span>
+        </button>
+      </div>
     </div>
 
     <div v-else class="reader-topbar-wrap" :class="{ 'is-hidden': !isTopBarVisible }">
@@ -1166,6 +1301,7 @@ onBeforeUnmount(() => {
       :scrollbar-hidden="isScrollbarHidden"
       :top-bar-visible="isTopBarVisible"
       :mini-mode="miniMode"
+      :stealth-code-mode="s.data.miniStealthCodeMode"
       :wheel-switch-disabled="wheelSwitchDisabled"
       @mounted="handleCanvasMounted"
       @unmounted="handleCanvasUnmounted"
@@ -1210,6 +1346,16 @@ onBeforeUnmount(() => {
         />
       </template>
     </ReaderCanvas>
+
+    <EdgeProgressRail
+      :bookmarks="r.bookmarks"
+      :highlights="r.highlights"
+      :chapters="r.chapters"
+      :total-chapters="totalChapters"
+      :visible="!miniMode && Boolean(r.chapter)"
+      @jump-bookmark="handleJumpBookmark"
+      @jump-highlight="handleJumpHighlight"
+    />
 
     <SelectionToolbar
       :selection="selectionAnchor"
@@ -1431,6 +1577,39 @@ onBeforeUnmount(() => {
 .mini-topbar-title {
   flex: 1;
   min-width: 0;
+}
+
+.mini-topbar-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.mini-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 3px;
+  background-color: var(--bg-page);
+  color: var(--text-secondary);
+  transition: background-color var(--transition-fast), border-color var(--transition-fast),
+    color var(--transition-fast);
+}
+
+.mini-icon-btn:hover {
+  background-color: var(--bg-hover);
+  border-color: var(--border-strong);
+  color: var(--text-primary);
+}
+
+.mini-icon-btn.is-active {
+  background-color: var(--bg-active);
+  border-color: var(--accent);
+  color: var(--text-primary);
 }
 
 .mini-restore-btn {

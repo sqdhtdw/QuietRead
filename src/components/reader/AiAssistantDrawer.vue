@@ -5,10 +5,13 @@ import {
   ChevronDown,
   ChevronRight,
   Copy,
+  MessageSquare,
+  RefreshCw,
   SendHorizontal,
   Settings,
   Square,
   Trash2,
+  Users,
   X,
 } from "lucide-vue-next";
 import {
@@ -16,6 +19,8 @@ import {
   AI_HISTORY_LIMIT,
   cancelAiChatStream,
   clearBookAiMessages,
+  generateBookAiRecap,
+  getBookAiRecap,
   isAiConfigured,
   listBookAiMessages,
   startAiChatStream,
@@ -29,10 +34,14 @@ import type {
   AiStreamChunkEvent,
   AiStreamDoneEvent,
   AiStreamErrorEvent,
+  BookAiCharacter,
   BookAiMessage,
+  BookAiRecap,
   ChapterMeta,
 } from "@/types";
+import { formatDateTime } from "@/utils/format";
 
+type DrawerTab = "chat" | "recap";
 type ContextMode = "chapter" | "quote";
 
 const QUICK_PROMPTS: { label: string; prompt: string; preferChapter: boolean }[] = [
@@ -57,6 +66,7 @@ const emit = defineEmits<{
 }>();
 
 const s = settingsStore.state;
+const drawerTab = ref<DrawerTab>("chat");
 const messages = ref<BookAiMessage[]>([]);
 const loadingHistory = ref(false);
 const loadedBookId = ref<string | null>(null);
@@ -73,10 +83,19 @@ const streamingChapterIndex = ref(0);
 const streamError = ref<string | null>(null);
 const showQuoteFull = ref(false);
 
+// 阶段前情提要与角色卡片状态（与普通对话历史解耦持久化）
+const recap = ref<BookAiRecap | null>(null);
+const recapLoading = ref(false);
+const recapLoadedBookId = ref<string | null>(null);
+const recapGenerating = ref(false);
+const recapRequestId = ref<string | null>(null);
+const recapError = ref<string | null>(null);
+
 const listRef = ref<HTMLElement | null>(null);
 const inputRef = ref<HTMLTextAreaElement | null>(null);
 const unlisteners: UnlistenFn[] = [];
 let loadSeq = 0;
+let recapLoadSeq = 0;
 let reqSeq = 0;
 
 const configState = computed(() =>
@@ -97,6 +116,30 @@ const canSend = computed(
     configState.value.ready &&
     !streaming.value &&
     inputDraft.value.trim().length > 0,
+);
+
+const parsedCharacters = computed<BookAiCharacter[]>(() => {
+  const raw = recap.value?.charactersJson?.trim();
+  if (!raw) return [];
+  try {
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === "object"))
+      .map((item) => ({
+        name: typeof item.name === "string" ? item.name.trim() : "",
+        role: typeof item.role === "string" ? item.role.trim() : "",
+        relations: typeof item.relations === "string" ? item.relations.trim() : "",
+        status: typeof item.status === "string" ? item.status.trim() : "",
+      }))
+      .filter((item) => item.name.length > 0);
+  } catch {
+    return [];
+  }
+});
+
+const recapNeedsUpdate = computed(
+  () => Boolean(recap.value && props.chapterIndex > recap.value.upToChapterIndex),
 );
 
 function chapterLabel(index: number): string {
@@ -135,10 +178,128 @@ function cancelActiveIfAny() {
   }
 }
 
+function cancelRecapIfAny() {
+  const reqId = recapRequestId.value;
+  if (reqId) {
+    void cancelAiChatStream(reqId);
+  }
+}
+
 function resetStreamUi() {
   streaming.value = false;
   activeRequestId.value = null;
   streamingContent.value = "";
+}
+
+async function loadRecap(bookId: string | null) {
+  recapError.value = null;
+  if (!bookId) {
+    recap.value = null;
+    recapLoadedBookId.value = null;
+    return;
+  }
+  const seq = ++recapLoadSeq;
+  recapLoading.value = true;
+  try {
+    const data = await getBookAiRecap(bookId);
+    if (seq !== recapLoadSeq || props.bookId !== bookId) return;
+    recap.value = data;
+    recapLoadedBookId.value = bookId;
+  } catch (err) {
+    if (seq !== recapLoadSeq) return;
+    toastStore.error(formatApiError(err, "读取阶段前情提要失败"));
+  } finally {
+    if (seq === recapLoadSeq) {
+      recapLoading.value = false;
+    }
+  }
+}
+
+async function handleGenerateRecap() {
+  const bookId = props.bookId;
+  if (!bookId || recapGenerating.value) return;
+  if (!configState.value.ready) {
+    toastStore.info(configState.value.reason);
+    return;
+  }
+
+  const requestId = `recap-${Date.now()}-${++reqSeq}`;
+  recapError.value = null;
+  recapGenerating.value = true;
+  recapRequestId.value = requestId;
+
+  try {
+    const saved = await generateBookAiRecap({
+      requestId,
+      bookId,
+      currentChapterIndex: props.chapterIndex,
+    });
+    if (props.bookId === bookId && recapRequestId.value === requestId) {
+      recap.value = saved;
+      recapLoadedBookId.value = bookId;
+      toastStore.success(`已更新至 ${chapterLabel(saved.upToChapterIndex)}`);
+    }
+  } catch (err) {
+    if (recapRequestId.value === requestId) {
+      const msg = formatApiError(err, "生成阶段前情提要失败");
+      if (!msg.includes("已取消")) {
+        recapError.value = msg;
+        toastStore.error(msg);
+      }
+    }
+  } finally {
+    if (recapRequestId.value === requestId) {
+      recapGenerating.value = false;
+      recapRequestId.value = null;
+    }
+  }
+}
+
+function handleStopRecap() {
+  cancelRecapIfAny();
+}
+
+function formatRecapPlainText(includeSummary: boolean, includeCharacters: boolean): string {
+  if (!recap.value) return "";
+  const sections: string[] = [];
+  if (includeSummary && recap.value.summaryText.trim()) {
+    sections.push(
+      `【阶段前情提要（截至 ${chapterLabel(recap.value.upToChapterIndex)}）】\n${recap.value.summaryText.trim()}`,
+    );
+  }
+  if (includeCharacters && parsedCharacters.value.length > 0) {
+    const lines = parsedCharacters.value.map((c) => {
+      const parts = [c.name];
+      if (c.role) parts.push(`身份/立场：${c.role}`);
+      if (c.relations) parts.push(`关键关联：${c.relations}`);
+      if (c.status) parts.push(`当前状态：${c.status}`);
+      return `- ${parts.join("｜")}`;
+    });
+    sections.push(`【核心人物卡片】\n${lines.join("\n")}`);
+  }
+  return sections.join("\n\n");
+}
+
+async function handleCopyRecap(mode: "all" | "summary" | "characters") {
+  const text =
+    mode === "summary"
+      ? formatRecapPlainText(true, false)
+      : mode === "characters"
+        ? formatRecapPlainText(false, true)
+        : formatRecapPlainText(true, true);
+  if (!text) return;
+  try {
+    await navigator.clipboard.writeText(text);
+    toastStore.info(
+      mode === "summary"
+        ? "已复制阶段提要"
+        : mode === "characters"
+          ? "已复制角色卡片"
+          : "已复制提要与角色卡",
+    );
+  } catch {
+    toastStore.error("复制失败，请手动选中文本复制");
+  }
 }
 
 async function loadHistory(bookId: string | null) {
@@ -285,12 +446,17 @@ watch(
   (nextId, prevId) => {
     if (prevId && nextId !== prevId) {
       cancelActiveIfAny();
+      cancelRecapIfAny();
       resetStreamUi();
+      recapGenerating.value = false;
+      recapRequestId.value = null;
+      recapError.value = null;
       quoteDraft.value = "";
       inputDraft.value = "";
       showQuoteFull.value = false;
     }
     void loadHistory(nextId);
+    void loadRecap(nextId);
   },
   { immediate: true },
 );
@@ -302,10 +468,13 @@ watch(
     if (isOpen) {
       if (props.bookId && loadedBookId.value !== props.bookId && !loadingHistory.value) {
         void loadHistory(props.bookId);
-      } else {
+      } else if (drawerTab.value === "chat") {
         scrollToBottom();
       }
-      if (configState.value.ready) {
+      if (props.bookId && recapLoadedBookId.value !== props.bookId && !recapLoading.value) {
+        void loadRecap(props.bookId);
+      }
+      if (configState.value.ready && drawerTab.value === "chat") {
         void nextTick(() => inputRef.value?.focus());
       }
     }
@@ -318,6 +487,7 @@ watch(
     if (token <= 0) return;
     const trimmed = props.pendingQuote.trim();
     if (!trimmed) return;
+    drawerTab.value = "chat";
     quoteDraft.value = trimmed;
     showQuoteFull.value = false;
     contextMode.value = "quote";
@@ -368,6 +538,7 @@ onMounted(async () => {
 
 onBeforeUnmount(() => {
   cancelActiveIfAny();
+  cancelRecapIfAny();
   while (unlisteners.length > 0) {
     unlisteners.pop()?.();
   }
@@ -377,7 +548,7 @@ onBeforeUnmount(() => {
 <template>
   <DrawerShell :open="open" title="AI 小助手" side="right" :width="384" @close="emit('close')">
     <template #header-extra>
-      <template v-if="configState.ready && messages.length > 0">
+      <template v-if="configState.ready && drawerTab === 'chat' && messages.length > 0">
         <div v-if="confirmClear" class="clear-confirm">
           <button
             type="button"
@@ -434,9 +605,36 @@ onBeforeUnmount(() => {
       </div>
     </div>
 
-    <!-- 已配置对话态 -->
+    <!-- 已配置态：对话 / 前情与角色双模式 -->
     <div v-else class="ai-shell">
-      <div class="ai-toolbar">
+      <nav class="mode-tabs" role="tablist" aria-label="AI 助手模式">
+        <button
+          type="button"
+          role="tab"
+          class="mode-tab"
+          :class="{ 'is-active': drawerTab === 'chat' }"
+          :aria-selected="drawerTab === 'chat'"
+          @click="drawerTab = 'chat'"
+        >
+          <MessageSquare :size="13" :stroke-width="1.6" />
+          <span>对话</span>
+        </button>
+        <button
+          type="button"
+          role="tab"
+          class="mode-tab"
+          :class="{ 'is-active': drawerTab === 'recap' }"
+          :aria-selected="drawerTab === 'recap'"
+          @click="drawerTab = 'recap'"
+        >
+          <Users :size="13" :stroke-width="1.6" />
+          <span>前情与角色</span>
+        </button>
+      </nav>
+
+      <!-- 模式一：流式阅读对话 -->
+      <template v-if="drawerTab === 'chat'">
+        <div class="ai-toolbar">
         <div class="quick-row">
           <button
             v-for="item in QUICK_PROMPTS"
@@ -599,6 +797,133 @@ onBeforeUnmount(() => {
           </button>
         </div>
       </footer>
+      </template>
+
+      <!-- 模式二：阶段前情提要与角色卡片（独立持久化） -->
+      <div v-else class="recap-pane">
+        <div class="recap-toolbar">
+          <div class="recap-status">
+            <template v-if="recap">
+              <span class="recap-progress text-ellipsis" :title="chapterLabel(recap.upToChapterIndex)">
+                已覆盖至：{{ chapterLabel(recap.upToChapterIndex) }}
+              </span>
+              <span class="recap-time">更新于 {{ formatDateTime(recap.updatedAt) }}</span>
+              <p v-if="recapNeedsUpdate" class="recap-delta-hint">
+                当前读至 {{ chapterLabel(chapterIndex) }}，可增量更新提要。
+              </p>
+            </template>
+            <p v-else class="recap-delta-hint">
+              整合截至当前章的正文，梳理阶段剧情与出场角色，绝不剧透后续，且与对话记录独立保存。
+            </p>
+          </div>
+
+          <div class="recap-actions">
+            <button
+              v-if="recapGenerating"
+              type="button"
+              class="btn recap-action-btn"
+              @click="handleStopRecap"
+            >
+              <Square :size="12" :stroke-width="1.8" />
+              <span>停止生成</span>
+            </button>
+            <button
+              v-else
+              type="button"
+              class="btn btn-primary recap-action-btn"
+              :disabled="!bookId || recapLoading"
+              @click="void handleGenerateRecap()"
+            >
+              <RefreshCw :size="13" :stroke-width="1.6" />
+              <span>{{ recap ? "更新至当前章" : "生成至当前章" }}</span>
+            </button>
+            <button
+              v-if="recap && !recapGenerating"
+              type="button"
+              class="btn recap-action-btn"
+              title="一键复制阶段提要与全部角色卡片"
+              @click="void handleCopyRecap('all')"
+            >
+              <Copy :size="13" :stroke-width="1.6" />
+              <span>复制全部</span>
+            </button>
+          </div>
+        </div>
+
+        <div class="recap-scroll">
+          <p v-if="recapError" class="error-banner">{{ recapError }}</p>
+
+          <div v-if="recapGenerating" class="recap-loading-card" aria-live="polite">
+            正在整合既有提要与截至「{{ chapterLabel(chapterIndex) }}」的近期章节，请稍候…
+          </div>
+
+          <div v-if="recapLoading && !recap" class="empty-state">
+            <p class="empty-text">正在读取阶段提要…</p>
+          </div>
+
+          <div v-else-if="!recap && !recapGenerating" class="empty-state">
+            <p class="empty-text">暂无前情提要与角色卡</p>
+            <p class="empty-sub">
+              点击上方「生成至当前章」，将按上下文预算整理截至当前阅读位置的剧情推进与核心人物。
+            </p>
+          </div>
+
+          <template v-else-if="recap">
+            <section class="recap-card">
+              <header class="recap-card-head">
+                <h4 class="recap-card-title">阶段前情提要</h4>
+                <button
+                  type="button"
+                  class="icon-btn copy-btn"
+                  title="复制阶段提要"
+                  aria-label="复制阶段提要"
+                  @click="void handleCopyRecap('summary')"
+                >
+                  <Copy :size="12" :stroke-width="1.6" />
+                </button>
+              </header>
+              <div class="recap-summary-text">{{ recap.summaryText }}</div>
+            </section>
+
+            <section v-if="parsedCharacters.length > 0" class="recap-card">
+              <header class="recap-card-head">
+                <h4 class="recap-card-title">核心人物（{{ parsedCharacters.length }}）</h4>
+                <button
+                  type="button"
+                  class="icon-btn copy-btn"
+                  title="复制全部角色卡片"
+                  aria-label="复制全部角色卡片"
+                  @click="void handleCopyRecap('characters')"
+                >
+                  <Copy :size="12" :stroke-width="1.6" />
+                </button>
+              </header>
+              <div class="character-list">
+                <article
+                  v-for="(ch, idx) in parsedCharacters"
+                  :key="`${ch.name}-${idx}`"
+                  class="character-card"
+                >
+                  <div class="character-head">
+                    <span class="character-name">{{ ch.name }}</span>
+                    <span v-if="ch.role" class="character-role">{{ ch.role }}</span>
+                  </div>
+                  <p v-if="ch.relations" class="character-field">
+                    <span class="character-field-key">关键关联：</span>{{ ch.relations }}
+                  </p>
+                  <p v-if="ch.status" class="character-field">
+                    <span class="character-field-key">当前状态：</span>{{ ch.status }}
+                  </p>
+                </article>
+              </div>
+            </section>
+
+            <p v-else class="recap-fallback-note">
+              当前保存为纯文本摘要，未解析出独立角色列表；需要时可再次点击「更新至当前章」。
+            </p>
+          </template>
+        </div>
+      </div>
     </div>
   </DrawerShell>
 </template>
@@ -962,5 +1287,204 @@ onBeforeUnmount(() => {
   height: 32px;
   padding: 0 11px;
   flex-shrink: 0;
+}
+
+.mode-tabs {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  border-bottom: 1px solid var(--border-subtle);
+  background-color: var(--bg-surface);
+  flex-shrink: 0;
+}
+
+.mode-tab {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 34px;
+  font-size: 12.5px;
+  color: var(--text-secondary);
+  border-bottom: 2px solid transparent;
+  transition: color var(--transition-fast), background-color var(--transition-fast),
+    border-color var(--transition-fast);
+}
+
+.mode-tab:hover {
+  color: var(--text-primary);
+  background-color: var(--bg-hover);
+}
+
+.mode-tab.is-active {
+  color: var(--text-primary);
+  font-weight: 500;
+  border-bottom-color: var(--accent);
+  background-color: var(--bg-elevated);
+}
+
+.recap-pane {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.recap-toolbar {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--border-subtle);
+  flex-shrink: 0;
+}
+
+.recap-status {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.recap-progress {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text-primary);
+}
+
+.recap-time {
+  font-size: 11px;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.recap-delta-hint {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--text-secondary);
+}
+
+.recap-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.recap-action-btn {
+  height: 28px;
+  padding: 0 10px;
+  font-size: 12px;
+}
+
+.recap-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 12px 14px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.recap-loading-card {
+  padding: 10px 12px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  background-color: var(--bg-surface);
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--text-secondary);
+}
+
+.recap-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 11px 12px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  background-color: var(--bg-page);
+  user-select: text;
+}
+
+.recap-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  user-select: none;
+}
+
+.recap-card-title {
+  margin: 0;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-secondary);
+  letter-spacing: 0.02em;
+}
+
+.recap-summary-text {
+  font-size: 12.5px;
+  line-height: 1.72;
+  color: var(--text-primary);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.character-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.character-card {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px 10px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  background-color: var(--bg-elevated);
+}
+
+.character-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.character-name {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.character-role {
+  font-size: 11px;
+  padding: 1px 6px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 3px;
+  background-color: var(--bg-surface);
+  color: var(--text-secondary);
+}
+
+.character-field {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--text-primary);
+  word-break: break-word;
+}
+
+.character-field-key {
+  color: var(--text-secondary);
+}
+
+.recap-fallback-note {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--text-muted);
 }
 </style>

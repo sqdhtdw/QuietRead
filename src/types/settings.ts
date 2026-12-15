@@ -30,6 +30,9 @@ export interface AppSettings {
   miniWindowHeight: number;
   miniWindowOpacity: number;
   miniWindowAlwaysOnTop: boolean;
+  miniAutoFade: boolean;
+  miniIdleOpacity: number;
+  miniStealthCodeMode: boolean;
   windowOpacity: number;
   alwaysOnTop: boolean;
   closeBehavior: CloseBehavior;
@@ -89,6 +92,9 @@ export interface AppSettingsPatch {
   miniWindowHeight?: number;
   miniWindowOpacity?: number;
   miniWindowAlwaysOnTop?: boolean;
+  miniAutoFade?: boolean;
+  miniIdleOpacity?: number;
+  miniStealthCodeMode?: boolean;
   windowOpacity?: number;
   alwaysOnTop?: boolean;
   closeBehavior?: CloseBehavior;
@@ -136,6 +142,22 @@ export interface AppInfo {
   dataDir: string;
   dbSizeBytes: number;
   cacheSizeBytes: number;
+}
+
+export interface RedundantCacheScanResult {
+  orphanCoverCount: number;
+  orphanCoverBytes: number;
+  redundantCacheCount: number;
+  redundantCacheBytes: number;
+  totalReclaimableBytes: number;
+  skippedRecentCount: number;
+}
+
+export interface RedundantCacheCleanResult {
+  removedCoverCount: number;
+  removedCacheCount: number;
+  freedBytes: number;
+  failedCount: number;
 }
 
 export interface BackupSummary {

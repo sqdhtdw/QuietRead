@@ -3,7 +3,7 @@ use crate::models::now_millis;
 use rusqlite::{params, Connection};
 use sha2::{Digest, Sha256};
 
-pub const CURRENT_SCHEMA_VERSION: i32 = 6;
+pub const CURRENT_SCHEMA_VERSION: i32 = 7;
 
 pub const REQUIRED_TABLES: &[&str] = &[
     "books",
@@ -308,6 +308,20 @@ pub fn run_migrations(conn: &mut Connection) -> AppResult<()> {
             )?;
         }
 
+        tx.pragma_update(None, "user_version", 6)?;
+    }
+
+    if version < 7 {
+        tx.execute_batch(
+            "CREATE TABLE IF NOT EXISTS book_ai_recaps (
+                 book_id             TEXT PRIMARY KEY,
+                 up_to_chapter_index INTEGER NOT NULL DEFAULT 0,
+                 summary_text        TEXT NOT NULL DEFAULT '',
+                 characters_json     TEXT NOT NULL DEFAULT '[]',
+                 updated_at          INTEGER NOT NULL,
+                 FOREIGN KEY (book_id) REFERENCES books(id) ON DELETE CASCADE
+             );",
+        )?;
         tx.pragma_update(None, "user_version", CURRENT_SCHEMA_VERSION)?;
     }
 

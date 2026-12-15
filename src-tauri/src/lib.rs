@@ -29,8 +29,8 @@ pub fn run() {
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     {
         builder = builder
-            .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
-                single_instance::handle_second_instance(app, args);
+            .plugin(tauri_plugin_single_instance::init(|app, args, cwd| {
+                single_instance::handle_second_instance(app, args, cwd);
             }))
             .plugin(tauri_plugin_updater::Builder::new().build());
     }
@@ -300,8 +300,11 @@ pub fn run() {
             commands::system::list_system_fonts,
             commands::system::set_window_opacity,
             commands::system::set_mini_window_mode,
+            commands::system::set_mini_window_fade_state,
             commands::system::set_boss_key,
             commands::system::get_app_info,
+            commands::system::scan_redundant_cache,
+            commands::system::clean_redundant_cache,
             commands::system::open_data_dir,
             commands::system::export_backup,
             commands::system::import_backup,
@@ -324,6 +327,9 @@ pub fn run() {
             commands::ai::ai_chat_stream,
             commands::ai::ai_cancel_stream,
             commands::ai::test_ai_connection,
+            commands::ai::get_book_ai_recap,
+            commands::ai::save_book_ai_recap,
+            commands::ai::generate_book_ai_recap,
             // WebDAV 轻量云同步
             commands::webdav::test_webdav_connection,
             commands::webdav::sync_webdav_now,

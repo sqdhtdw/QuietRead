@@ -38,6 +38,7 @@ struct MiniWindowInner {
     ignore_resize_until: Option<Instant>,
     pending_size: Option<(i64, i64)>,
     resize_seq: u64,
+    is_faded: bool,
 }
 
 /// 摸鱼小窗内存状态机：保存普通窗口快照并安全隔离小窗尺寸/透明度/置顶，绝不污染普通窗口默认配置
@@ -106,6 +107,7 @@ impl MiniWindowManager {
             guard.ignore_resize_until = Some(Instant::now() + TRANSITION_GUARD);
             guard.pending_size = None;
             guard.resize_seq = guard.resize_seq.wrapping_add(1);
+            guard.is_faded = false;
         }
 
         if was_fullscreen {
@@ -157,6 +159,7 @@ impl MiniWindowManager {
             };
             guard.ignore_resize_until = Some(Instant::now() + TRANSITION_GUARD);
             guard.resize_seq = guard.resize_seq.wrapping_add(1);
+            guard.is_faded = false;
             (snap, guard.pending_size.take())
         };
 
@@ -183,7 +186,10 @@ impl MiniWindowManager {
             let _ = window.set_fullscreen(true);
         }
         let _ = window.set_always_on_top(snapshot.was_always_on_top);
-        let _ = opacity::apply_window_opacity(window, snapshot.window_opacity);
+        let target_opacity = settings_repo::get_app_settings(db)
+            .map(|s| s.window_opacity)
+            .unwrap_or(snapshot.window_opacity);
+        let _ = opacity::apply_window_opacity(window, target_opacity);
 
         self.extend_transition_guard();
         Ok(false)
@@ -201,18 +207,78 @@ impl MiniWindowManager {
         ))));
     }
 
-    /// 若当前处于小窗态，即时刷新小窗置顶或透明度偏好（不影响普通窗口快照）
+    /// 摸鱼小窗失焦/悬停临时淡化切换（绝不修改持久化透明度配置；退出小窗自动复位）
+    pub fn set_fade_state(
+        &self,
+        window: &WebviewWindow,
+        db: &DbManager,
+        faded: bool,
+    ) -> AppResult<f64> {
+        if !self.is_active() {
+            let main_opacity = settings_repo::get_app_settings(db)
+                .map(|s| s.window_opacity)
+                .unwrap_or(1.0);
+            return Ok(main_opacity);
+        }
+        let settings = settings_repo::get_app_settings(db)?;
+        let effective_faded = faded && settings.mini_auto_fade;
+        if let Ok(mut guard) = self.inner.lock() {
+            if guard.snapshot.is_none() {
+                return Ok(settings.window_opacity);
+            }
+            guard.is_faded = effective_faded;
+        }
+        if effective_faded {
+            let target = settings.mini_idle_opacity.clamp(0.15, 0.60);
+            opacity::apply_window_opacity_with_min(window, target, opacity::MIN_MINI_IDLE_OPACITY)
+        } else {
+            let mini_alpha = (settings.mini_window_opacity.clamp(30, 100) as f64) / 100.0;
+            opacity::apply_window_opacity_with_min(window, mini_alpha, opacity::MIN_MINI_OPACITY)
+        }
+    }
+
+    /// 若当前处于小窗态，即时刷新小窗置顶、透明度或失焦淡化偏好（不影响普通窗口快照）
     pub fn apply_live_preferences_if_active(
         &self,
         window: &WebviewWindow,
         opacity_pct: Option<i64>,
         always_on_top: Option<bool>,
+        auto_fade: Option<bool>,
+        idle_opacity: Option<f64>,
+        current_settings: &crate::models::AppSettings,
     ) {
         if !self.is_active() {
             return;
         }
         if let Some(pin) = always_on_top {
             let _ = window.set_always_on_top(pin);
+        }
+        let currently_faded = self
+            .inner
+            .lock()
+            .map(|mut guard| {
+                if auto_fade == Some(false) {
+                    guard.is_faded = false;
+                }
+                guard.is_faded
+            })
+            .unwrap_or(false);
+
+        if auto_fade == Some(false) {
+            let alpha = (current_settings.mini_window_opacity.clamp(30, 100) as f64) / 100.0;
+            let _ = opacity::apply_window_opacity_with_min(window, alpha, opacity::MIN_MINI_OPACITY);
+            return;
+        }
+        if currently_faded && current_settings.mini_auto_fade {
+            if let Some(idle) = idle_opacity {
+                let target = idle.clamp(0.15, 0.60);
+                let _ = opacity::apply_window_opacity_with_min(
+                    window,
+                    target,
+                    opacity::MIN_MINI_IDLE_OPACITY,
+                );
+            }
+            return;
         }
         if let Some(pct) = opacity_pct {
             let alpha = (pct.clamp(30, 100) as f64) / 100.0;

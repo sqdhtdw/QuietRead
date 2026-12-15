@@ -3,6 +3,7 @@ use tauri::WebviewWindow;
 
 pub const MIN_OPACITY: f64 = 0.35;
 pub const MIN_MINI_OPACITY: f64 = 0.30;
+pub const MIN_MINI_IDLE_OPACITY: f64 = 0.15;
 pub const FULL_OPACITY_THRESHOLD: f64 = 0.999;
 
 /// 设置主窗口不透明度（常规模式最低 0.35）；当 opacity >= 0.999 时移除 WS_EX_LAYERED 样式位
@@ -10,7 +11,7 @@ pub fn apply_window_opacity(window: &WebviewWindow, opacity: f64) -> AppResult<f
     apply_window_opacity_with_min(window, opacity, MIN_OPACITY)
 }
 
-/// 按指定下限设置窗口不透明度（小窗模式允许低至 0.30）
+/// 按指定下限设置窗口不透明度（小窗模式常规最低 0.30，失焦淡化最低 0.15）
 #[cfg(windows)]
 pub fn apply_window_opacity_with_min(
     window: &WebviewWindow,
@@ -28,7 +29,7 @@ pub fn apply_window_opacity_with_min(
     if !opacity.is_finite() {
         return Err(AppError::InvalidArgument("透明度数值无效".to_string()));
     }
-    let floor = min_opacity.clamp(MIN_MINI_OPACITY, 1.0);
+    let floor = min_opacity.clamp(MIN_MINI_IDLE_OPACITY, 1.0);
     let clamped = opacity.clamp(floor, 1.0);
     let raw_hwnd = window
         .hwnd()
@@ -75,7 +76,7 @@ pub fn apply_window_opacity_with_min(
     if !opacity.is_finite() {
         return Err(AppError::InvalidArgument("透明度数值无效".to_string()));
     }
-    let floor = min_opacity.clamp(MIN_MINI_OPACITY, 1.0);
+    let floor = min_opacity.clamp(MIN_MINI_IDLE_OPACITY, 1.0);
     let clamped = opacity.clamp(floor, 1.0);
     Ok(if clamped >= FULL_OPACITY_THRESHOLD {
         1.0

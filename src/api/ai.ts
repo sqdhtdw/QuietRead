@@ -1,5 +1,10 @@
 import { invokeApi } from "./client";
-import type { AiHistoryMessage, BookAiMessage } from "@/types";
+import type {
+  AiHistoryMessage,
+  BookAiMessage,
+  BookAiRecap,
+  SaveBookAiRecapPayload,
+} from "@/types";
 
 export const AI_CONTEXT_CHAR_LIMIT = 12_000;
 export const AI_HISTORY_LIMIT = 12;
@@ -83,4 +88,24 @@ export function cancelAiChatStream(requestId: string) {
 
 export function testAiConnection() {
   return invokeApi<string>("test_ai_connection");
+}
+
+export function getBookAiRecap(bookId: string) {
+  return invokeApi<BookAiRecap | null>("get_book_ai_recap", { bookId });
+}
+
+export function saveBookAiRecap(payload: SaveBookAiRecapPayload) {
+  return invokeApi<BookAiRecap>("save_book_ai_recap", { payload });
+}
+
+export function generateBookAiRecap(params: {
+  requestId: string;
+  bookId: string;
+  currentChapterIndex: number;
+}) {
+  return invokeApi<BookAiRecap>("generate_book_ai_recap", {
+    requestId: params.requestId,
+    bookId: params.bookId,
+    currentChapterIndex: params.currentChapterIndex,
+  });
 }

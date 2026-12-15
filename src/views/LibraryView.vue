@@ -351,7 +351,7 @@ onBeforeUnmount(() => {
       <div v-else-if="lib.books.length === 0 && !hasActiveFilter" class="empty-state">
         <BookOpen :size="30" :stroke-width="1.25" class="empty-icon" />
         <h2 class="empty-title">书架尚空</h2>
-        <p class="empty-desc">将本地 TXT 或 EPUB 文件拖入窗口，或点击下方按钮导入。</p>
+        <p class="empty-desc">将本地 TXT、EPUB 文件或文件夹拖入窗口，或点击下方按钮导入。</p>
         <button
           type="button"
           class="btn btn-primary empty-action"

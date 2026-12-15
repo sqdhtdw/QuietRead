@@ -1,8 +1,7 @@
 import { onBeforeUnmount, onMounted, ref } from "vue";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
-import { isSupportedBookPath } from "@/utils/format";
 
-export function useFileDrop(onDropBooks: (paths: string[]) => void) {
+export function useFileDrop(onDropPaths: (paths: string[]) => void) {
   const isDragging = ref(false);
   let unlisten: (() => void) | null = null;
 
@@ -13,7 +12,7 @@ export function useFileDrop(onDropBooks: (paths: string[]) => void) {
         const payload = event.payload;
         if (payload.type === "enter") {
           const paths = payload.paths ?? [];
-          isDragging.value = paths.length === 0 || paths.some(isSupportedBookPath);
+          isDragging.value = paths.length === 0 || paths.some((p) => p.trim().length > 0);
         } else if (payload.type === "over") {
           isDragging.value = true;
         } else if (payload.type === "leave") {
@@ -21,7 +20,7 @@ export function useFileDrop(onDropBooks: (paths: string[]) => void) {
         } else if (payload.type === "drop") {
           isDragging.value = false;
           if (payload.paths && payload.paths.length > 0) {
-            onDropBooks(payload.paths);
+            onDropPaths(payload.paths);
           }
         }
       });

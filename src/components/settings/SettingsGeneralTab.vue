@@ -365,6 +365,60 @@ defineExpose({
         </span>
       </div>
 
+      <label class="setting-row is-clickable">
+        <span class="setting-label">失焦且鼠标移出小窗时自动淡化</span>
+        <input
+          type="checkbox"
+          class="setting-check"
+          :checked="s.data.miniAutoFade"
+          @change="
+            settingsStore.patch({ miniAutoFade: ($event.target as HTMLInputElement).checked })
+          "
+        />
+      </label>
+
+      <div v-if="s.data.miniAutoFade" class="setting-stack">
+        <div class="setting-row">
+          <span class="setting-label">失焦淡化不透明度</span>
+          <span class="setting-value">{{ Math.round(s.data.miniIdleOpacity * 100) }}%</span>
+        </div>
+        <input
+          type="range"
+          class="setting-range"
+          min="0.15"
+          max="0.6"
+          step="0.05"
+          :value="s.data.miniIdleOpacity"
+          @input="
+            settingsStore.preview({
+              miniIdleOpacity: Number(($event.target as HTMLInputElement).value),
+            })
+          "
+          @change="
+            settingsStore.patch({
+              miniIdleOpacity: Number(($event.target as HTMLInputElement).value),
+            })
+          "
+        />
+        <span class="section-desc">
+          鼠标移回小窗或窗口重新聚焦时即刻恢复小窗正常透明度（无需点击抢焦点）。
+        </span>
+      </div>
+
+      <label class="setting-row is-clickable">
+        <span class="setting-label">小窗等宽代码伪装样式</span>
+        <input
+          type="checkbox"
+          class="setting-check"
+          :checked="s.data.miniStealthCodeMode"
+          @change="
+            settingsStore.patch({
+              miniStealthCodeMode: ($event.target as HTMLInputElement).checked,
+            })
+          "
+        />
+      </label>
+
       <div class="setting-row reset-row">
         <span class="section-desc">将字体、字号、纸张主题与默认阅读模式恢复出厂值</span>
         <button

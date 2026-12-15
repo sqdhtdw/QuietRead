@@ -4324,3 +4324,631 @@ fn webdav_sync_preserves_and_resolves_shelf_groups_without_resurrection() {
     stop.store(true, Ordering::Relaxed);
     let _ = server.join();
 }
+
+#[test]
+fn startup_args_extract_valid_book_paths_and_filter_noise() {
+    use crate::system::single_instance::{extract_book_paths, extract_book_paths_with_cwd};
+    use tempfile::TempDir;
+
+    let dir = TempDir::new().expect("temp dir");
+    let epub1 = dir.path().join("novel_one.epub");
+    let sub_dir = dir.path().join("sub");
+    fs::create_dir_all(&sub_dir).unwrap();
+    let txt2 = sub_dir.join("NOVEL_TWO.TXT");
+    let quoted_txt = dir.path().join("quoted book.txt");
+    let uri_epub = dir.path().join("uri_book.epub");
+    let ignored_pdf = dir.path().join("ignored.pdf");
+    let fake_epub_dir = dir.path().join("folder.epub");
+
+    fs::write(&epub1, b"epub-1").unwrap();
+    fs::write(&txt2, b"txt-2").unwrap();
+    fs::write(&quoted_txt, b"quoted").unwrap();
+    fs::write(&uri_epub, b"uri").unwrap();
+    fs::write(&ignored_pdf, b"pdf").unwrap();
+    fs::create_dir_all(&fake_epub_dir).unwrap();
+
+    let file_uri = url::Url::from_file_path(&uri_epub).unwrap().to_string();
+    let dup_variant = epub1.to_string_lossy().to_uppercase();
+    let args = vec![
+        "--minimized".to_string(),
+        "-v".to_string(),
+        "   ".to_string(),
+        epub1.to_string_lossy().to_string(),
+        "sub\\NOVEL_TWO.TXT".to_string(),
+        format!("\"{}\"", quoted_txt.to_string_lossy()),
+        file_uri,
+        ignored_pdf.to_string_lossy().to_string(),
+        fake_epub_dir.to_string_lossy().to_string(),
+        dir.path().join("missing.epub").to_string_lossy().to_string(),
+        dup_variant,
+    ];
+
+    let extracted = extract_book_paths_with_cwd(args, Some(dir.path()));
+    assert_eq!(extracted.len(), 4, "extracted={extracted:?}");
+    assert!(extracted.iter().all(|p| !p.starts_with(r"\\?\")));
+    assert!(extracted[0].to_lowercase().ends_with("novel_one.epub"));
+    assert!(extracted[1].to_lowercase().ends_with("novel_two.txt"));
+    assert!(extracted[2].to_lowercase().ends_with("quoted book.txt"));
+    assert!(extracted[3].to_lowercase().ends_with("uri_book.epub"));
+
+    // 校验无 cwd 快捷入口可提取绝对路径并自动去重
+    let direct = extract_book_paths(vec![
+        epub1.to_string_lossy().to_string(),
+        epub1.to_string_lossy().to_string(),
+        ignored_pdf.to_string_lossy().to_string(),
+    ]);
+    assert_eq!(direct.len(), 1);
+    assert!(direct[0].to_lowercase().ends_with("novel_one.epub"));
+}
+
+#[test]
+fn expand_import_paths_scans_directories_up_to_five_levels_deep() {
+    use crate::engine::expand_import_paths;
+    use tempfile::TempDir;
+
+    let dir = TempDir::new().expect("temp dir");
+    let direct_txt = dir.path().join("direct.txt");
+    let unsupported_md = dir.path().join("readme.md");
+    fs::write(&direct_txt, "直接拖入").unwrap();
+    fs::write(&unsupported_md, "忽略文档").unwrap();
+
+    let lib_root = dir.path().join("library");
+    let l1 = lib_root.join("l1");
+    let l2 = l1.join("l2");
+    let l3 = l2.join("l3");
+    let l4 = l3.join("l4");
+    let l5 = l4.join("l5");
+    let l6 = l5.join("l6");
+    fs::create_dir_all(&l6).unwrap();
+
+    let f0 = lib_root.join("d0.txt");
+    let f0_ignored = lib_root.join("note.md");
+    let f1 = l1.join("d1.epub");
+    let f5 = l5.join("d5.TXT");
+    let f6 = l6.join("d6_too_deep.txt");
+    fs::write(&f0, "depth 0").unwrap();
+    fs::write(&f0_ignored, "ignored").unwrap();
+    fs::write(&f1, "depth 1").unwrap();
+    fs::write(&f5, "depth 5").unwrap();
+    fs::write(&f6, "depth 6 should be ignored").unwrap();
+
+    let raw_inputs = vec![
+        direct_txt.to_string_lossy().to_string(),
+        unsupported_md.to_string_lossy().to_string(),
+        lib_root.to_string_lossy().to_string(),
+        f0.to_string_lossy().to_string(), // 重复传入，应去重
+        dir.path().join("not_exists.txt").to_string_lossy().to_string(),
+    ];
+
+    let expanded = expand_import_paths(&raw_inputs);
+    let names: Vec<String> = expanded
+        .iter()
+        .map(|p| {
+            std::path::Path::new(p)
+                .file_name()
+                .unwrap()
+                .to_string_lossy()
+                .to_lowercase()
+        })
+        .collect();
+
+    assert_eq!(names.len(), 4, "expanded={expanded:?}");
+    assert!(names.contains(&"direct.txt".to_string()));
+    assert!(names.contains(&"d0.txt".to_string()));
+    assert!(names.contains(&"d1.epub".to_string()));
+    assert!(names.contains(&"d5.txt".to_string()));
+    assert!(!names.contains(&"note.md".to_string()));
+    assert!(!names.contains(&"d6_too_deep.txt".to_string()));
+}
+
+#[test]
+fn redundant_cache_scan_and_clean_preserves_active_assets_and_protected_files() {
+    use crate::commands::system::{clean_redundant_cache_in, scan_redundant_cache_in};
+    use crate::db::books_repo;
+    use crate::engine::cover::set_book_custom_cover;
+    use image::{ImageFormat, Rgb, RgbImage};
+    use std::time::{Duration, SystemTime};
+    use tempfile::TempDir;
+
+    fn set_file_mtime_past(path: &std::path::Path, secs_ago: u64) {
+        let target = SystemTime::now() - Duration::from_secs(secs_ago);
+        let file = fs::OpenOptions::new()
+            .write(true)
+            .open(path)
+            .expect("open file for set_modified");
+        file.set_modified(target).expect("set file modified time");
+    }
+
+    let (data_dir, db) = setup_temp_env();
+    let ext_dir = TempDir::new().expect("external dir");
+
+    // 导入活跃书籍 A 并配置受管自定义封面
+    let ext_book_a = ext_dir.path().join("活跃书A.txt");
+    fs::write(&ext_book_a, "第一章 晨雾\n山谷微凉。\n").unwrap();
+    let book_a_id = engine::import_single_book(&db, data_dir.path(), ext_book_a.to_str().unwrap(), |_| {})
+        .book
+        .expect("import book A")
+        .id;
+
+    let cover_src = ext_dir.path().join("cover_src.png");
+    let mut rgb = RgbImage::new(300, 400);
+    for (_, _, px) in rgb.enumerate_pixels_mut() {
+        *px = Rgb([100, 120, 140]);
+    }
+    rgb.save_with_format(&cover_src, ImageFormat::Png).unwrap();
+    set_book_custom_cover(&db, data_dir.path(), &book_a_id, cover_src.to_str().unwrap())
+        .expect("set custom cover for A");
+
+    let rec_a = books_repo::get_book_record(&db, &book_a_id).unwrap();
+    let active_cache_a = data_dir.path().join(&rec_a.cache_path);
+    let active_cover_a = data_dir.path().join(rec_a.cover_path.as_deref().unwrap());
+    // 将活跃封面、活跃缓存与外部源文件的 mtime 调至 120 秒前，验证其依赖 DB 引用保护而非 60 秒冷却
+    set_file_mtime_past(&active_cache_a, 120);
+    set_file_mtime_past(&active_cover_a, 120);
+    set_file_mtime_past(&ext_book_a, 120);
+
+    // 导入书籍 B 后仅移出书架、保留本地缓存，制造真实孤立缓存
+    let ext_book_b = ext_dir.path().join("已删书B.txt");
+    fs::write(&ext_book_b, "第一章 归去\n微风拂面。\n").unwrap();
+    let book_b_id = engine::import_single_book(&db, data_dir.path(), ext_book_b.to_str().unwrap(), |_| {})
+        .book
+        .expect("import book B")
+        .id;
+    let rec_b = books_repo::get_book_record(&db, &book_b_id).unwrap();
+    let orphan_cache_b = data_dir.path().join(&rec_b.cache_path);
+    engine::batch_delete_books(&db, data_dir.path(), &[book_b_id], false).unwrap();
+    assert!(orphan_cache_b.is_file());
+    set_file_mtime_past(&orphan_cache_b, 120);
+
+    // 构造过期孤立封面、过期孤立缓存（cache/ 与 books/）与 pre-sync-backup.db.tmp
+    let orphan_cover = data_dir.path().join("covers").join("orphan_old.jpg");
+    fs::write(&orphan_cover, vec![1u8; 512]).unwrap();
+    set_file_mtime_past(&orphan_cover, 120);
+
+    let epub_cache_dir = data_dir.path().join("cache").join("epub");
+    fs::create_dir_all(&epub_cache_dir).unwrap();
+    let orphan_epub = epub_cache_dir.join("orphan_old.epub");
+    fs::write(&orphan_epub, vec![2u8; 1024]).unwrap();
+    set_file_mtime_past(&orphan_epub, 120);
+
+    let books_dir = data_dir.path().join("books");
+    fs::create_dir_all(&books_dir).unwrap();
+    let orphan_books_file = books_dir.join("legacy_orphan.epub");
+    fs::write(&orphan_books_file, vec![3u8; 768]).unwrap();
+    set_file_mtime_past(&orphan_books_file, 120);
+
+    let pre_sync_tmp = data_dir.path().join("pre-sync-backup.db.tmp");
+    fs::write(&pre_sync_tmp, vec![4u8; 256]).unwrap();
+    set_file_mtime_past(&pre_sync_tmp, 120);
+
+    // 构造 60 秒内刚写入的孤立文件（必须被安全跳过）
+    let recent_cover = data_dir.path().join("covers").join("recent_cover.jpg");
+    fs::write(&recent_cover, vec![5u8; 128]).unwrap();
+    let recent_cache = data_dir.path().join("cache").join("txt").join("recent.tmp");
+    fs::write(&recent_cache, vec![6u8; 128]).unwrap();
+
+    // 构造必须严禁触碰的数据库、同步备份、同步缓存与字体目录文件（mtime 均在 120 秒前）
+    let pre_sync_keep = data_dir.path().join("pre-sync-backup.db");
+    fs::write(&pre_sync_keep, b"sqlite-backup").unwrap();
+    set_file_mtime_past(&pre_sync_keep, 120);
+
+    let webdav_cache = data_dir.path().join("webdav-sync-cache.json");
+    fs::write(&webdav_cache, b"{}").unwrap();
+    set_file_mtime_past(&webdav_cache, 120);
+
+    let fonts_dir = data_dir.path().join("fonts");
+    fs::create_dir_all(&fonts_dir).unwrap();
+    let font_file = fonts_dir.join("reader.ttf");
+    fs::write(&font_file, b"font-bytes").unwrap();
+    set_file_mtime_past(&font_file, 120);
+
+    let expected_orphan_cache_bytes = fs::metadata(&orphan_cache_b).unwrap().len() + 1024 + 768 + 256;
+
+    // 1. 扫描校验
+    let scan = scan_redundant_cache_in(&db, data_dir.path()).expect("scan redundant cache");
+    assert_eq!(scan.orphan_cover_count, 1);
+    assert_eq!(scan.orphan_cover_bytes, 512);
+    assert_eq!(scan.redundant_cache_count, 4);
+    assert_eq!(scan.redundant_cache_bytes, expected_orphan_cache_bytes);
+    assert_eq!(scan.total_reclaimable_bytes, 512 + expected_orphan_cache_bytes);
+    assert_eq!(scan.skipped_recent_count, 2);
+
+    // 2. 清理校验
+    let cleaned = clean_redundant_cache_in(&db, data_dir.path()).expect("clean redundant cache");
+    assert_eq!(cleaned.removed_cover_count, 1);
+    assert_eq!(cleaned.removed_cache_count, 4);
+    assert_eq!(cleaned.failed_count, 0);
+    assert_eq!(cleaned.freed_bytes, scan.total_reclaimable_bytes);
+
+    // 所有过期孤立目标已删除
+    assert!(!orphan_cover.exists());
+    assert!(!orphan_cache_b.exists());
+    assert!(!orphan_epub.exists());
+    assert!(!orphan_books_file.exists());
+    assert!(!pre_sync_tmp.exists());
+
+    // 所有受保护文件与根目录结构均完好保留
+    assert!(active_cover_a.is_file());
+    assert!(active_cache_a.is_file());
+    assert!(recent_cover.is_file());
+    assert!(recent_cache.is_file());
+    assert!(data_dir.path().join("quietread.db").is_file());
+    assert!(pre_sync_keep.is_file());
+    assert!(webdav_cache.is_file());
+    assert!(font_file.is_file());
+    assert!(ext_book_a.is_file());
+    assert!(ext_book_b.is_file());
+    assert!(data_dir.path().join("covers").is_dir());
+    assert!(data_dir.path().join("cache").is_dir());
+    assert!(data_dir.path().join("cache").join("txt").is_dir());
+    assert!(epub_cache_dir.is_dir());
+    assert!(books_dir.is_dir());
+
+    // 3. 清理后再次扫描应归零（仅保留 2 个 60 秒内新文件被跳过计数）
+    let rescan = scan_redundant_cache_in(&db, data_dir.path()).expect("rescan redundant cache");
+    assert_eq!(rescan.orphan_cover_count, 0);
+    assert_eq!(rescan.redundant_cache_count, 0);
+    assert_eq!(rescan.total_reclaimable_bytes, 0);
+    assert_eq!(rescan.skipped_recent_count, 2);
+}
+
+#[test]
+fn mini_window_fade_and_stealth_settings_clamp_roundtrip_and_preserved_on_reset() {
+    use crate::db::settings_repo;
+    use crate::models::AppSettingsPatch;
+
+    let (_dir, db) = setup_temp_env();
+    let defaults = settings_repo::get_app_settings(&db).expect("read default settings");
+    assert!(!defaults.mini_auto_fade);
+    assert!((defaults.mini_idle_opacity - 0.25).abs() < 1e-6);
+    assert!(!defaults.mini_stealth_code_mode);
+
+    // 非法浮点值应被拒绝
+    assert!(settings_repo::update_app_settings(
+        &db,
+        &AppSettingsPatch {
+            mini_idle_opacity: Some(f64::NAN),
+            ..Default::default()
+        },
+    )
+    .is_err());
+
+    // 越界值应被安全 clamp 到 [0.15, 0.60]
+    let low = settings_repo::update_app_settings(
+        &db,
+        &AppSettingsPatch {
+            mini_auto_fade: Some(true),
+            mini_idle_opacity: Some(0.05),
+            mini_stealth_code_mode: Some(true),
+            ..Default::default()
+        },
+    )
+    .expect("save low idle opacity");
+    assert!(low.mini_auto_fade);
+    assert!((low.mini_idle_opacity - 0.15).abs() < 1e-6);
+    assert!(low.mini_stealth_code_mode);
+
+    let high = settings_repo::update_app_settings(
+        &db,
+        &AppSettingsPatch {
+            mini_idle_opacity: Some(0.95),
+            ..Default::default()
+        },
+    )
+    .expect("save high idle opacity");
+    assert!((high.mini_idle_opacity - 0.60).abs() < 1e-6);
+
+    let mid = settings_repo::update_app_settings(
+        &db,
+        &AppSettingsPatch {
+            mini_idle_opacity: Some(0.35),
+            font_size: Some(26.0),
+            ..Default::default()
+        },
+    )
+    .expect("save normal idle opacity");
+    assert!((mid.mini_idle_opacity - 0.35).abs() < 1e-6);
+
+    // 恢复默认阅读排版设置时，小窗淡化与伪装配置应保持不变
+    let after_reset = settings_repo::reset_reader_settings(&db).expect("reset reader settings");
+    assert_eq!(after_reset.font_size, 19.0);
+    assert!(after_reset.mini_auto_fade);
+    assert!((after_reset.mini_idle_opacity - 0.35).abs() < 1e-6);
+    assert!(after_reset.mini_stealth_code_mode);
+}
+
+#[test]
+fn db_v6_backup_upgrade_to_v7_book_ai_recaps_crud_and_cascade_delete() {
+    use crate::db::ai_repo;
+    use crate::db::migrations::CURRENT_SCHEMA_VERSION;
+    use crate::models::SaveBookAiRecapPayload;
+
+    let (dir, db) = setup_temp_env();
+    let sample_a = dir.path().join("recap_book_a.txt");
+    let sample_b = dir.path().join("recap_book_b.txt");
+    fs::write(&sample_a, "第一章 初见\n微雨初霁。\n\n第二章 同行\n山路蜿蜒。\n").unwrap();
+    fs::write(&sample_b, "第一章 远航\n潮水渐涨。\n").unwrap();
+
+    let book_a = engine::import_single_book(&db, dir.path(), sample_a.to_str().unwrap(), |_| {})
+        .book
+        .expect("import book a")
+        .id;
+    let book_b = engine::import_single_book(&db, dir.path(), sample_b.to_str().unwrap(), |_| {})
+        .book
+        .expect("import book b")
+        .id;
+
+    // 1. 导出当前库并手动降级为 v6 备份（移除 book_ai_recaps 表并将 user_version 设为 6），验证导入自动平滑升至 v7
+    let v6_backup_path = dir.path().join("legacy_v6_backup.db");
+    db.export_backup(&v6_backup_path).expect("export backup");
+    {
+        let conn = rusqlite::Connection::open(&v6_backup_path).expect("open v6 backup");
+        conn.execute_batch(
+            "DROP TABLE IF EXISTS book_ai_recaps;
+             PRAGMA user_version = 6;",
+        )
+        .expect("downgrade backup to v6");
+    }
+    db.import_backup(&v6_backup_path)
+        .expect("import v6 backup and auto migrate to v7");
+    let upgraded_ver: i32 = db
+        .with_read(|conn| Ok(conn.query_row("PRAGMA user_version;", [], |r| r.get(0))?))
+        .expect("read user_version after import");
+    assert_eq!(upgraded_ver, CURRENT_SCHEMA_VERSION);
+    assert_eq!(upgraded_ver, 7);
+
+    // 2. book_ai_recaps 读写、覆盖更新与对话表解耦验证
+    assert!(ai_repo::get_book_ai_recap(&db, &book_a).unwrap().is_none());
+
+    let saved1 = ai_repo::save_book_ai_recap(
+        &db,
+        &SaveBookAiRecapPayload {
+            book_id: book_a.clone(),
+            up_to_chapter_index: 0,
+            summary_text: "主角在雨中初遇同伴。".to_string(),
+            characters_json: r#"[{"name":"林深","role":"主角","relations":"与沈青同行","status":"出发中"}]"#.to_string(),
+        },
+    )
+    .expect("save recap v1");
+    assert_eq!(saved1.up_to_chapter_index, 0);
+
+    std::thread::sleep(std::time::Duration::from_millis(2));
+    let saved2 = ai_repo::save_book_ai_recap(
+        &db,
+        &SaveBookAiRecapPayload {
+            book_id: book_a.clone(),
+            up_to_chapter_index: 1,
+            summary_text: "二人结伴穿越山谷，达成盟约。".to_string(),
+            characters_json: r#"[{"name":"林深","role":"主角","relations":"沈青盟友","status":"已抵山顶"}]"#.to_string(),
+        },
+    )
+    .expect("overwrite recap v2");
+    assert_eq!(saved2.up_to_chapter_index, 1);
+    assert!(saved2.updated_at >= saved1.updated_at);
+
+    let fetched = ai_repo::get_book_ai_recap(&db, &book_a)
+        .expect("get recap")
+        .expect("recap must exist");
+    assert_eq!(fetched.summary_text, "二人结伴穿越山谷，达成盟约。");
+    assert!(fetched.characters_json.contains("林深"));
+    assert!(
+        ai_repo::list_book_ai_messages(&db, &book_a)
+            .unwrap()
+            .is_empty(),
+        "book_ai_recaps must stay decoupled from book_ai_messages"
+    );
+
+    ai_repo::save_book_ai_recap(
+        &db,
+        &SaveBookAiRecapPayload {
+            book_id: book_b.clone(),
+            up_to_chapter_index: 0,
+            summary_text: "船队启航。".to_string(),
+            characters_json: "[]".to_string(),
+        },
+    )
+    .expect("save recap for b");
+
+    // 3. 单本删除书籍应级联清理 book_ai_recaps
+    engine::delete_book_and_assets(&db, dir.path(), &book_a).expect("delete book a");
+    assert!(ai_repo::get_book_ai_recap(&db, &book_a).unwrap().is_none());
+    assert!(ai_repo::get_book_ai_recap(&db, &book_b).unwrap().is_some());
+
+    // 4. 批量移除书籍同样级联清理 book_ai_recaps
+    let removed = engine::batch_delete_books(&db, dir.path(), std::slice::from_ref(&book_b), true)
+        .expect("batch delete book b");
+    assert_eq!(removed, 1);
+    assert!(ai_repo::get_book_ai_recap(&db, &book_b).unwrap().is_none());
+}
+
+#[test]
+fn ai_recap_json_parsing_fence_stripping_fallback_and_slice_budget() {
+    use crate::models::BookAiCharacter;
+    use crate::system::ai::{assemble_recap_chapter_slices, parse_recap_response};
+
+    // 1. 剥离 ```json 代码围栏并解析结构化人物卡
+    let fenced = "以下是整理结果：\n```json\n{\n  \"summary\": \"林深寻得玉简并揭开身世线索。\",\n  \"characters\": [\n    {\"name\": \"林深\", \"role\": \"散修\", \"relations\": \"受师兄托付\", \"status\": \"前往北境\"},\n    {\"name\": \"\", \"role\": \"无效空名应跳过\"}\n  ]\n}\n```\n";
+    let (summary, chars_json) = parse_recap_response(fenced);
+    assert_eq!(summary, "林深寻得玉简并揭开身世线索。");
+    let chars: Vec<BookAiCharacter> = serde_json::from_str(&chars_json).expect("valid chars json");
+    assert_eq!(chars.len(), 1);
+    assert_eq!(chars[0].name, "林深");
+    assert_eq!(chars[0].role, "散修");
+    assert_eq!(chars[0].relations, "受师兄托付");
+    assert_eq!(chars[0].status, "前往北境");
+
+    // 2. 非合法 JSON 输出应优雅降级为纯文本摘要与空角色数组
+    let plain = "截至当前章，主角与同伴顺利脱险，下一步计划前往王城查明真相。";
+    let (fallback_summary, fallback_chars) = parse_recap_response(plain);
+    assert_eq!(fallback_summary, plain);
+    assert_eq!(fallback_chars, "[]");
+
+    // 3. 多章切片拼接严格受字数预算约束，且保留临近当前章内容并按正序排列
+    let chapters = vec![
+        (0, "序章".to_string(), "早".repeat(500)),
+        (1, "中途".to_string(), "中".repeat(500)),
+        (2, "当前章".to_string(), "近".repeat(500)),
+    ];
+    let assembled = assemble_recap_chapter_slices(&chapters, 700);
+    assert!(assembled.chars().count() <= 720, "assembled={}", assembled.chars().count());
+    assert!(assembled.contains("【第 3 章 · 当前章】"));
+    let pos_mid = assembled.find("【第 2 章 · 中途】");
+    let pos_cur = assembled.find("【第 3 章 · 当前章】").unwrap();
+    if let Some(m) = pos_mid {
+        assert!(m < pos_cur, "chapters must remain in ascending order");
+    }
+}
+
+#[test]
+fn ai_recap_generate_mock_http_e2e_decoupled_and_spoiler_free() {
+    use crate::db::ai_repo;
+    use crate::models::AppSettings;
+    use crate::system::ai::{generate_book_ai_recap, AiStreamManager, RecapGenerateParams};
+    use std::io::{Read as _, Write as _};
+    use std::net::TcpListener;
+    use std::sync::{Arc, Mutex};
+    use std::thread;
+    use std::time::Duration;
+
+    let captured_bodies: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock recap ai");
+    let addr = listener.local_addr().unwrap();
+    let captured_srv = Arc::clone(&captured_bodies);
+
+    let server_handle = thread::spawn(move || {
+        for req_idx in 0..2 {
+            let (mut stream, _) = listener.accept().expect("accept recap req");
+            let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+            let mut raw = Vec::new();
+            let mut buf = [0u8; 4096];
+            let mut header_end = None;
+            let mut content_len = 0usize;
+            while let Ok(n) = stream.read(&mut buf) {
+                if n == 0 {
+                    break;
+                }
+                raw.extend_from_slice(&buf[..n]);
+                if header_end.is_none() {
+                    if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                        header_end = Some(pos + 4);
+                        for line in String::from_utf8_lossy(&raw[..pos]).lines() {
+                            if let Some((k, v)) = line.split_once(':') {
+                                if k.trim().eq_ignore_ascii_case("content-length") {
+                                    content_len = v.trim().parse().unwrap_or(0);
+                                }
+                            }
+                        }
+                    }
+                }
+                if let Some(end) = header_end {
+                    if raw.len() >= end + content_len {
+                        break;
+                    }
+                }
+            }
+            let body_str = header_end
+                .map(|end| String::from_utf8_lossy(&raw[end..]).into_owned())
+                .unwrap_or_default();
+            captured_srv.lock().unwrap().push(body_str);
+
+            let content = if req_idx == 0 {
+                "```json\n{\"summary\":\"第2章高潮剧情秘密\",\"characters\":[{\"name\":\"沈青\",\"role\":\"剑客\",\"relations\":\"主角挚友\",\"status\":\"驻守关隘\"}]}\n```"
+            } else {
+                "仅覆盖第一章的纯文本摘要内容。"
+            };
+            let resp_body = serde_json::json!({
+                "id": format!("recap-{req_idx}"),
+                "choices": [{
+                    "message": {
+                        "role": "assistant",
+                        "content": content
+                    }
+                }]
+            })
+            .to_string();
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                resp_body.len(),
+                resp_body
+            );
+            let _ = stream.write_all(resp.as_bytes());
+        }
+    });
+
+    let (dir, db_raw) = setup_temp_env();
+    let db = Arc::new(db_raw);
+    let txt_path = dir.path().join("recap_e2e.txt");
+    fs::write(
+        &txt_path,
+        "第一章 启程\n主角离开故乡。\n\n第二章 关隘\n沈青在关隘迎接主角。\n",
+    )
+    .unwrap();
+    let book_id = engine::import_single_book(&db, dir.path(), txt_path.to_str().unwrap(), |_| {})
+        .book
+        .expect("import book")
+        .id;
+
+    let settings = AppSettings {
+        ai_base_url: format!("http://{addr}/v1"),
+        ai_api_key: String::new(),
+        ai_model: "mock-recap-model".to_string(),
+        ..AppSettings::default()
+    };
+
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    rt.block_on(async {
+        let manager = Arc::new(AiStreamManager::new());
+
+        // 1. 生成至第 2 章（index = 1），验证代码围栏 JSON 解析与持久化且不写入普通对话表
+        let t1 = manager.register("recap-1");
+        let r1 = generate_book_ai_recap(
+            Arc::clone(&db),
+            dir.path(),
+            Arc::clone(&manager),
+            settings.clone(),
+            RecapGenerateParams {
+                request_id: "recap-1".to_string(),
+                book_id: book_id.clone(),
+                current_chapter_index: 1,
+            },
+            t1,
+        )
+        .await
+        .expect("generate recap ch 1");
+        assert_eq!(r1.up_to_chapter_index, 1);
+        assert_eq!(r1.summary_text, "第2章高潮剧情秘密");
+        assert!(r1.characters_json.contains("沈青"));
+        assert!(ai_repo::list_book_ai_messages(&db, &book_id).unwrap().is_empty());
+
+        // 2. 倒回第 1 章（index = 0）重生成：旧第 2 章提要不得传给模型（防剧透），纯文本降级正常保存
+        let t2 = manager.register("recap-2");
+        let r2 = generate_book_ai_recap(
+            Arc::clone(&db),
+            dir.path(),
+            Arc::clone(&manager),
+            settings.clone(),
+            RecapGenerateParams {
+                request_id: "recap-2".to_string(),
+                book_id: book_id.clone(),
+                current_chapter_index: 0,
+            },
+            t2,
+        )
+        .await
+        .expect("generate recap ch 0 fallback");
+        assert_eq!(r2.up_to_chapter_index, 0);
+        assert_eq!(r2.summary_text, "仅覆盖第一章的纯文本摘要内容。");
+        assert_eq!(r2.characters_json, "[]");
+    });
+
+    let _ = server_handle.join();
+    let bodies = captured_bodies.lock().unwrap();
+    assert_eq!(bodies.len(), 2);
+    assert!(
+        !bodies[1].contains("第2章高潮剧情秘密"),
+        "older chapter regeneration must not leak future recap"
+    );
+}

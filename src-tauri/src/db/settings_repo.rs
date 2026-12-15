@@ -141,6 +141,16 @@ pub fn get_app_settings_with_conn(conn: &Connection) -> AppResult<AppSettings> {
             "miniWindowAlwaysOnTop",
             d.mini_window_always_on_top,
         ),
+        mini_auto_fade: parse_key(&map, "miniAutoFade", d.mini_auto_fade),
+        mini_idle_opacity: {
+            let v = parse_key(&map, "miniIdleOpacity", d.mini_idle_opacity);
+            if v.is_finite() {
+                v.clamp(0.15, 0.60)
+            } else {
+                d.mini_idle_opacity
+            }
+        },
+        mini_stealth_code_mode: parse_key(&map, "miniStealthCodeMode", d.mini_stealth_code_mode),
         window_opacity: parse_key(&map, "windowOpacity", d.window_opacity).clamp(0.35, 1.0),
         always_on_top: parse_key(&map, "alwaysOnTop", d.always_on_top),
         close_behavior: parse_key(&map, "closeBehavior", d.close_behavior),
@@ -270,6 +280,11 @@ pub fn update_app_settings(db: &DbManager, patch: &AppSettingsPatch) -> AppResul
     if let Some(speed) = patch.auto_scroll_speed {
         if !speed.is_finite() {
             return Err(AppError::InvalidArgument("自动滚屏速度无效".to_string()));
+        }
+    }
+    if let Some(idle_op) = patch.mini_idle_opacity {
+        if !idle_op.is_finite() {
+            return Err(AppError::InvalidArgument("小窗失焦透明度无效".to_string()));
         }
     }
     if let Some(cb) = patch.close_behavior.as_deref() {
@@ -412,6 +427,15 @@ pub fn update_app_settings(db: &DbManager, patch: &AppSettingsPatch) -> AppResul
         }
         if let Some(v) = patch.mini_window_always_on_top {
             upsert_json(tx, "miniWindowAlwaysOnTop", &v, now)?;
+        }
+        if let Some(v) = patch.mini_auto_fade {
+            upsert_json(tx, "miniAutoFade", &v, now)?;
+        }
+        if let Some(v) = patch.mini_idle_opacity {
+            upsert_json(tx, "miniIdleOpacity", &v.clamp(0.15, 0.60), now)?;
+        }
+        if let Some(v) = patch.mini_stealth_code_mode {
+            upsert_json(tx, "miniStealthCodeMode", &v, now)?;
         }
         if let Some(v) = patch.window_opacity {
             upsert_json(tx, "windowOpacity", &v.clamp(0.35, 1.0), now)?;

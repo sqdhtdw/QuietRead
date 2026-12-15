@@ -2,10 +2,16 @@ import { reactive } from "vue";
 
 export type ToastKind = "info" | "success" | "error";
 
+export interface ToastAction {
+  label: string;
+  onClick: () => void;
+}
+
 export interface ToastMessage {
   id: number;
   kind: ToastKind;
   text: string;
+  action?: ToastAction;
 }
 
 let nextId = 1;
@@ -24,9 +30,9 @@ function dismiss(id: number) {
   }
 }
 
-function push(text: string, kind: ToastKind = "info", durationMs = 2800) {
+function push(text: string, kind: ToastKind = "info", durationMs = 2800, action?: ToastAction) {
   const id = nextId++;
-  items.push({ id, kind, text });
+  items.push({ id, kind, text, action });
   if (items.length > 4) {
     dismiss(items[0].id);
   }
@@ -37,7 +43,10 @@ function push(text: string, kind: ToastKind = "info", durationMs = 2800) {
 export const toastStore = {
   items,
   dismiss,
-  info: (text: string, durationMs?: number) => push(text, "info", durationMs),
-  success: (text: string, durationMs?: number) => push(text, "success", durationMs),
-  error: (text: string, durationMs = 3800) => push(text, "error", durationMs),
+  info: (text: string, durationMs?: number, action?: ToastAction) =>
+    push(text, "info", durationMs, action),
+  success: (text: string, durationMs?: number, action?: ToastAction) =>
+    push(text, "success", durationMs, action),
+  error: (text: string, durationMs = 3800, action?: ToastAction) =>
+    push(text, "error", durationMs, action),
 };

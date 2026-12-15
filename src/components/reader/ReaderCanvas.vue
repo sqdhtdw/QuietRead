@@ -52,6 +52,7 @@ const props = defineProps<{
   scrollbarHidden?: boolean;
   topBarVisible?: boolean;
   miniMode?: boolean;
+  stealthCodeMode?: boolean;
   wheelSwitchDisabled?: boolean;
 }>();
 
@@ -82,6 +83,7 @@ const dualSpacerEl = ref<HTMLElement | null>(null);
 const edgeHint = ref<EdgeDirection | null>(null);
 
 const isPaginated = computed(() => props.readingMode !== "scroll");
+const isStealthCode = computed(() => Boolean(props.miniMode && props.stealthCodeMode));
 
 const stageWidth = ref(760);
 const stageHeight = ref(600);
@@ -815,7 +817,14 @@ watch(
 );
 
 watch(
-  () => [props.layoutKey, props.contentWidth, props.pagePaddingX, props.miniMode] as const,
+  () =>
+    [
+      props.layoutKey,
+      props.contentWidth,
+      props.pagePaddingX,
+      props.miniMode,
+      props.stealthCodeMode,
+    ] as const,
   () => {
     if (!isPaginated.value || !props.chapter) return;
     const snap = captureSnapshot();
@@ -916,13 +925,20 @@ onBeforeUnmount(() => {
         :key="`${chapter.bookId}:${chapter.chapterIndex}:${chapterRenderSeq}`"
         ref="articleEl"
         class="reader-article"
-        :class="{ 'is-fading': loading, 'is-paginated': isPaginated, 'is-mini': miniMode }"
+        :class="{
+          'is-fading': loading,
+          'is-paginated': isPaginated,
+          'is-mini': miniMode,
+          'is-stealth-code': isStealthCode,
+        }"
         :style="paginatedArticleStyle"
         @click="handleContentClick"
       >
         <!-- TXT 单章段落渲染 -->
         <template v-if="chapter.format === 'txt'">
-          <h1 class="chapter-heading">{{ chapter.title }}</h1>
+          <h1 class="chapter-heading">
+            {{ isStealthCode ? `// ${chapter.title}` : chapter.title }}
+          </h1>
           <div class="txt-body">
             <p v-for="(para, idx) in chapter.paragraphs ?? []" :key="idx" class="txt-paragraph">
               {{ para }}
@@ -931,7 +947,10 @@ onBeforeUnmount(() => {
         </template>
 
         <!-- EPUB 经 Rust 白名单净化的安全 HTML 片段 -->
-        <div v-else class="epub-body" v-html="chapter.html ?? ''" />
+        <template v-else>
+          <div v-if="isStealthCode" class="stealth-comment-head">// {{ chapter.title }}</div>
+          <div class="epub-body" v-html="chapter.html ?? ''" />
+        </template>
 
         <nav class="chapter-nav" aria-label="章节翻页">
           <button
@@ -1079,6 +1098,83 @@ onBeforeUnmount(() => {
 .reader-article.is-mini .chapter-nav {
   margin-top: 20px;
   padding-top: 12px;
+}
+
+/* 摸鱼小窗等宽代码伪装样式：纯 CSS 计数器行号不污染文本选区与复制，章节标题以 // 注释展示 */
+.reader-article.is-stealth-code {
+  font-family: Consolas, "Cascadia Code", "Cascadia Mono", ui-monospace, monospace;
+  font-size: 12.5px;
+  line-height: 1.5;
+  letter-spacing: 0;
+  counter-reset: stealth-line;
+}
+
+.reader-article.is-stealth-code .chapter-heading,
+.reader-article.is-stealth-code .stealth-comment-head {
+  position: relative;
+  padding-left: 38px;
+  margin: 0 0 8px;
+  font-size: 12.5px;
+  font-weight: 400;
+  line-height: 1.5;
+  letter-spacing: 0;
+  color: var(--text-secondary);
+  counter-increment: stealth-line;
+}
+
+.reader-article.is-stealth-code .txt-paragraph,
+.reader-article.is-stealth-code .epub-body :deep(p),
+.reader-article.is-stealth-code .epub-body :deep(h1),
+.reader-article.is-stealth-code .epub-body :deep(h2),
+.reader-article.is-stealth-code .epub-body :deep(h3),
+.reader-article.is-stealth-code .epub-body :deep(h4),
+.reader-article.is-stealth-code .epub-body :deep(li) {
+  position: relative;
+  padding-left: 38px;
+  margin: 0 0 6px;
+  text-indent: 0;
+  text-align: left;
+  counter-increment: stealth-line;
+}
+
+.reader-article.is-stealth-code .epub-body :deep(h1),
+.reader-article.is-stealth-code .epub-body :deep(h2),
+.reader-article.is-stealth-code .epub-body :deep(h3),
+.reader-article.is-stealth-code .epub-body :deep(h4) {
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--text-secondary);
+}
+
+.reader-article.is-stealth-code .epub-body :deep(blockquote) {
+  margin: 6px 0;
+  padding: 0;
+  border-left: none;
+}
+
+.reader-article.is-stealth-code .chapter-heading::before,
+.reader-article.is-stealth-code .stealth-comment-head::before,
+.reader-article.is-stealth-code .txt-paragraph::before,
+.reader-article.is-stealth-code .epub-body :deep(p)::before,
+.reader-article.is-stealth-code .epub-body :deep(h1)::before,
+.reader-article.is-stealth-code .epub-body :deep(h2)::before,
+.reader-article.is-stealth-code .epub-body :deep(h3)::before,
+.reader-article.is-stealth-code .epub-body :deep(h4)::before,
+.reader-article.is-stealth-code .epub-body :deep(li)::before {
+  content: counter(stealth-line);
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 28px;
+  padding-right: 6px;
+  text-align: right;
+  color: var(--text-muted);
+  font-size: 11px;
+  line-height: inherit;
+  font-variant-numeric: tabular-nums;
+  border-right: 1px solid var(--border-subtle);
+  user-select: none;
+  pointer-events: none;
 }
 
 .reader-article.is-paginated .chapter-heading,
