@@ -213,13 +213,13 @@ const segmentLabel = computed(() =>
 .tts-bar {
   position: absolute;
   left: 50%;
-  bottom: 44px;
+  bottom: calc(44px + var(--safe-bottom));
   transform: translateX(-50%);
   z-index: var(--z-reader-chrome);
   display: inline-flex;
   align-items: center;
   gap: 8px;
-  max-width: calc(100% - 32px);
+  max-width: calc(100% - 32px - var(--safe-left) - var(--safe-right));
   height: 44px;
   padding: 0 12px;
   border-radius: var(--radius-pill);
@@ -363,5 +363,27 @@ const segmentLabel = computed(() =>
 .tts-bar-leave-to {
   opacity: 0;
   transform: translate(-50%, 10px);
+}
+
+@media (max-width: 639px) {
+  .tts-bar {
+    bottom: calc(52px + var(--safe-bottom));
+    max-width: calc(100% - 16px - var(--safe-left) - var(--safe-right));
+    overflow-x: auto;
+    scrollbar-width: none;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  .tts-bar::-webkit-scrollbar {
+    display: none;
+  }
+
+  .tts-controls,
+  .tts-select,
+  .tts-btn,
+  .tts-play-btn,
+  .tts-custom-chip {
+    flex-shrink: 0;
+  }
 }
 </style>

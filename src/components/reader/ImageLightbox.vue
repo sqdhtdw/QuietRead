@@ -33,15 +33,16 @@ const emit = defineEmits<{
   display: flex;
   align-items: center;
   justify-content: center;
-  padding: 32px;
+  padding: calc(32px + var(--safe-top)) calc(20px + var(--safe-right))
+    calc(32px + var(--safe-bottom)) calc(20px + var(--safe-left));
   background-color: rgba(18, 18, 18, 0.86);
   cursor: zoom-out;
 }
 
 .lightbox-close {
   position: absolute;
-  top: 16px;
-  right: 16px;
+  top: calc(16px + var(--safe-top));
+  right: calc(16px + var(--safe-right));
   width: 34px;
   height: 34px;
   border-radius: var(--radius-sm);

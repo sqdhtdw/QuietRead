@@ -315,14 +315,15 @@ async function handleSave(andReparse: boolean) {
   display: flex;
   align-items: center;
   justify-content: center;
-  padding: 24px;
+  padding: calc(20px + var(--safe-top)) calc(16px + var(--safe-right))
+    calc(20px + var(--safe-bottom)) calc(16px + var(--safe-left));
   background-color: var(--backdrop-dim);
 }
 
 .modal-card {
   width: 100%;
   max-width: 480px;
-  max-height: 88vh;
+  max-height: calc(100dvh - 40px - var(--safe-top) - var(--safe-bottom));
   display: flex;
   flex-direction: column;
   border-radius: var(--radius-md);
@@ -507,5 +508,19 @@ async function handleSave(andReparse: boolean) {
   justify-content: flex-end;
   gap: 8px;
   padding-top: 4px;
+}
+
+@media (max-width: 639px) {
+  .field-row {
+    flex-direction: column;
+  }
+
+  .field-status {
+    flex: 1 1 auto;
+  }
+
+  .modal-footer {
+    flex-wrap: wrap;
+  }
 }
 </style>

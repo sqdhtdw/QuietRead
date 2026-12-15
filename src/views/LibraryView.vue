@@ -1,7 +1,21 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { confirm } from "@tauri-apps/plugin-dialog";
-import { BarChart2, BookOpen, FolderPlus, Moon, Search, Settings, Sun, Upload, X } from "lucide-vue-next";
+import {
+  BarChart2,
+  BookOpen,
+  CheckSquare,
+  Folder,
+  FolderPlus,
+  Menu,
+  Moon,
+  Search,
+  Settings,
+  Sun,
+  Upload,
+  X,
+} from "lucide-vue-next";
+import DrawerShell from "@/components/layout/DrawerShell.vue";
 import TitleBar from "@/components/layout/TitleBar.vue";
 import BatchActionBar from "@/components/library/BatchActionBar.vue";
 import BatchDeleteDialog from "@/components/library/BatchDeleteDialog.vue";
@@ -18,6 +32,7 @@ import { libraryStore } from "@/stores/library";
 import { providerStore } from "@/stores/provider";
 import { settingsStore } from "@/stores/settings";
 import type { BookSummary, SettingsTabId, TagItem } from "@/types";
+import { isIosPlatform } from "@/utils/platform";
 
 const emit = defineEmits<{
   openBook: [bookId: string];
@@ -40,6 +55,28 @@ const searchDialogOpen = ref(false);
 const statsOpen = ref(false);
 const batchDeleteOpen = ref(false);
 const batchDeleting = ref(false);
+const mobileMenuOpen = ref(false);
+const isNarrowViewport = ref(typeof window !== "undefined" ? window.innerWidth < 640 : false);
+
+function syncNarrowViewport() {
+  if (typeof window === "undefined") return;
+  isNarrowViewport.value = window.innerWidth < 640;
+  if (!isNarrowViewport.value && mobileMenuOpen.value) {
+    mobileMenuOpen.value = false;
+  }
+}
+
+const useMobileEmptyCopy = computed(() => isIosPlatform() || isNarrowViewport.value);
+const emptyShelfDesc = computed(() =>
+  useMobileEmptyCopy.value
+    ? "点击下方按钮从系统「文件」导入 TXT、EPUB 书籍，或在其他应用中选择「用 QuietRead 打开」。"
+    : "将本地 TXT、EPUB 文件或文件夹拖入窗口，或点击下方按钮导入。",
+);
+
+function selectGroupFromDrawer(filter: Parameters<typeof libraryStore.setGroupFilter>[0]) {
+  libraryStore.setGroupFilter(filter);
+  mobileMenuOpen.value = false;
+}
 
 function openSettingsAt(tab: SettingsTabId) {
   settingsInitialTab.value = tab;
@@ -193,6 +230,10 @@ async function handleConfirmBatchDelete(deleteLocalCache: boolean) {
 }
 
 function handleLibraryKeyDown(event: KeyboardEvent) {
+  if (event.key === "Escape" && mobileMenuOpen.value) {
+    mobileMenuOpen.value = false;
+    return;
+  }
   if (
     event.key === "Escape" &&
     lib.batchMode &&
@@ -208,8 +249,10 @@ function handleLibraryKeyDown(event: KeyboardEvent) {
 }
 
 onMounted(() => {
+  syncNarrowViewport();
   void libraryStore.refreshAll();
   window.addEventListener("keydown", handleLibraryKeyDown);
+  window.addEventListener("resize", syncNarrowViewport, { passive: true });
 });
 
 onBeforeUnmount(() => {
@@ -217,6 +260,7 @@ onBeforeUnmount(() => {
     window.clearTimeout(searchTimer);
   }
   window.removeEventListener("keydown", handleLibraryKeyDown);
+  window.removeEventListener("resize", syncNarrowViewport);
 });
 </script>
 
@@ -224,7 +268,25 @@ onBeforeUnmount(() => {
   <div class="library-page">
     <div class="library-scroll-host">
       <div class="library-sticky-chrome">
-        <TitleBar title="QuietRead" glass>
+        <TitleBar title="QuietRead" glass mobile-stack-center>
+          <template #left>
+            <div class="library-brand-row" data-tauri-drag-region>
+              <button
+                type="button"
+                class="icon-btn mobile-menu-btn"
+                title="打开菜单"
+                aria-label="打开侧边栏菜单"
+                @click="mobileMenuOpen = true"
+              >
+                <Menu :size="18" :stroke-width="1.7" />
+              </button>
+              <div class="library-brand" data-tauri-drag-region>
+                <BookOpen :size="15" :stroke-width="1.6" class="library-brand-icon" />
+                <span class="library-brand-name" data-tauri-drag-region>QuietRead</span>
+              </div>
+            </div>
+          </template>
+
           <template #center>
             <div class="search-box">
               <Search :size="13.5" :stroke-width="1.7" class="search-icon" />
@@ -250,7 +312,7 @@ onBeforeUnmount(() => {
           <template #right>
             <button
               type="button"
-              class="icon-btn"
+              class="icon-btn desktop-only-tool"
               :title="isDark ? '切换素白纸色' : '切换墨夜模式'"
               :aria-label="isDark ? '切换素白纸色' : '切换墨夜模式'"
               @click="toggleQuickTheme"
@@ -260,7 +322,7 @@ onBeforeUnmount(() => {
             </button>
             <button
               type="button"
-              class="icon-btn"
+              class="icon-btn desktop-only-tool"
               title="阅读统计"
               aria-label="阅读统计"
               @click="statsOpen = true"
@@ -269,7 +331,7 @@ onBeforeUnmount(() => {
             </button>
             <button
               type="button"
-              class="icon-btn"
+              class="icon-btn desktop-only-tool"
               title="系统设置"
               aria-label="系统设置"
               @click="openSettingsAt('general')"
@@ -356,7 +418,7 @@ onBeforeUnmount(() => {
         <div v-else-if="lib.books.length === 0 && !hasActiveFilter" class="empty-state">
           <BookOpen :size="32" :stroke-width="1.3" class="empty-icon" />
           <h2 class="empty-title">书架尚空</h2>
-          <p class="empty-desc">将本地 TXT、EPUB 文件或文件夹拖入窗口，或点击下方按钮导入。</p>
+          <p class="empty-desc">{{ emptyShelfDesc }}</p>
           <button
             type="button"
             class="btn btn-primary empty-action"
@@ -517,6 +579,103 @@ onBeforeUnmount(() => {
       @close="settingsOpen = false"
       @restored="void libraryStore.refreshAll()"
     />
+
+    <DrawerShell
+      :open="mobileMenuOpen"
+      title="QuietRead"
+      side="left"
+      :width="280"
+      @close="mobileMenuOpen = false"
+    >
+      <div class="mobile-nav-body">
+        <div class="mobile-nav-section">
+          <p class="mobile-nav-heading">常用功能</p>
+          <button
+            type="button"
+            class="mobile-nav-item"
+            @click="
+              toggleQuickTheme();
+              mobileMenuOpen = false;
+            "
+          >
+            <Sun v-if="isDark" :size="16" :stroke-width="1.6" />
+            <Moon v-else :size="16" :stroke-width="1.6" />
+            <span>{{ isDark ? "切换为素白纸色" : "切换为墨夜模式" }}</span>
+          </button>
+          <button
+            type="button"
+            class="mobile-nav-item"
+            @click="
+              mobileMenuOpen = false;
+              statsOpen = true;
+            "
+          >
+            <BarChart2 :size="16" :stroke-width="1.6" />
+            <span>阅读统计</span>
+          </button>
+          <button
+            type="button"
+            class="mobile-nav-item"
+            @click="
+              mobileMenuOpen = false;
+              handleToggleBatch();
+            "
+          >
+            <CheckSquare :size="16" :stroke-width="1.6" />
+            <span>{{ lib.batchMode ? "退出批量整理" : "批量整理书架" }}</span>
+          </button>
+          <button
+            type="button"
+            class="mobile-nav-item"
+            @click="
+              mobileMenuOpen = false;
+              openSettingsAt('general');
+            "
+          >
+            <Settings :size="16" :stroke-width="1.6" />
+            <span>系统设置</span>
+          </button>
+        </div>
+
+        <div class="mobile-nav-section">
+          <p class="mobile-nav-heading">书架分组</p>
+          <button
+            type="button"
+            class="mobile-nav-item"
+            :class="{ 'is-active': lib.groupFilter.mode === 'all' }"
+            @click="selectGroupFromDrawer({ mode: 'all' })"
+          >
+            <BookOpen :size="15.5" :stroke-width="1.6" />
+            <span class="mobile-nav-label text-ellipsis">全部书籍</span>
+            <span class="mobile-nav-count tabular-nums">{{ lib.allBooksCount }}</span>
+          </button>
+          <button
+            v-for="group in lib.groups"
+            :key="group.name"
+            type="button"
+            class="mobile-nav-item"
+            :class="{
+              'is-active': lib.groupFilter.mode === 'group' && lib.groupFilter.name === group.name,
+            }"
+            @click="selectGroupFromDrawer({ mode: 'group', name: group.name })"
+          >
+            <Folder :size="15.5" :stroke-width="1.6" />
+            <span class="mobile-nav-label text-ellipsis">{{ group.name }}</span>
+            <span class="mobile-nav-count tabular-nums">{{ group.bookCount }}</span>
+          </button>
+          <button
+            type="button"
+            class="mobile-nav-item"
+            :class="{ 'is-active': lib.groupFilter.mode === 'ungrouped' }"
+            @click="selectGroupFromDrawer({ mode: 'ungrouped' })"
+          >
+            <Folder :size="15.5" :stroke-width="1.6" />
+            <span class="mobile-nav-label text-ellipsis">未分组</span>
+            <span class="mobile-nav-count tabular-nums">{{ lib.ungroupedCount }}</span>
+          </button>
+        </div>
+      </div>
+    </DrawerShell>
   </div>
 </template>
 
@@ -548,12 +707,49 @@ onBeforeUnmount(() => {
   position: sticky;
   top: 0;
   z-index: var(--z-sticky);
+  padding-top: var(--safe-top);
   background-color: var(--glass-bg);
   backdrop-filter: var(--glass-filter);
   -webkit-backdrop-filter: var(--glass-filter);
   border-bottom: 1px solid var(--glass-border);
   box-shadow: 0 1px 0 var(--glass-border);
   flex-shrink: 0;
+}
+
+.library-brand-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.mobile-menu-btn {
+  display: none;
+  flex-shrink: 0;
+  width: 34px;
+  height: 34px;
+  border-radius: var(--radius-sm);
+}
+
+.library-brand {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--text-primary);
+  font-size: 13.5px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.library-brand-icon {
+  flex-shrink: 0;
+}
+
+.library-brand-name {
+  line-height: 1;
+  white-space: nowrap;
 }
 
 .library-controls-stack {
@@ -625,6 +821,8 @@ onBeforeUnmount(() => {
   padding: 0 12px;
   border-radius: var(--radius-pill);
   font-size: 12.5px;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .import-banner {
@@ -639,11 +837,12 @@ onBeforeUnmount(() => {
 
 .shelf-scroll {
   flex: 1;
-  padding: 26px 32px 48px;
+  padding: 26px calc(32px + var(--safe-right)) calc(48px + var(--safe-bottom))
+    calc(32px + var(--safe-left));
 }
 
 .shelf-scroll.has-batch-bar {
-  padding-bottom: 84px;
+  padding-bottom: calc(96px + var(--safe-bottom));
 }
 
 .shelf-grid {
@@ -697,5 +896,141 @@ onBeforeUnmount(() => {
   margin-top: 8px;
   border-radius: var(--radius-pill);
   padding: 0 18px;
+}
+
+.mobile-nav-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+
+.mobile-nav-section {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.mobile-nav-heading {
+  margin: 0 0 4px;
+  padding: 0 10px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text-muted);
+  letter-spacing: 0.02em;
+}
+
+.mobile-nav-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-height: 40px;
+  padding: 0 12px;
+  border-radius: var(--radius-sm);
+  font-size: 14px;
+  color: var(--text-primary);
+  text-align: left;
+  transition: background-color var(--transition-fast), color var(--transition-fast);
+}
+
+.mobile-nav-item:hover {
+  background-color: var(--bg-hover);
+}
+
+.mobile-nav-item.is-active {
+  background-color: var(--accent-soft);
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.mobile-nav-label {
+  flex: 1;
+  min-width: 0;
+}
+
+.mobile-nav-count {
+  font-size: 12px;
+  color: var(--text-muted);
+  flex-shrink: 0;
+}
+
+.mobile-nav-item.is-active .mobile-nav-count {
+  color: var(--accent);
+}
+
+@media (max-width: 639px) {
+  .mobile-menu-btn {
+    display: inline-flex;
+  }
+
+  .desktop-only-tool {
+    display: none;
+  }
+
+  .library-brand {
+    font-size: 15px;
+  }
+
+  .library-brand-icon {
+    display: none;
+  }
+
+  .import-btn {
+    height: 32px;
+    padding: 0 12px;
+    font-size: 13px;
+  }
+
+  .search-box {
+    width: 100%;
+    max-width: none;
+  }
+
+  .search-input {
+    height: 36px;
+    padding: 0 34px 0 34px;
+    font-size: 16px;
+  }
+
+  .search-icon {
+    left: 12px;
+  }
+
+  .search-clear {
+    right: 8px;
+    width: 22px;
+    height: 22px;
+  }
+
+  .import-banner {
+    padding: 6px 14px;
+  }
+
+  .shelf-scroll {
+    padding: 18px calc(14px + var(--safe-right)) calc(36px + var(--safe-bottom))
+      calc(14px + var(--safe-left));
+  }
+
+  .shelf-scroll.has-batch-bar {
+    padding-bottom: calc(116px + var(--safe-bottom));
+  }
+
+  .shelf-grid {
+    grid-template-columns: repeat(auto-fill, minmax(104px, 1fr));
+    gap: 20px 14px;
+  }
+
+  .empty-state {
+    padding: 0 16px;
+  }
+
+  .empty-desc {
+    max-width: 280px;
+    line-height: 1.6;
+  }
 }
 </style>

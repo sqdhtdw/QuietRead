@@ -93,12 +93,13 @@ const emit = defineEmits<{
 .auto-read-bar {
   position: absolute;
   left: 50%;
-  bottom: 16px;
+  bottom: calc(16px + var(--safe-bottom));
   z-index: var(--z-reader-chrome);
   transform: translate(-50%, 0);
   display: inline-flex;
   align-items: center;
   gap: 8px;
+  max-width: calc(100% - 24px - var(--safe-left) - var(--safe-right));
   height: 36px;
   padding: 0 10px 0 14px;
   border: 1px solid var(--glass-border);

@@ -49,7 +49,7 @@ const emit = defineEmits<{
 <style scoped>
 .drawer-layer {
   position: fixed;
-  inset: var(--titlebar-height) 0 0 0;
+  inset: calc(var(--titlebar-height) + var(--safe-top)) 0 0 0;
   z-index: var(--z-drawer);
   display: flex;
   background-color: var(--backdrop-dim);
@@ -58,7 +58,7 @@ const emit = defineEmits<{
 .drawer-panel {
   position: absolute;
   top: 8px;
-  bottom: 8px;
+  bottom: calc(8px + var(--safe-bottom));
   max-width: 88vw;
   display: flex;
   flex-direction: column;
@@ -74,11 +74,11 @@ const emit = defineEmits<{
 }
 
 .drawer-panel.is-right {
-  right: 8px;
+  right: calc(8px + var(--safe-right));
 }
 
 .drawer-panel.is-left {
-  left: 8px;
+  left: calc(8px + var(--safe-left));
 }
 
 .drawer-header {
@@ -136,5 +136,61 @@ const emit = defineEmits<{
 .drawer-fade-enter-from .drawer-panel.is-left,
 .drawer-fade-leave-to .drawer-panel.is-left {
   transform: translateX(-20px);
+}
+
+@media (max-width: 639px) {
+  .drawer-layer {
+    inset: 0;
+  }
+
+  .drawer-panel {
+    top: 0;
+    bottom: 0;
+    max-width: min(86vw, 340px);
+    border-radius: 0;
+    border-top: none;
+    border-bottom: none;
+    background-color: var(--bg-elevated);
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+  }
+
+  .drawer-panel.is-left {
+    left: 0;
+    right: auto;
+    border-left: none;
+    border-top-right-radius: var(--radius-lg);
+    border-bottom-right-radius: var(--radius-lg);
+    padding-left: var(--safe-left);
+  }
+
+  .drawer-panel.is-right {
+    right: 0;
+    left: auto;
+    border-right: none;
+    border-top-left-radius: var(--radius-lg);
+    border-bottom-left-radius: var(--radius-lg);
+    padding-right: var(--safe-right);
+  }
+
+  .drawer-header {
+    height: auto;
+    min-height: calc(48px + var(--safe-top));
+    padding: calc(var(--safe-top) + 6px) 12px 10px 16px;
+  }
+
+  .drawer-body {
+    padding-bottom: var(--safe-bottom);
+  }
+
+  .drawer-fade-enter-from .drawer-panel.is-left,
+  .drawer-fade-leave-to .drawer-panel.is-left {
+    transform: translateX(-100%);
+  }
+
+  .drawer-fade-enter-from .drawer-panel.is-right,
+  .drawer-fade-leave-to .drawer-panel.is-right {
+    transform: translateX(100%);
+  }
 }
 </style>

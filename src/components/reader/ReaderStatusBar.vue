@@ -2,6 +2,9 @@
 import { computed } from "vue";
 import { ChevronLeft, ChevronRight, PictureInPicture2 } from "lucide-vue-next";
 import { formatPercent } from "@/utils/format";
+import { isDesktopPlatform } from "@/utils/platform";
+
+const showDesktopMiniAction = isDesktopPlatform();
 
 const props = defineProps<{
   chapterIndex: number;
@@ -98,6 +101,7 @@ const autoFlipWidth = computed(
       <span class="status-dot">·</span>
       <span>{{ percentText }}</span>
       <button
+        v-if="showDesktopMiniAction"
         type="button"
         class="status-btn status-mini-btn"
         title="摸鱼小窗 (Alt+M)"
@@ -117,8 +121,9 @@ const autoFlipWidth = computed(
   display: flex;
   align-items: center;
   gap: 16px;
-  height: 32px;
-  padding: 0 18px;
+  min-height: calc(32px + var(--safe-bottom));
+  padding: 4px calc(18px + var(--safe-right)) calc(4px + var(--safe-bottom))
+    calc(18px + var(--safe-left));
   border-top: 1px solid var(--glass-border);
   background-color: var(--glass-bg-reader);
   backdrop-filter: var(--glass-filter);
@@ -200,5 +205,27 @@ const autoFlipWidth = computed(
 .status-dot {
   margin: 0 5px;
   color: var(--text-muted);
+}
+
+@media (max-width: 639px) {
+  .status-bar {
+    gap: 8px;
+    min-height: calc(40px + var(--safe-bottom));
+    padding: 6px calc(12px + var(--safe-right)) calc(6px + var(--safe-bottom))
+      calc(12px + var(--safe-left));
+    background-color: var(--glass-bg-reader);
+    background-color: color-mix(in srgb, var(--bg-reader) 94%, transparent);
+  }
+
+  .status-btn {
+    height: 28px;
+    padding: 0 7px;
+    white-space: nowrap;
+    flex-shrink: 0;
+  }
+
+  .status-mini-btn {
+    display: none;
+  }
 }
 </style>

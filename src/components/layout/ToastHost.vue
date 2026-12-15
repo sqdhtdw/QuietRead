@@ -45,13 +45,14 @@ function handleAction(item: ToastMessage) {
 .toast-host {
   position: fixed;
   left: 50%;
-  bottom: 24px;
+  bottom: calc(24px + var(--safe-bottom));
   transform: translateX(-50%);
   z-index: var(--z-toast);
   display: flex;
   flex-direction: column;
   align-items: center;
   gap: 8px;
+  max-width: calc(100vw - 24px - var(--safe-left) - var(--safe-right));
   pointer-events: none;
 }
 
@@ -59,7 +60,7 @@ function handleAction(item: ToastMessage) {
   display: inline-flex;
   align-items: center;
   gap: 8px;
-  max-width: 460px;
+  max-width: min(460px, calc(100vw - 24px));
   padding: 9px 16px;
   border-radius: var(--radius-pill);
   border: 1px solid var(--glass-border);

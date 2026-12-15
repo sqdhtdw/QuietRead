@@ -678,4 +678,29 @@ function handleMenuClick(event: MouseEvent) {
 .card-list:hover .list-more {
   opacity: 1;
 }
+
+@media (hover: none) {
+  .more-trigger {
+    opacity: 0.88;
+  }
+
+  .list-more {
+    opacity: 0.88;
+  }
+}
+
+@media (max-width: 639px) {
+  .card-list {
+    gap: 10px;
+    padding: 10px 10px;
+  }
+
+  .list-progress {
+    width: 64px;
+  }
+
+  .list-time {
+    display: none;
+  }
+}
 </style>

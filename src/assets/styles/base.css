@@ -1,3 +1,8 @@
+html,
+body {
+  overscroll-behavior: none;
+}
+
 body {
   font-family: var(--font-ui);
   font-size: 14px;
@@ -76,6 +81,8 @@ button:focus-visible {
   font-size: 13px;
   font-weight: 500;
   line-height: 1;
+  white-space: nowrap;
+  flex-shrink: 0;
   border: 1px solid var(--border-subtle);
   background-color: var(--bg-elevated);
   color: var(--text-primary);
@@ -128,4 +135,13 @@ button:focus-visible {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* 移动端防 iOS WKWebView 聚焦表单时自动放大整个视口 */
+@media (max-width: 639px) {
+  input:not([type="checkbox"]):not([type="radio"]):not([type="range"]),
+  textarea,
+  select {
+    font-size: 16px !important;
+  }
 }

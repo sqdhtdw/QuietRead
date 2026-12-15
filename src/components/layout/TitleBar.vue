@@ -8,6 +8,7 @@ defineProps<{
   title?: string;
   subtle?: boolean;
   glass?: boolean;
+  mobileStackCenter?: boolean;
 }>();
 
 const showDesktopWindowControls = isDesktopPlatform();
@@ -82,7 +83,11 @@ onBeforeUnmount(() => {
 <template>
   <header
     class="titlebar"
-    :class="{ 'is-subtle': subtle, 'is-glass': glass }"
+    :class="{
+      'is-subtle': subtle,
+      'is-glass': glass,
+      'is-mobile-stacked': mobileStackCenter,
+    }"
     data-tauri-drag-region
   >
     <div class="titlebar-left" data-tauri-drag-region>
@@ -231,5 +236,78 @@ onBeforeUnmount(() => {
 .win-btn-close:hover {
   background-color: var(--danger);
   color: #ffffff;
+}
+
+@media (max-width: 639px) {
+  .titlebar {
+    gap: 8px;
+    padding-left: calc(12px + var(--safe-left));
+    padding-right: calc(12px + var(--safe-right));
+  }
+
+  .titlebar-win-controls {
+    display: none;
+  }
+
+  .titlebar:not(.is-mobile-stacked) .titlebar-left {
+    flex: 1 1 0;
+    min-width: 0;
+  }
+
+  .titlebar:not(.is-mobile-stacked) .titlebar-center {
+    display: none;
+  }
+
+  .titlebar:not(.is-mobile-stacked) .titlebar-right {
+    flex: 0 0 auto;
+    max-width: calc(100% - 44px);
+    min-width: 0;
+  }
+
+  .titlebar:not(.is-mobile-stacked) .titlebar-tools {
+    padding-right: 0;
+    gap: 2px;
+    overflow-x: auto;
+    scrollbar-width: none;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  .titlebar:not(.is-mobile-stacked) .titlebar-tools::-webkit-scrollbar {
+    display: none;
+  }
+
+  .titlebar-tools {
+    padding-right: 0;
+    gap: 6px;
+  }
+
+  .titlebar.is-mobile-stacked {
+    flex-wrap: wrap;
+    height: auto;
+    min-height: 46px;
+    padding: 6px calc(12px + var(--safe-right)) 8px calc(12px + var(--safe-left));
+    row-gap: 8px;
+  }
+
+  .titlebar.is-mobile-stacked .titlebar-left {
+    order: 1;
+    flex: 1 1 auto;
+    height: 36px;
+    min-width: 0;
+  }
+
+  .titlebar.is-mobile-stacked .titlebar-right {
+    order: 2;
+    flex: 0 0 auto;
+    height: 36px;
+  }
+
+  .titlebar.is-mobile-stacked .titlebar-center {
+    order: 3;
+    flex: 0 0 100%;
+    width: 100%;
+    height: auto;
+    justify-content: stretch;
+  }
 }
 </style>

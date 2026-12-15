@@ -196,8 +196,11 @@ function emitPageState(commit: boolean) {
 function computePageGeometry() {
   const wrap = wrapEl.value;
   if (!wrap || !isPaginated.value) return;
-  const wrapWidth = Math.floor(wrap.clientWidth);
-  const wrapHeight = Math.floor(wrap.clientHeight);
+  const cs = window.getComputedStyle(wrap);
+  const padX = (parseFloat(cs.paddingLeft) || 0) + (parseFloat(cs.paddingRight) || 0);
+  const padY = (parseFloat(cs.paddingTop) || 0) + (parseFloat(cs.paddingBottom) || 0);
+  const wrapWidth = Math.floor(wrap.clientWidth - padX);
+  const wrapHeight = Math.floor(wrap.clientHeight - padY);
   if (wrapWidth <= 0 || wrapHeight <= 0) return;
 
   const isMini = Boolean(props.miniMode);
@@ -206,9 +209,10 @@ function computePageGeometry() {
   const gap = cols === 2 ? DUAL_COL_GAP : SINGLE_COL_GAP;
   const topInset = isMini ? MINI_PAGE_INSET : PAGE_TOP_INSET;
   const bottomInset = isMini ? MINI_PAGE_INSET : PAGE_BOTTOM_INSET;
+  const minSidePad = wrapWidth < 640 ? 16 : 24;
   const sidePad = isMini
     ? MINI_PAGE_INSET
-    : Math.max(24, Math.min(Math.floor(props.pagePaddingX), Math.floor(wrapWidth * 0.1)));
+    : Math.max(minSidePad, Math.min(Math.floor(props.pagePaddingX), Math.floor(wrapWidth * 0.1)));
   const availWidth = Math.max(isMini ? 180 : 260, wrapWidth - sidePad * 2);
   const nextHeight = Math.max(isMini ? 100 : 180, wrapHeight - topInset - bottomInset);
 
@@ -903,7 +907,13 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div ref="wrapEl" class="reader-canvas-wrap" @click="handleWrapClick" @mouseup="scheduleSelectionInspect">
+  <div
+    ref="wrapEl"
+    class="reader-canvas-wrap"
+    :class="{ 'is-paginated-wrap': isPaginated }"
+    @click="handleWrapClick"
+    @mouseup="scheduleSelectionInspect"
+  >
     <main
       ref="scrollEl"
       class="reader-scroll"
@@ -1020,6 +1030,10 @@ onBeforeUnmount(() => {
   background-color: var(--bg-reader);
 }
 
+.reader-canvas-wrap.is-paginated-wrap {
+  padding: var(--safe-top) var(--safe-right) var(--safe-bottom) var(--safe-left);
+}
+
 /* 高刷流畅度红线：滚动容器严禁 backdrop-filter、filter blur 与重阴影 */
 .reader-scroll {
   flex: 1;
@@ -1070,7 +1084,9 @@ onBeforeUnmount(() => {
 .reader-article {
   max-width: calc(var(--reader-content-width) + var(--reader-page-padding-x) * 2);
   margin: 0 auto;
-  padding: calc(var(--titlebar-height) + 38px) var(--reader-page-padding-x) 84px;
+  padding: calc(var(--titlebar-height) + var(--safe-top) + 38px)
+    calc(var(--reader-page-padding-x) + var(--safe-right)) calc(84px + var(--safe-bottom))
+    calc(var(--reader-page-padding-x) + var(--safe-left));
   font-family: var(--reader-font-family);
   font-size: var(--reader-font-size);
   font-weight: var(--reader-font-weight);
@@ -1304,15 +1320,15 @@ onBeforeUnmount(() => {
 }
 
 .edge-switch-hint.is-top {
-  top: 18px;
+  top: calc(18px + var(--safe-top));
 }
 
 .edge-switch-hint.is-top.is-below-topbar {
-  top: calc(var(--titlebar-height) + 12px);
+  top: calc(var(--titlebar-height) + var(--safe-top) + 12px);
 }
 
 .edge-switch-hint.is-bottom {
-  bottom: 18px;
+  bottom: calc(18px + var(--safe-bottom));
 }
 
 .edge-hint-icon {
@@ -1571,5 +1587,27 @@ onBeforeUnmount(() => {
 
 .state-text {
   margin: 0;
+}
+
+@media (max-width: 639px) {
+  .reader-scroll {
+    scrollbar-gutter: auto;
+  }
+
+  .reader-article:not(.is-paginated):not(.is-mini) {
+    padding: calc(var(--titlebar-height) + var(--safe-top) + 24px)
+      calc(clamp(16px, var(--reader-page-padding-x), 24px) + var(--safe-right))
+      calc(88px + var(--safe-bottom))
+      calc(clamp(16px, var(--reader-page-padding-x), 24px) + var(--safe-left));
+  }
+
+  .chapter-nav {
+    margin-top: 40px;
+    padding-top: 20px;
+  }
+
+  .chapter-nav-btn {
+    padding: 0 16px;
+  }
 }
 </style>

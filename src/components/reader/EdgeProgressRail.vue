@@ -197,9 +197,9 @@ function handleClickTick(tick: RailTick) {
 <style scoped>
 .edge-rail {
   position: absolute;
-  top: calc(var(--titlebar-height) + 12px);
-  bottom: 42px;
-  right: 6px;
+  top: calc(var(--titlebar-height) + var(--safe-top) + 12px);
+  bottom: calc(42px + var(--safe-bottom));
+  right: calc(6px + var(--safe-right));
   width: 10px;
   z-index: var(--z-sticky);
   user-select: none;

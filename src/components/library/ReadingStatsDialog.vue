@@ -257,13 +257,15 @@ onBeforeUnmount(() => {
   display: flex;
   align-items: center;
   justify-content: center;
-  padding: 24px;
+  padding: calc(20px + var(--safe-top)) calc(16px + var(--safe-right))
+    calc(20px + var(--safe-bottom)) calc(16px + var(--safe-left));
   background-color: var(--backdrop-dim);
 }
 
 .stats-card {
   width: 100%;
   max-width: 620px;
+  max-height: calc(100dvh - 40px - var(--safe-top) - var(--safe-bottom));
   background-color: var(--bg-elevated);
   border: 1px solid var(--border-strong);
   border-radius: var(--radius-md);
@@ -305,6 +307,7 @@ onBeforeUnmount(() => {
   display: flex;
   flex-direction: column;
   gap: 18px;
+  overflow-y: auto;
 }
 
 .metric-grid {

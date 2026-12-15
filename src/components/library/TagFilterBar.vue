@@ -289,6 +289,7 @@ onBeforeUnmount(() => {
   min-width: 0;
   overflow-x: auto;
   scrollbar-width: none;
+  -webkit-overflow-scrolling: touch;
 }
 
 .filter-scroll::-webkit-scrollbar {
@@ -317,6 +318,7 @@ onBeforeUnmount(() => {
   font-weight: 450;
   color: var(--text-secondary);
   white-space: nowrap;
+  flex-shrink: 0;
   transition:
     background-color var(--transition-fast),
     color var(--transition-fast),
@@ -358,6 +360,8 @@ onBeforeUnmount(() => {
   border: 1px solid transparent;
   font-size: 12px;
   color: var(--text-secondary);
+  white-space: nowrap;
+  flex-shrink: 0;
   transition:
     background-color var(--transition-fast),
     color var(--transition-fast),
@@ -397,6 +401,8 @@ onBeforeUnmount(() => {
   border: 1px dashed var(--border-strong);
   font-size: 11.5px;
   color: var(--text-muted);
+  white-space: nowrap;
+  flex-shrink: 0;
   transition:
     color var(--transition-fast),
     border-color var(--transition-fast),
@@ -547,5 +553,49 @@ onBeforeUnmount(() => {
 .tag-menu-item.is-danger:hover {
   background-color: var(--danger);
   color: #ffffff;
+}
+
+@media (max-width: 639px) {
+  .filter-bar {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 8px;
+    padding: 4px calc(12px + var(--safe-right)) 10px calc(12px + var(--safe-left));
+  }
+
+  .filter-scroll {
+    width: 100%;
+    padding: 1px 0;
+  }
+
+  .segmented-item {
+    height: 26px;
+    padding: 0 10px;
+  }
+
+  .filter-chip,
+  .filter-add-btn {
+    height: 27px;
+  }
+
+  .tag-inline-input {
+    height: 30px;
+    font-size: 16px;
+  }
+
+  .filter-controls {
+    width: 100%;
+    justify-content: space-between;
+  }
+
+  .sort-select {
+    height: 30px;
+    font-size: 16px;
+  }
+
+  .batch-toggle-btn {
+    height: 30px;
+    margin-left: auto;
+  }
 }
 </style>

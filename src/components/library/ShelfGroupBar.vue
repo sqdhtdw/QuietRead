@@ -236,9 +236,11 @@ onBeforeUnmount(() => {
   display: flex;
   align-items: center;
   gap: 5px;
+  width: 100%;
   min-width: 0;
   overflow-x: auto;
   scrollbar-width: none;
+  -webkit-overflow-scrolling: touch;
   padding: 2px 0;
 }
 
@@ -380,5 +382,21 @@ onBeforeUnmount(() => {
   height: 1px;
   margin: 4px 6px;
   background-color: var(--border-subtle);
+}
+
+@media (max-width: 639px) {
+  .group-bar {
+    padding: 4px calc(12px + var(--safe-right)) 2px calc(12px + var(--safe-left));
+  }
+
+  .group-tab,
+  .group-add-btn {
+    height: 28px;
+  }
+
+  .group-inline-input {
+    height: 30px;
+    font-size: 16px;
+  }
 }
 </style>

@@ -167,7 +167,7 @@ onBeforeUnmount(() => {
 .batch-bar {
   position: fixed;
   left: 50%;
-  bottom: 18px;
+  bottom: calc(18px + var(--safe-bottom));
   transform: translateX(-50%);
   z-index: var(--z-reader-chrome);
   width: min(920px, calc(100vw - 48px));
@@ -336,5 +336,40 @@ onBeforeUnmount(() => {
   width: 26px;
   height: 26px;
   flex-shrink: 0;
+}
+
+@media (max-width: 639px) {
+  .batch-bar {
+    width: calc(100vw - 24px - var(--safe-left) - var(--safe-right));
+    bottom: calc(12px + var(--safe-bottom));
+    flex-direction: column;
+    align-items: stretch;
+    gap: 8px;
+    padding: 10px 12px;
+  }
+
+  .batch-left {
+    justify-content: space-between;
+  }
+
+  .batch-hint {
+    display: none;
+  }
+
+  .batch-actions {
+    width: 100%;
+    overflow-x: auto;
+    scrollbar-width: none;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  .batch-actions::-webkit-scrollbar {
+    display: none;
+  }
+
+  .popover-input {
+    height: 32px;
+    font-size: 16px;
+  }
 }
 </style>

@@ -114,6 +114,15 @@ onBeforeUnmount(() => {
           <aside class="settings-sidebar">
             <div class="sidebar-header">
               <h2 class="modal-title">设置</h2>
+              <button
+                type="button"
+                class="icon-btn close-btn mobile-close-btn"
+                title="关闭 (Esc)"
+                aria-label="关闭"
+                @click="handleClose"
+              >
+                <X :size="16" :stroke-width="1.7" />
+              </button>
             </div>
             <nav class="settings-nav" role="tablist" aria-label="设置分类">
               <button
@@ -177,7 +186,8 @@ onBeforeUnmount(() => {
   display: flex;
   align-items: center;
   justify-content: center;
-  padding: 24px;
+  padding: calc(24px + var(--safe-top)) calc(24px + var(--safe-right))
+    calc(24px + var(--safe-bottom)) calc(24px + var(--safe-left));
   background-color: var(--backdrop-dim);
 }
 
@@ -216,9 +226,14 @@ onBeforeUnmount(() => {
 .sidebar-header {
   display: flex;
   align-items: center;
+  justify-content: space-between;
   height: 48px;
   padding: 0 18px;
   flex-shrink: 0;
+}
+
+.mobile-close-btn {
+  display: none;
 }
 
 .modal-title {
@@ -781,5 +796,126 @@ onBeforeUnmount(() => {
   outline: none;
   border-color: var(--accent);
   box-shadow: 0 0 0 3px var(--accent-soft);
+}
+
+@media (max-width: 639px) {
+  .modal-backdrop {
+    padding: 0;
+  }
+
+  .modal-card {
+    max-width: none;
+    width: 100%;
+    height: 100%;
+    max-height: none;
+    border: none;
+    border-radius: 0;
+  }
+
+  .modal-body-split {
+    flex-direction: column;
+  }
+
+  .settings-sidebar {
+    flex: 0 0 auto;
+    width: 100%;
+    padding-top: var(--safe-top);
+    padding-left: var(--safe-left);
+    padding-right: var(--safe-right);
+    border-right: none;
+    border-bottom: 1px solid var(--glass-border);
+  }
+
+  .sidebar-header {
+    height: 46px;
+    padding: 0 12px 0 16px;
+  }
+
+  .mobile-close-btn {
+    display: inline-flex;
+  }
+
+  .settings-main .modal-header {
+    display: none;
+  }
+
+  .settings-nav {
+    flex-direction: row;
+    align-items: center;
+    gap: 6px;
+    padding: 0 12px 10px;
+    overflow-x: auto;
+    overflow-y: hidden;
+    scrollbar-width: none;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  .settings-nav::-webkit-scrollbar {
+    display: none;
+  }
+
+  .nav-item {
+    width: auto;
+    height: 32px;
+    padding: 0 12px;
+    border-radius: var(--radius-pill);
+    white-space: nowrap;
+    flex-shrink: 0;
+  }
+
+  .modal-scroll {
+    padding: 14px calc(14px + var(--safe-right)) calc(24px + var(--safe-bottom))
+      calc(14px + var(--safe-left));
+  }
+
+  .modal-scroll :deep(.section) {
+    padding: 14px;
+  }
+
+  .modal-scroll :deep(.field-grid-2) {
+    grid-template-columns: 1fr;
+  }
+
+  .modal-scroll :deep(.setting-row:not(.is-clickable)),
+  .modal-scroll :deep(.section-head-row),
+  .modal-scroll :deep(.backup-actions),
+  .modal-scroll :deep(.path-picker-row),
+  .modal-scroll :deep(.bridge-footer-controls),
+  .modal-scroll :deep(.boss-row),
+  .modal-scroll :deep(.info-row) {
+    flex-wrap: wrap;
+  }
+
+  .modal-scroll :deep(.setting-row.is-clickable) {
+    flex-wrap: nowrap;
+    align-items: center;
+  }
+
+  .modal-scroll :deep(.setting-row.is-clickable .setting-label) {
+    flex: 1;
+    min-width: 0;
+    line-height: 1.45;
+  }
+
+  .modal-scroll :deep(.seg-group) {
+    max-width: 100%;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+
+  .modal-scroll :deep(.seg-btn) {
+    white-space: nowrap;
+    flex-shrink: 0;
+  }
+
+  .modal-scroll :deep(.text-input),
+  .modal-scroll :deep(.shortcut-input) {
+    height: 38px;
+    font-size: 16px;
+  }
+
+  .modal-scroll :deep(.prompt-textarea) {
+    font-size: 16px;
+  }
 }
 </style>

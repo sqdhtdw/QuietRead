@@ -31,6 +31,7 @@ import { toastStore } from "@/stores/toast";
 import { updaterStore } from "@/stores/updater";
 import type { BookHighlight, BookmarkItem, HighlightColor, PurifyScope, SettingsTabId } from "@/types";
 import { escapeRegexLiteral, type SelectionAnchor } from "@/utils/highlights";
+import { isIosPlatform } from "@/utils/platform";
 
 const TOP_TRIGGER_HEIGHT = 48;
 const MINI_TOP_TRIGGER_HEIGHT = 30;
@@ -81,6 +82,16 @@ let pagePersistTimer: number | null = null;
 let autoReadPatchTimer: number | null = null;
 let pendingAutoReadPatch: { autoScrollSpeed?: number; autoFlipIntervalSec?: number } = {};
 let lastSnapshot: ScrollSnapshot = { scrollRatio: 0, anchorSnippet: "" };
+let lastCenterToggleAt = 0;
+
+function isTouchChromeMode(): boolean {
+  if (isIosPlatform()) return true;
+  if (typeof window === "undefined") return false;
+  return (
+    window.innerWidth < 640 ||
+    Boolean(window.matchMedia?.("(hover: none), (pointer: coarse)").matches)
+  );
+}
 
 // 划词工具条与已有高亮浮层状态
 const selectionAnchor = ref<SelectionAnchor | null>(null);
@@ -369,7 +380,11 @@ function scheduleHideTopBar(delayMs = IDLE_HIDE_MS) {
   }, delayMs);
 }
 
-function handlePointerMove(event: MouseEvent) {
+function handlePointerMove(event: PointerEvent) {
+  // 仅响应真实鼠标移动，避免 iOS / 触控屏点击派发模拟指针事件误触发顶栏自动收起
+  if (event.pointerType && event.pointerType !== "mouse") {
+    return;
+  }
   if (
     event.clientX < 0 ||
     event.clientY < 0 ||
@@ -399,7 +414,7 @@ function handlePointerMove(event: MouseEvent) {
     return;
   }
 
-  if (chromePinnedOpen.value) return;
+  if (chromePinnedOpen.value || isTouchChromeMode()) return;
 
   const inTop = event.clientY <= TOP_TRIGGER_HEIGHT;
   if (inTop) {
@@ -456,7 +471,7 @@ function handleDocumentMouseLeave() {
   if (miniMode.value) {
     syncMiniFadeState(false);
   }
-  if (!chromePinnedOpen.value) {
+  if (!chromePinnedOpen.value && !isTouchChromeMode()) {
     topBarRevealed.value = false;
     scrollbarRevealed.value = false;
   }
@@ -474,12 +489,17 @@ function handleCenterClick() {
     return;
   }
   if (chromePinnedOpen.value) return;
+  lastCenterToggleAt = performance.now();
   if (topBarRevealed.value) {
     clearHideTimer();
     topBarRevealed.value = false;
   } else {
+    clearHideTimer();
     topBarRevealed.value = true;
-    scheduleHideTopBar(IDLE_HIDE_MS);
+    // 桌面鼠标模式保留空闲自动隐藏；触控屏/移动端保持展开，等待用户再次轻点中央或滚动收起
+    if (!isTouchChromeMode()) {
+      scheduleHideTopBar(IDLE_HIDE_MS);
+    }
   }
 }
 
@@ -487,7 +507,7 @@ watch(chromePinnedOpen, (pinned) => {
   if (pinned) {
     clearHideTimer();
     topBarRevealed.value = true;
-  } else {
+  } else if (!isTouchChromeMode()) {
     scheduleHideTopBar(IDLE_HIDE_MS);
   }
 });
@@ -583,6 +603,14 @@ const scrollTracker = useScrollProgress({
     if (isPaginated.value) return;
     lastSnapshot = snap;
     readerStore.updateLiveScroll(snap.scrollRatio);
+    if (
+      isTouchChromeMode() &&
+      topBarRevealed.value &&
+      !chromePinnedOpen.value &&
+      performance.now() - lastCenterToggleAt > 240
+    ) {
+      topBarRevealed.value = false;
+    }
   },
   onCommit: (snap) => {
     if (isPaginated.value) return;
@@ -1198,14 +1226,16 @@ useReaderShortcuts({
 });
 
 onMounted(() => {
-  window.addEventListener("mousemove", handlePointerMove, { passive: true });
+  window.addEventListener("pointermove", handlePointerMove, { passive: true });
   document.documentElement.addEventListener("mouseenter", handleDocumentMouseEnter);
   document.documentElement.addEventListener("mouseleave", handleDocumentMouseLeave);
   document.addEventListener("visibilitychange", handleVisibilityChange);
   window.addEventListener("focus", handleWindowFocus);
   window.addEventListener("blur", handleWindowBlur);
   window.addEventListener("beforeunload", handleWindowBlur);
-  scheduleHideTopBar(IDLE_HIDE_MS);
+  if (!isTouchChromeMode()) {
+    scheduleHideTopBar(IDLE_HIDE_MS);
+  }
 });
 
 onBeforeUnmount(() => {
@@ -1217,7 +1247,7 @@ onBeforeUnmount(() => {
   clearMiniFadeTimer();
   clearScrollbarTimer();
   cancelTtsResumeRaf();
-  window.removeEventListener("mousemove", handlePointerMove);
+  window.removeEventListener("pointermove", handlePointerMove);
   document.documentElement.removeEventListener("mouseenter", handleDocumentMouseEnter);
   document.documentElement.removeEventListener("mouseleave", handleDocumentMouseLeave);
   document.removeEventListener("visibilitychange", handleVisibilityChange);
@@ -1419,25 +1449,30 @@ onBeforeUnmount(() => {
       "
     />
 
-    <ReaderStatusBar
+    <div
       v-if="!miniMode"
-      :chapter-index="r.chapterIndex"
-      :total-chapters="totalChapters"
-      :read-percent="r.readPercent"
-      :has-prev="hasPrev"
-      :has-next="hasNext"
-      :paginated="isPaginated"
-      :page-index="pageIndex"
-      :total-pages="totalPages"
-      :auto-flip-active="autoRead.active.value"
-      :auto-flip-paused="autoRead.paused.value"
-      :auto-flip-waiting="autoRead.waitingNextChapter.value"
-      :auto-flip-remaining-sec="autoRead.flipRemainingSec.value"
-      :auto-flip-progress="autoRead.flipProgress.value"
-      @prev-chapter="handlePrevChapter"
-      @next-chapter="handleNextChapter"
-      @toggle-mini="void handleToggleMiniWindow(true)"
-    />
+      class="reader-status-wrap"
+      :class="{ 'is-hidden': !isTopBarVisible }"
+    >
+      <ReaderStatusBar
+        :chapter-index="r.chapterIndex"
+        :total-chapters="totalChapters"
+        :read-percent="r.readPercent"
+        :has-prev="hasPrev"
+        :has-next="hasNext"
+        :paginated="isPaginated"
+        :page-index="pageIndex"
+        :total-pages="totalPages"
+        :auto-flip-active="autoRead.active.value"
+        :auto-flip-paused="autoRead.paused.value"
+        :auto-flip-waiting="autoRead.waitingNextChapter.value"
+        :auto-flip-remaining-sec="autoRead.flipRemainingSec.value"
+        :auto-flip-progress="autoRead.flipProgress.value"
+        @prev-chapter="handlePrevChapter"
+        @next-chapter="handleNextChapter"
+        @toggle-mini="void handleToggleMiniWindow(true)"
+      />
+    </div>
 
     <TocDrawer
       :open="r.activeDrawer === 'toc'"
@@ -1543,6 +1578,7 @@ onBeforeUnmount(() => {
   left: 0;
   right: 0;
   z-index: var(--z-reader-chrome);
+  padding-top: var(--safe-top);
   background-color: var(--glass-bg-reader);
   backdrop-filter: var(--glass-filter);
   -webkit-backdrop-filter: var(--glass-filter);
@@ -1559,6 +1595,35 @@ onBeforeUnmount(() => {
   opacity: 0;
   transform: translateY(-100%);
   pointer-events: none;
+}
+
+.reader-status-wrap {
+  flex-shrink: 0;
+}
+
+@media (max-width: 639px) {
+  .reader-top-drag-region {
+    display: none;
+  }
+
+  .reader-status-wrap {
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    z-index: var(--z-reader-chrome);
+    opacity: 1;
+    transform: translateY(0);
+    transition: opacity 180ms cubic-bezier(0.22, 1, 0.36, 1),
+      transform 180ms cubic-bezier(0.22, 1, 0.36, 1);
+    will-change: opacity, transform;
+  }
+
+  .reader-status-wrap.is-hidden {
+    opacity: 0;
+    transform: translateY(100%);
+    pointer-events: none;
+  }
 }
 
 .mini-topbar {

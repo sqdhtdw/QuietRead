@@ -16,6 +16,7 @@ import {
 } from "lucide-vue-next";
 import TitleBar from "@/components/layout/TitleBar.vue";
 import type { ReaderDrawer } from "@/stores/reader";
+import { isDesktopPlatform } from "@/utils/platform";
 
 defineProps<{
   bookTitle: string;
@@ -26,6 +27,8 @@ defineProps<{
   autoReadActive: boolean;
   autoReadPaused: boolean;
 }>();
+
+const showDesktopActions = isDesktopPlatform();
 
 const emit = defineEmits<{
   back: [];
@@ -141,8 +144,9 @@ const emit = defineEmits<{
         <Headphones :size="15" :stroke-width="1.6" />
       </button>
       <button
+        v-if="showDesktopActions"
         type="button"
-        class="icon-btn"
+        class="icon-btn desktop-reader-action"
         title="摸鱼小窗 (Alt+M)"
         aria-label="摸鱼小窗"
         @click="emit('toggleMini')"
@@ -150,8 +154,9 @@ const emit = defineEmits<{
         <PictureInPicture2 :size="14" :stroke-width="1.6" />
       </button>
       <button
+        v-if="showDesktopActions"
         type="button"
-        class="icon-btn"
+        class="icon-btn desktop-reader-action"
         :class="{ 'is-active': alwaysOnTop }"
         :title="alwaysOnTop ? '取消置顶' : '窗口置顶'"
         :aria-label="alwaysOnTop ? '取消置顶' : '窗口置顶'"
@@ -206,5 +211,38 @@ const emit = defineEmits<{
   flex: 1 1 auto;
   user-select: none;
   cursor: default;
+}
+
+@media (max-width: 639px) {
+  .reader-left {
+    margin-left: 0;
+    gap: 4px;
+  }
+
+  .reader-book-title {
+    flex: 1 1 auto;
+    min-width: 0;
+    max-width: 120px;
+    font-size: 13.5px;
+  }
+
+  .reader-sep,
+  .reader-chapter-title,
+  .desktop-reader-action {
+    display: none;
+  }
+
+  :deep(.titlebar-tools .icon-btn) {
+    width: 28px;
+    height: 28px;
+    flex-shrink: 0;
+  }
+}
+
+@media (max-width: 389px) {
+  :deep(.titlebar-tools .icon-btn) {
+    width: 26px;
+    height: 26px;
+  }
 }
 </style>
