@@ -2,9 +2,19 @@ name: Build iOS Unsigned IPA
 
 on:
   workflow_dispatch:
-  push:
-    tags:
-      - "v*"
+    inputs:
+      release_tag:
+        description: "可选，填写已有 Release 标签如 v2.0.0 可自动将该 IPA 上传至对应 Release"
+        required: false
+        default: ""
+        type: string
+  workflow_call:
+    inputs:
+      release_tag:
+        description: "可选，自动发版时由主发版工作流传入的目标 Release 标签"
+        required: false
+        default: ""
+        type: string
 
 permissions:
   contents: write
@@ -12,6 +22,8 @@ permissions:
 jobs:
   build-ios:
     runs-on: macos-latest
+    permissions:
+      contents: write
     env:
       CI: "true"
     steps:
@@ -206,12 +218,30 @@ jobs:
           path: ${{ env.IOS_IPA_PATH }}
           if-no-files-found: error
 
-      - name: Attach unsigned IPA to GitHub Release on version tag
-        if: startsWith(github.ref, 'refs/tags/v')
+      - name: Resolve target GitHub Release tag
+        id: release_target
+        shell: bash
+        env:
+          INPUT_RELEASE_TAG: ${{ inputs.release_tag }}
+        run: |
+          set -euo pipefail
+          TARGET_TAG="$(printf '%s' "${INPUT_RELEASE_TAG:-}" | tr -d '\r\n' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
+          if [ -z "$TARGET_TAG" ] && [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            TARGET_TAG="${GITHUB_REF_NAME}"
+          fi
+          echo "tag=${TARGET_TAG}" >> "$GITHUB_OUTPUT"
+          if [ -n "$TARGET_TAG" ]; then
+            echo "已解析目标 GitHub Release 标签：${TARGET_TAG}"
+          else
+            echo "未匹配版本标签且未填写 release_tag，跳过 GitHub Release 上传"
+          fi
+
+      - name: Wait for GitHub Release on tag push
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && steps.release_target.outputs.tag != ''
         shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          RELEASE_TAG: ${{ github.ref_name }}
+          RELEASE_TAG: ${{ steps.release_target.outputs.tag }}
         run: |
           set -euo pipefail
           READY=0
@@ -224,8 +254,16 @@ jobs:
             sleep 15
           done
           if [ "$READY" -ne 1 ]; then
-            echo "等待 GitHub Release ${RELEASE_TAG} 超时，IPA 已保存为 Workflow Artifact，请核查 Release 工作流状态" >&2
+            echo "等待 GitHub Release ${RELEASE_TAG} 超时，IPA 已保存为 Workflow Artifact，请核查桌面端发版任务状态" >&2
             exit 1
           fi
-          gh release upload "$RELEASE_TAG" "$IOS_IPA_PATH" --repo "$GITHUB_REPOSITORY" --clobber
-          echo "已将 ${IOS_IPA_NAME} 附加到 GitHub Release ${RELEASE_TAG}"
+
+      - name: Upload unsigned IPA to GitHub Release
+        if: (startsWith(github.ref, 'refs/tags/v') || inputs.release_tag != '') && steps.release_target.outputs.tag != ''
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.release_target.outputs.tag }}
+          files: ${{ env.IOS_IPA_PATH }}
+          overwrite_files: true
+          fail_on_unmatched_files: true
+          token: ${{ secrets.GITHUB_TOKEN }}

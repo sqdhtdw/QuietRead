@@ -1,4 +1,4 @@
-name: Release Windows Installer
+name: Release Desktop & iOS
 
 on:
   push:
@@ -11,6 +11,8 @@ permissions:
 jobs:
   build-windows:
     runs-on: windows-latest
+    permissions:
+      contents: write
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -121,3 +123,10 @@ jobs:
           '
           gh release upload "$RELEASE_TAG" latest-mirror.json --repo "$GITHUB_REPOSITORY" --clobber
           rm -f latest.json latest-mirror.json
+
+  build-ios:
+    permissions:
+      contents: write
+    uses: ./.github/workflows/ios-build.yml
+    with:
+      release_tag: ${{ github.ref_name }}
