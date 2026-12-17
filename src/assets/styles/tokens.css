@@ -125,6 +125,34 @@
     rgba(255, 255, 255, 0.04) 38%,
     rgba(0, 0, 0, 0.06) 100%
   );
+
+  /* 三层折痕仿真卷页光影与哑光纸背（素白日间） */
+  --curl-back-bg: #efefe9;
+  --curl-back-text-opacity: 0.14;
+  --curl-free-edge-border: rgba(0, 0, 0, 0.09);
+  --curl-free-shadow: linear-gradient(
+    90deg,
+    rgba(0, 0, 0, 0) 0%,
+    rgba(0, 0, 0, 0.04) 45%,
+    rgba(0, 0, 0, 0.12) 84%,
+    rgba(0, 0, 0, 0.18) 100%
+  );
+  --curl-underlay-shadow: linear-gradient(
+    90deg,
+    rgba(0, 0, 0, 0.22) 0%,
+    rgba(0, 0, 0, 0.11) 34%,
+    rgba(0, 0, 0, 0.035) 70%,
+    rgba(0, 0, 0, 0) 100%
+  );
+  --curl-crease-gradient: linear-gradient(
+    270deg,
+    rgba(0, 0, 0, 0.18) 0px,
+    rgba(0, 0, 0, 0.05) 6px,
+    rgba(255, 255, 255, 0.42) 18px,
+    rgba(255, 255, 255, 0.12) 36px,
+    rgba(0, 0, 0, 0.025) 60px,
+    rgba(0, 0, 0, 0) 88px
+  );
 }
 
 :root[data-theme="sepia"] {
@@ -186,6 +214,34 @@
   --cover-ink: #3a3124;
   --cover-ink-muted: #766855;
   --cover-rule: rgba(58, 49, 36, 0.15);
+
+  /* 三层折痕仿真卷页光影与哑光纸背（羊皮纸） */
+  --curl-back-bg: #ebe0c8;
+  --curl-back-text-opacity: 0.14;
+  --curl-free-edge-border: rgba(74, 56, 30, 0.13);
+  --curl-free-shadow: linear-gradient(
+    90deg,
+    rgba(48, 36, 18, 0) 0%,
+    rgba(48, 36, 18, 0.045) 45%,
+    rgba(48, 36, 18, 0.13) 84%,
+    rgba(48, 36, 18, 0.19) 100%
+  );
+  --curl-underlay-shadow: linear-gradient(
+    90deg,
+    rgba(48, 36, 18, 0.24) 0%,
+    rgba(48, 36, 18, 0.12) 34%,
+    rgba(48, 36, 18, 0.04) 70%,
+    rgba(48, 36, 18, 0) 100%
+  );
+  --curl-crease-gradient: linear-gradient(
+    270deg,
+    rgba(58, 44, 24, 0.2) 0px,
+    rgba(58, 44, 24, 0.06) 6px,
+    rgba(255, 250, 238, 0.38) 18px,
+    rgba(255, 250, 238, 0.12) 36px,
+    rgba(58, 44, 24, 0.03) 60px,
+    rgba(58, 44, 24, 0) 88px
+  );
 }
 
 :root[data-theme="sage"] {
@@ -247,6 +303,34 @@
   --cover-ink: #243126;
   --cover-ink-muted: #5b6d5e;
   --cover-rule: rgba(36, 49, 38, 0.15);
+
+  /* 三层折痕仿真卷页光影与哑光纸背（护眼绿） */
+  --curl-back-bg: #dfeadc;
+  --curl-back-text-opacity: 0.14;
+  --curl-free-edge-border: rgba(36, 62, 42, 0.12);
+  --curl-free-shadow: linear-gradient(
+    90deg,
+    rgba(20, 38, 24, 0) 0%,
+    rgba(20, 38, 24, 0.04) 45%,
+    rgba(20, 38, 24, 0.12) 84%,
+    rgba(20, 38, 24, 0.18) 100%
+  );
+  --curl-underlay-shadow: linear-gradient(
+    90deg,
+    rgba(20, 38, 24, 0.22) 0%,
+    rgba(20, 38, 24, 0.11) 34%,
+    rgba(20, 38, 24, 0.035) 70%,
+    rgba(20, 38, 24, 0) 100%
+  );
+  --curl-crease-gradient: linear-gradient(
+    270deg,
+    rgba(24, 44, 28, 0.18) 0px,
+    rgba(24, 44, 28, 0.055) 6px,
+    rgba(248, 253, 248, 0.34) 18px,
+    rgba(248, 253, 248, 0.1) 36px,
+    rgba(24, 44, 28, 0.025) 60px,
+    rgba(24, 44, 28, 0) 88px
+  );
 }
 
 :root[data-theme="ink"] {
@@ -324,6 +408,34 @@
     rgba(255, 255, 255, 0.08) 0%,
     rgba(255, 255, 255, 0.02) 40%,
     rgba(0, 0, 0, 0.2) 100%
+  );
+
+  /* 三层折痕仿真卷页光影与哑光纸背（墨夜夜间：深灰纸背 + 克制丝绒微光，无刺眼白边） */
+  --curl-back-bg: #202024;
+  --curl-back-text-opacity: 0.12;
+  --curl-free-edge-border: rgba(255, 255, 255, 0.06);
+  --curl-free-shadow: linear-gradient(
+    90deg,
+    rgba(0, 0, 0, 0) 0%,
+    rgba(0, 0, 0, 0.14) 45%,
+    rgba(0, 0, 0, 0.34) 84%,
+    rgba(0, 0, 0, 0.48) 100%
+  );
+  --curl-underlay-shadow: linear-gradient(
+    90deg,
+    rgba(0, 0, 0, 0.54) 0%,
+    rgba(0, 0, 0, 0.28) 36%,
+    rgba(0, 0, 0, 0.09) 70%,
+    rgba(0, 0, 0, 0) 100%
+  );
+  --curl-crease-gradient: linear-gradient(
+    270deg,
+    rgba(0, 0, 0, 0.46) 0px,
+    rgba(0, 0, 0, 0.16) 7px,
+    rgba(255, 255, 255, 0.055) 20px,
+    rgba(255, 255, 255, 0.018) 38px,
+    rgba(0, 0, 0, 0.06) 62px,
+    rgba(0, 0, 0, 0) 88px
   );
 }
 

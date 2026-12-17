@@ -9,19 +9,24 @@ export type TapZone = "prev" | "center" | "next";
 
 /** 触摸与长按划词保护死区（8~10px），避免静止点击或长按唤起系统选词菜单被拦截 */
 export const GESTURE_DEADZONE_PX = 10;
+/** 屏幕最左侧系统返回手势保护带（16~20px），忽略边缘起手拖动且不影响左侧 30% 点击热区 */
+export const LEFT_EDGE_GUARD_PX = 18;
 export const HORIZONTAL_LOCK_RATIO = 1.2;
 export const COMMIT_DISTANCE_RATIO = 0.25;
 export const COMMIT_FLICK_VELOCITY_PX_PER_MS = 0.45;
+export const CANCEL_FLICK_VELOCITY_PX_PER_MS = 0.35;
 export const COMMIT_FLICK_MIN_DX_PX = 18;
 export const TAP_SIDE_ZONE_RATIO = 0.3;
-export const MIN_TURN_DURATION_MS = 280;
-export const MAX_TURN_DURATION_MS = 320;
+export const MIN_TURN_DURATION_MS = 260;
+export const MAX_TURN_DURATION_MS = 300;
 export const MOBILE_MOUSE_DRAG_MAX_WIDTH = 640;
 
 const CHAPTER_DRAG_DAMPING = 0.72;
 const CHAPTER_DRAG_MAX_PROGRESS = 0.85;
-const BLOCKED_DRAG_DAMPING = 0.22;
-const BLOCKED_DRAG_MAX_PROGRESS = 0.22;
+const BLOCKED_DRAG_MAX_PROGRESS = 0.16;
+const BLOCKED_RUBBER_K = 0.55;
+const CANCEL_FLICK_MAX_RATIO = 0.65;
+const VELOCITY_STALE_MS = 120;
 
 function clamp(value: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, value));
@@ -65,6 +70,11 @@ export function canUseMouseDrag(viewportWidth: number): boolean {
   return viewportWidth < MOBILE_MOUSE_DRAG_MAX_WIDTH;
 }
 
+/** 距屏幕最左侧 <= 18px 的起手位置留给 iOS 系统边缘返回手势，不触发水平翻页拖拽 */
+export function isInLeftEdgeGuard(clientX: number): boolean {
+  return clientX >= 0 && clientX <= LEFT_EDGE_GUARD_PX;
+}
+
 /** 判断位移是否突破死区并锁定为横向或纵向手势 */
 export function evaluateGestureLock(dx: number, dy: number): "pending" | "horizontal" | "vertical" {
   const absX = Math.abs(dx);
@@ -81,7 +91,7 @@ export function evaluateGestureLock(dx: number, dy: number): "pending" | "horizo
   return "pending";
 }
 
-/** 计算跟手拖拽时的归一化进度（边界与跨章自动叠加自然阻尼） */
+/** 计算跟手拖拽时的归一化进度（边界采用非线性橡皮筋阻力，跨章叠加柔和阻尼） */
 export function computeDragProgress(
   absDx: number,
   viewportWidth: number,
@@ -90,7 +100,11 @@ export function computeDragProgress(
   const width = Math.max(120, Math.floor(viewportWidth));
   const raw = Math.max(0, absDx) / width;
   if (boundaryKind === "blocked") {
-    return clamp(raw * BLOCKED_DRAG_DAMPING, 0, BLOCKED_DRAG_MAX_PROGRESS);
+    return clamp(
+      BLOCKED_DRAG_MAX_PROGRESS * (raw / (raw + BLOCKED_RUBBER_K)),
+      0,
+      BLOCKED_DRAG_MAX_PROGRESS,
+    );
   }
   if (boundaryKind === "chapter") {
     return clamp(raw * CHAPTER_DRAG_DAMPING, 0, CHAPTER_DRAG_MAX_PROGRESS);
@@ -98,7 +112,7 @@ export function computeDragProgress(
   return clamp(raw, 0, 1);
 }
 
-/** 松手判定：位移超屏宽 25% 或快速轻扫达标则补全翻页，否则平滑回弹 */
+/** 松手判定：位移超屏宽 25% 或快速轻扫达标则补全翻页，途中反拉回甩或边界阻尼则平滑回弹 */
 export function shouldCommitPageTurn(
   rawDistanceRatio: number,
   sameDirectionVelocityPxPerMs: number,
@@ -106,6 +120,12 @@ export function shouldCommitPageTurn(
   boundaryKind: TurnBoundaryKind,
 ): boolean {
   if (boundaryKind === "blocked") return false;
+  if (
+    sameDirectionVelocityPxPerMs <= -CANCEL_FLICK_VELOCITY_PX_PER_MS &&
+    rawDistanceRatio < CANCEL_FLICK_MAX_RATIO
+  ) {
+    return false;
+  }
   if (rawDistanceRatio >= COMMIT_DISTANCE_RATIO) return true;
   return (
     absDx >= COMMIT_FLICK_MIN_DX_PX &&
@@ -113,7 +133,7 @@ export function shouldCommitPageTurn(
   );
 }
 
-/** 严格落在 280ms ~ 320ms 区间的补全/回弹时长，兼顾 120Hz 跟手感与清脆收尾 */
+/** 严格落在 260ms ~ 300ms 区间的补全/回弹时长，兼顾 120Hz 跟手感与清脆收尾 */
 export function computeAnimationDurationMs(fromProgress: number, toProgress: number): number {
   const span = clamp(Math.abs(toProgress - fromProgress), 0, 1);
   return Math.round(MIN_TURN_DURATION_MS + (MAX_TURN_DURATION_MS - MIN_TURN_DURATION_MS) * span);
@@ -300,6 +320,7 @@ export function usePageTurn(options: UsePageTurnOptions) {
 
   function beginPointer(clientX: number, clientY: number, source: "touch" | "mouse") {
     if (!options.isEnabled()) return;
+    if (isInLeftEdgeGuard(clientX)) return;
     if (phase.value === "animating") {
       flushActiveTransition();
     }
@@ -398,7 +419,11 @@ export function usePageTurn(options: UsePageTurnOptions) {
     const dt = Math.max(1, now - prevMoveTs);
     const deltaSincePrev = clientX - prevX;
     const sameDirectionVelocity =
-      activeDirection.value === "next" ? -deltaSincePrev / dt : deltaSincePrev / dt;
+      now - lastMoveTs > VELOCITY_STALE_MS
+        ? 0
+        : activeDirection.value === "next"
+          ? -deltaSincePrev / dt
+          : deltaSincePrev / dt;
 
     const commit = shouldCommitPageTurn(
       rawRatio,
@@ -410,8 +435,9 @@ export function usePageTurn(options: UsePageTurnOptions) {
     startSettleAnimation(targetProgress, commit);
   }
 
+  /** 仅在拖拽期及拖拽松手防幽灵点击窗口拦截 click；动画补全期允许连点打断并立即落定衔接下一页 */
   function shouldSuppressClick(): boolean {
-    return phase.value !== "idle" || performance.now() < suppressClickUntil;
+    return phase.value === "dragging" || performance.now() < suppressClickUntil;
   }
 
   function abort() {

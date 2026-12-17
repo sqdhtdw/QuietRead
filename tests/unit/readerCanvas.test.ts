@@ -60,6 +60,7 @@ describe("ReaderCanvas 翻页换算与滚轮防误触状态机", () => {
     const pageTurnMode = ref<PageTurnMode | undefined>(turnMode);
     const hasPrev = ref(true);
     const hasNext = ref(true);
+    const chapter = ref<ChapterContent>(SAMPLE_CHAPTER);
     const wheelPrev = vi.fn();
     const wheelNext = vi.fn();
     const centerClick = vi.fn();
@@ -77,6 +78,7 @@ describe("ReaderCanvas 翻页换算与滚轮防误触状态机", () => {
             pageTurnMode,
             hasPrev,
             hasNext,
+            chapter,
             wheelPrev,
             wheelNext,
             centerClick,
@@ -105,7 +107,6 @@ describe("ReaderCanvas 翻页换算与滚轮防误触状态机", () => {
             @page-change="(p) => pageChanges.push(p)"
           />
         `,
-        data: () => ({ chapter: SAMPLE_CHAPTER }),
       }),
     );
     app.mount(host);
@@ -116,7 +117,9 @@ describe("ReaderCanvas 翻页换算与滚轮防误触状态机", () => {
       wrap,
       scroll,
       canvasRef,
+      hasPrev,
       hasNext,
+      chapter,
       wheelPrev,
       wheelNext,
       centerClick,
@@ -317,6 +320,199 @@ describe("ReaderCanvas 翻页换算与滚轮防误触状态机", () => {
     expect(overlay.style.display).toBe("none");
     window.dispatchEvent(new MouseEvent("mouseup", { clientX: 400, clientY: 360, bubbles: true }));
     expect(ctx.scroll.scrollLeft).toBe(0);
+
+    ctx.unmount();
+  });
+
+  it("三层折痕卷页在 402×874 视口满足纯 translate3d 几何、无提前淡出、镜像分离与持久化缓存复用", async () => {
+    const rafQueue: FrameRequestCallback[] = [];
+    vi.spyOn(window, "requestAnimationFrame").mockImplementation((cb) => {
+      rafQueue.push(cb);
+      return rafQueue.length;
+    });
+    vi.spyOn(window, "cancelAnimationFrame").mockImplementation(() => {
+      rafQueue.length = 0;
+    });
+    const flushAnimation = () => {
+      for (let i = 0; i < 10; i += 1) {
+        perfNow += 60;
+        const pending = rafQueue.splice(0);
+        for (const cb of pending) cb(perfNow);
+      }
+    };
+
+    const ctx = mountCanvas("paginated-single", "curl");
+    defineBoxMetrics(ctx.wrap, { clientWidth: 402, clientHeight: 778 });
+    vi.spyOn(ctx.wrap, "getBoundingClientRect").mockReturnValue({
+      left: 0,
+      top: 62,
+      right: 402,
+      bottom: 840,
+      width: 402,
+      height: 778,
+      x: 0,
+      y: 62,
+      toJSON: () => ({}),
+    });
+    // 4 页总宽：362*4 + 40*3 = 1568（stride = 402）
+    defineBoxMetrics(ctx.scroll, { clientWidth: 362, clientHeight: 748, scrollWidth: 1568, scrollHeight: 748 });
+    await ctx.canvasRef.value!.restorePaginatedPosition({ scrollRatio: 0 });
+    // 执行空闲预热帧构建持久化缓存
+    flushAnimation();
+
+    const article = ctx.host.querySelector<HTMLElement>("article.reader-article")!;
+    article.id = "source-article-id";
+    const cloneSpy = vi.spyOn(article, "cloneNode");
+
+    // 1. 拖动至 p ≈ 0.85（dx = -342 -> c = 402 - 342 = 60）：验证三层折痕几何与无提前淡出
+    ctx.wrap.dispatchEvent(new MouseEvent("mousedown", { button: 0, clientX: 380, clientY: 400, bubbles: true }));
+    perfNow += 16;
+    window.dispatchEvent(new MouseEvent("mousemove", { clientX: 38, clientY: 400, bubbles: true }));
+    // 模拟浏览器异步派发底层 scroll 事件，验证底层保持在目标下一页（402）而不会被重置回当前页（0）
+    ctx.scroll.dispatchEvent(new Event("scroll"));
+    await nextTick();
+    expect(ctx.scroll.scrollLeft).toBe(402);
+
+    const frontClip = ctx.host.querySelector<HTMLElement>(".page-front-clip")!;
+    const frontCounter = ctx.host.querySelector<HTMLElement>(".page-front-counter")!;
+    const underlayShadow = ctx.host.querySelector<HTMLElement>(".page-underlay-shadow")!;
+    const flapA = ctx.host.querySelector<HTMLElement>(".page-curl-flap-a")!;
+    const flapFreeShadow = ctx.host.querySelector<HTMLElement>(".page-curl-free-shadow")!;
+    const flapB = ctx.host.querySelector<HTMLElement>(".page-curl-flap-b")!;
+    const backMirror = ctx.host.querySelector<HTMLElement>(".page-curl-back-mirror")!;
+    const flapCreaseShade = ctx.host.querySelector<HTMLElement>(".page-curl-crease-shade")!;
+    const frontCloneArticle = ctx.host.querySelector<HTMLElement>(".page-front-counter article.reader-article")!;
+    const backCloneArticle = ctx.host.querySelector<HTMLElement>(".page-curl-back-mirror article.reader-article")!;
+
+    // 确认已彻底移除 rotateY 与 >0.78 提前淡出，严格使用纯 translate3d
+    expect(frontClip.style.transform).toBe("translate3d(-342px, 0, 0)");
+    expect(frontClip.style.opacity).toBe("1");
+    expect(frontClip.style.transform).not.toContain("rotateY");
+    expect(frontCounter.style.transform).toBe("translate3d(342px, 0, 0)");
+    expect(underlayShadow.style.transform).toBe("translate3d(60px, 0, 0)");
+    expect(Number(underlayShadow.style.opacity)).toBeGreaterThan(0.5);
+
+    expect(flapA.style.transform).toBe("translate3d(-342px, 0, 0)");
+    expect(flapA.style.opacity).toBe("1");
+    expect(flapB.style.transform).toBe("translate3d(60px, 0, 0)");
+    expect(flapFreeShadow.style.transform).toBe("translate3d(36px, 0, 0)");
+    expect(flapCreaseShade.style.transform).toBe("translate3d(-60px, 0, 0)");
+
+    // 确认镜像翻转壳与内层 article 页码偏移完全分离，且克隆属性已清理
+    expect(backMirror.style.transform).toBe("translate3d(402px, 0, 0) scaleX(-1)");
+    expect(backCloneArticle.style.transform).toBe("translate3d(-0px, 0, 0)");
+    expect(backCloneArticle.style.transform).not.toContain("scaleX");
+    expect(frontCloneArticle.getAttribute("id")).toBeNull();
+    expect(backCloneArticle.getAttribute("id")).toBeNull();
+    expect(frontCloneArticle.getAttribute("aria-hidden")).toBe("true");
+    expect(backCloneArticle.getAttribute("aria-hidden")).toBe("true");
+    expect(frontCloneArticle.style.pointerEvents).toBe("none");
+    expect(backCloneArticle.style.pointerEvents).toBe("none");
+
+    // 松手完成翻至第 2 页
+    perfNow += 20;
+    window.dispatchEvent(new MouseEvent("mouseup", { clientX: 38, clientY: 400, bubbles: true }));
+    flushAnimation();
+    await nextTick();
+    expect(ctx.scroll.scrollLeft).toBe(402);
+
+    // 2. 缓存复用校验：再连续快点翻 2 页（第 2 页 -> 第 3 页 -> 第 4 页），全程 0 次额外 cloneNode
+    const cloneCallsBeforeFastClicks = cloneSpy.mock.calls.length;
+    perfNow += 400;
+    ctx.wrap.dispatchEvent(new MouseEvent("click", { clientX: 360, clientY: 400, bubbles: true }));
+    perfNow += 60;
+    const pending1 = rafQueue.splice(0);
+    for (const cb of pending1) cb(perfNow);
+    // 动画中途直接再次点击右侧热区打断并连翻
+    ctx.wrap.dispatchEvent(new MouseEvent("click", { clientX: 360, clientY: 400, bubbles: true }));
+    flushAnimation();
+    await nextTick();
+    expect(ctx.scroll.scrollLeft).toBe(1206); // 第 4 页（index 3）
+    expect(cloneSpy.mock.calls.length).toBe(cloneCallsBeforeFastClicks);
+    // 静止态清空主容器 transform，绝不残留 translate3d(0, 0, 0)
+    expect(ctx.scroll.style.transform).toBe("");
+
+    ctx.unmount();
+  });
+
+  it("全书首末章边界施加非线性橡皮筋阻力不进入空白层，左边缘 18px 保护拖动且回翻跨章无闪头", async () => {
+    const rafQueue: FrameRequestCallback[] = [];
+    vi.spyOn(window, "requestAnimationFrame").mockImplementation((cb) => {
+      rafQueue.push(cb);
+      return rafQueue.length;
+    });
+    vi.spyOn(window, "cancelAnimationFrame").mockImplementation(() => {
+      rafQueue.length = 0;
+    });
+    const flushAnimation = () => {
+      for (let i = 0; i < 10; i += 1) {
+        perfNow += 60;
+        const pending = rafQueue.splice(0);
+        for (const cb of pending) cb(perfNow);
+      }
+    };
+
+    const ctx = mountCanvas("paginated-single", "curl");
+    ctx.hasPrev.value = false;
+    ctx.hasNext.value = false;
+    defineBoxMetrics(ctx.wrap, { clientWidth: 402, clientHeight: 778 });
+    vi.spyOn(ctx.wrap, "getBoundingClientRect").mockReturnValue({
+      left: 0,
+      top: 62,
+      right: 402,
+      bottom: 840,
+      width: 402,
+      height: 778,
+      x: 0,
+      y: 62,
+      toJSON: () => ({}),
+    });
+    // 2 页总宽：362*2 + 40 = 764
+    defineBoxMetrics(ctx.scroll, { clientWidth: 362, clientHeight: 748, scrollWidth: 764, scrollHeight: 748 });
+    await ctx.canvasRef.value!.restorePaginatedPosition({ scrollRatio: 0 });
+
+    const overlay = ctx.host.querySelector<HTMLElement>(".page-turn-overlay")!;
+
+    // 1. 屏幕左边缘 12px 内向右拖动 -> 被左边缘保护忽略，不触发橡皮筋也不开覆盖层
+    ctx.wrap.dispatchEvent(new MouseEvent("mousedown", { button: 0, clientX: 12, clientY: 400, bubbles: true }));
+    perfNow += 20;
+    window.dispatchEvent(new MouseEvent("mousemove", { clientX: 150, clientY: 400, bubbles: true }));
+    await nextTick();
+    expect(overlay.style.display).toBe("none");
+    expect(ctx.scroll.style.transform).toBe("");
+    window.dispatchEvent(new MouseEvent("mouseup", { clientX: 150, clientY: 400, bubbles: true }));
+
+    // 2. 全书首页（x=60 向右拖 160px）-> 施加非线性橡皮筋阻力，不进入空白翻页层，松手回弹后清空 transform
+    ctx.wrap.dispatchEvent(new MouseEvent("mousedown", { button: 0, clientX: 60, clientY: 400, bubbles: true }));
+    perfNow += 20;
+    window.dispatchEvent(new MouseEvent("mousemove", { clientX: 220, clientY: 400, bubbles: true }));
+    await nextTick();
+    expect(overlay.style.display).toBe("none");
+    expect(ctx.scroll.classList.contains("is-rubberband-active")).toBe(true);
+    expect(ctx.scroll.style.transform).toMatch(/^translate3d\(\d+px, 0, 0\)$/);
+    perfNow += 20;
+    window.dispatchEvent(new MouseEvent("mouseup", { clientX: 220, clientY: 400, bubbles: true }));
+    flushAnimation();
+    await nextTick();
+    expect(ctx.scroll.style.transform).toBe("");
+    expect(ctx.scroll.classList.contains("is-rubberband-active")).toBe(false);
+
+    // 3. 启用上一章后，在首页点击左侧最边缘（x=12）仍触发上一页热区并跨章回翻，且底层保持隐藏直到末页对齐
+    ctx.hasPrev.value = true;
+    await nextTick();
+    perfNow += 400;
+    ctx.wrap.dispatchEvent(new MouseEvent("click", { clientX: 12, clientY: 400, bubbles: true }));
+    flushAnimation();
+    await nextTick();
+    expect(ctx.wheelPrev).toHaveBeenCalledTimes(1);
+    // 提交跨章后底层立刻被同主题纸面遮挡，防止新章先闪现第 1 页（闪头）
+    expect(ctx.scroll.classList.contains("is-underlay-hidden")).toBe(true);
+
+    // 模拟上一章加载后执行 alignEnd 恢复 -> 滚动对齐至末页（402）后再显影
+    await ctx.canvasRef.value!.restorePaginatedPosition({ scrollRatio: 1, alignEnd: true });
+    await nextTick();
+    expect(ctx.scroll.scrollLeft).toBe(402);
+    expect(ctx.scroll.classList.contains("is-underlay-hidden")).toBe(false);
 
     ctx.unmount();
   });
