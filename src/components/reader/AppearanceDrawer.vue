@@ -408,6 +408,7 @@ async function handleReset() {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
+  overscroll-behavior: contain;
   padding: 14px 16px 20px;
   display: flex;
   flex-direction: column;

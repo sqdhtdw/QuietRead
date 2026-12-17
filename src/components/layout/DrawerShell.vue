@@ -53,6 +53,8 @@ const emit = defineEmits<{
   z-index: var(--z-drawer);
   display: flex;
   background-color: var(--backdrop-dim);
+  overscroll-behavior: contain;
+  -webkit-touch-callout: none;
 }
 
 .drawer-panel {
@@ -111,6 +113,7 @@ const emit = defineEmits<{
   min-height: 0;
   display: flex;
   flex-direction: column;
+  overscroll-behavior: contain;
 }
 
 .drawer-fade-enter-active,

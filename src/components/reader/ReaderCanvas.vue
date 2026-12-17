@@ -50,7 +50,34 @@ const CURL_SHADOW_EDGE_FADE_PX = 36;
 const CURL_FREE_SHADOW_FADE_PX = 28;
 const CURL_FREE_SHADOW_WIDTH_PX = 24;
 const CHAPTER_REVEAL_FALLBACK_MS = 900;
+const SCROLL_EDGE_TOLERANCE_PX = 2;
+const SCROLL_PULL_DEADZONE_PX = 12;
+const SCROLL_PULL_HINT_PX = 20;
+const SCROLL_PULL_TRIGGER_PX = 68;
+const SCROLL_PULL_MAX_VISUAL_PX = 36;
 const BLOCK_SELECTOR = "p, h1, h2, h3, h4, h5, h6, blockquote, li";
+const EPUB_PROTECTED_MEDIA_SELECTOR = "img, svg, figure, video, audio, canvas, picture, hr, table, iframe, object";
+const EPUB_PROTECTED_TAGS = new Set([
+  "IMG",
+  "SVG",
+  "FIGURE",
+  "VIDEO",
+  "AUDIO",
+  "CANVAS",
+  "PICTURE",
+  "HR",
+  "TABLE",
+  "IFRAME",
+  "OBJECT",
+]);
+
+type ScrollTouchCandidate = "prev" | "next" | "both" | null;
+interface ScrollTouchHintState {
+  direction: EdgeDirection;
+  armed: boolean;
+  blocked: boolean;
+  text: string;
+}
 
 const props = defineProps<{
   chapter: ChapterContent | null;
@@ -109,6 +136,37 @@ const backMirrorEl = ref<HTMLElement | null>(null);
 const backCloneHostEl = ref<HTMLElement | null>(null);
 const flapCreaseShadeEl = ref<HTMLElement | null>(null);
 const edgeHint = ref<EdgeDirection | null>(null);
+const scrollTouchHint = ref<ScrollTouchHintState | null>(null);
+const scrollUnderlayHidden = ref(false);
+
+const activeEdgeHint = computed<{
+  direction: EdgeDirection;
+  armed: boolean;
+  blocked: boolean;
+  text: string;
+} | null>(() => {
+  if (isPaginated.value) return null;
+  if (scrollTouchHint.value) return scrollTouchHint.value;
+  if (edgeHint.value) {
+    return {
+      direction: edgeHint.value,
+      armed: false,
+      blocked: false,
+      text: edgeHint.value === "prev" ? "继续向上滚动返回上一章" : "继续向下滚动进入下一章",
+    };
+  }
+  return null;
+});
+
+/** 折叠 TXT 章末连续纯空白段落，避免分页模式多出空白尾页（主容器与缓存克隆完全一致） */
+const visibleTxtParagraphs = computed<string[]>(() => {
+  const raw = props.chapter?.paragraphs ?? [];
+  let end = raw.length;
+  while (end > 0 && raw[end - 1].replace(/[\s\u00a0\u200b\u3000]+/g, "").length === 0) {
+    end -= 1;
+  }
+  return end === raw.length ? raw : raw.slice(0, end);
+});
 
 const isPaginated = computed(() => {
   if (props.pageTurnMode !== undefined) {
@@ -161,6 +219,12 @@ let cloneSyncRafId: number | null = null;
 let resizeObserver: ResizeObserver | null = null;
 let themeObserver: MutationObserver | null = null;
 let chapterRevealFallbackTimer: number | null = null;
+let scrollRevealFallbackTimer: number | null = null;
+let scrollTouchCandidate: ScrollTouchCandidate = null;
+let scrollTouchLockedDir: EdgeDirection | null = null;
+let scrollTouchStartX = 0;
+let scrollTouchStartY = 0;
+let scrollTouchPullPx = 0;
 let lastKnownRatio = 0;
 let lastKnownSnippet = "";
 let lastKnownBlockIndex: number | undefined;
@@ -1320,11 +1384,51 @@ function handleScrollMove() {
   }
 }
 
+function clearScrollRevealFallback() {
+  if (scrollRevealFallbackTimer !== null) {
+    window.clearTimeout(scrollRevealFallbackTimer);
+    scrollRevealFallbackTimer = null;
+  }
+}
+
+function holdScrollUnderlayHidden() {
+  clearScrollRevealFallback();
+  scrollUnderlayHidden.value = true;
+  scrollRevealFallbackTimer = window.setTimeout(() => {
+    scrollRevealFallbackTimer = null;
+    scrollUnderlayHidden.value = false;
+  }, CHAPTER_REVEAL_FALLBACK_MS);
+}
+
+function revealScrollUnderlay() {
+  clearScrollRevealFallback();
+  scrollUnderlayHidden.value = false;
+}
+
+function clearScrollTouchVisual() {
+  if (articleEl.value) {
+    articleEl.value.style.transform = "";
+    articleEl.value.style.willChange = "";
+  }
+}
+
+function resetScrollTouchPull() {
+  scrollTouchCandidate = null;
+  scrollTouchLockedDir = null;
+  scrollTouchStartX = 0;
+  scrollTouchStartY = 0;
+  scrollTouchPullPx = 0;
+  scrollTouchHint.value = null;
+  clearScrollTouchVisual();
+}
+
 function triggerWheelSwitch(direction: EdgeDirection, now: number) {
   resetEdgeCharge();
+  resetScrollTouchPull();
   cooldownUntil = now + SWITCH_COOLDOWN_MS;
   emit("dismissSelectionUi");
   if (direction === "prev") {
+    holdScrollUnderlayHidden();
     emit("wheelPrevChapter");
   } else {
     emit("wheelNextChapter");
@@ -1428,34 +1532,144 @@ function hasActiveTextSelection(): boolean {
 
 function isGestureBlockedTarget(target: EventTarget | null): boolean {
   if (!(target instanceof Element)) return false;
-  return Boolean(target.closest("button, a, input, textarea, select, [data-reader-overlay]"));
+  return Boolean(
+    target.closest(
+      'button, a, input, textarea, select, [role="doc-noteref"], [role="doc-footnote"], [data-reader-overlay]',
+    ),
+  );
 }
 
 function handleTouchStart(event: TouchEvent) {
-  if (!isPaginated.value || !animationsEnabled.value || props.wheelSwitchDisabled || props.loading) {
+  if (props.wheelSwitchDisabled || props.loading || !props.chapter) {
+    resetScrollTouchPull();
     return;
   }
   if (event.touches.length !== 1) {
     pageTurn.abort();
+    resetScrollTouchPull();
     return;
   }
   if (isGestureBlockedTarget(event.target) || hasActiveTextSelection()) {
+    resetScrollTouchPull();
     return;
   }
   const touch = event.touches[0];
+
+  if (!isPaginated.value) {
+    resetScrollTouchPull();
+    const el = scrollEl.value;
+    if (!el) return;
+    // 严格仅在 touchstart 起手瞬间已经处于触顶/触底容差内（<= 2px，兼容 @3x 小数精度）才武装，防止单次滑到底误切章
+    const atTop = el.scrollTop <= SCROLL_EDGE_TOLERANCE_PX;
+    const atBottom = el.scrollHeight - el.clientHeight - el.scrollTop <= SCROLL_EDGE_TOLERANCE_PX;
+    if (!atTop && !atBottom) return;
+    scrollTouchCandidate = atTop && atBottom ? "both" : atTop ? "prev" : "next";
+    scrollTouchStartX = touch.clientX;
+    scrollTouchStartY = touch.clientY;
+    return;
+  }
+
+  if (!animationsEnabled.value) {
+    return;
+  }
   turnFromUser = true;
   pageTurn.beginPointer(touch.clientX, touch.clientY, "touch");
 }
 
 function handleTouchMove(event: TouchEvent) {
   if (event.touches.length !== 1) return;
+  const touch = event.touches[0];
+
+  if (!isPaginated.value) {
+    if (!scrollTouchCandidate) return;
+    if (props.wheelSwitchDisabled || props.loading || hasActiveTextSelection()) {
+      resetScrollTouchPull();
+      return;
+    }
+    const el = scrollEl.value;
+    if (!el) {
+      resetScrollTouchPull();
+      return;
+    }
+    const dx = touch.clientX - scrollTouchStartX;
+    const dy = touch.clientY - scrollTouchStartY;
+
+    if (scrollTouchLockedDir === null) {
+      if (Math.abs(dx) >= SCROLL_PULL_DEADZONE_PX && Math.abs(dx) > Math.abs(dy)) {
+        resetScrollTouchPull();
+        return;
+      }
+      if (Math.abs(dy) < SCROLL_PULL_DEADZONE_PX) {
+        return;
+      }
+      const intentDir: EdgeDirection | null = dy < 0 ? "next" : dy > 0 ? "prev" : null;
+      if (!intentDir) return;
+      // 回滚正文方向或已离开边缘时立即放弃武装，绝不干扰原生滚动
+      if (scrollTouchCandidate !== "both" && scrollTouchCandidate !== intentDir) {
+        resetScrollTouchPull();
+        return;
+      }
+      const stillAtEdge =
+        intentDir === "prev"
+          ? el.scrollTop <= SCROLL_EDGE_TOLERANCE_PX
+          : el.scrollHeight - el.clientHeight - el.scrollTop <= SCROLL_EDGE_TOLERANCE_PX;
+      if (!stillAtEdge) {
+        resetScrollTouchPull();
+        return;
+      }
+      scrollTouchLockedDir = intentDir;
+    }
+
+    const pull = scrollTouchLockedDir === "next" ? Math.max(0, -dy) : Math.max(0, dy);
+    scrollTouchPullPx = pull;
+    if (pull <= 0) {
+      clearScrollTouchVisual();
+      scrollTouchHint.value = null;
+      return;
+    }
+
+    // 仅在已武装且朝越界方向超出死区时阻止默认滚动，保留正常回滚正文手感
+    event.preventDefault();
+    const effectivePull = Math.max(0, pull - SCROLL_PULL_DEADZONE_PX);
+    const visualPx = Math.round(SCROLL_PULL_MAX_VISUAL_PX * (effectivePull / (effectivePull + 72)));
+    const signedY = scrollTouchLockedDir === "next" ? -visualPx : visualPx;
+    if (articleEl.value) {
+      articleEl.value.style.willChange = signedY === 0 ? "" : "transform";
+      articleEl.value.style.transform = signedY === 0 ? "" : `translate3d(0, ${signedY}px, 0)`;
+    }
+
+    if (pull >= SCROLL_PULL_HINT_PX) {
+      const canSwitch = scrollTouchLockedDir === "next" ? props.hasNext : props.hasPrev;
+      const armed = canSwitch && pull >= SCROLL_PULL_TRIGGER_PX;
+      const text = !canSwitch
+        ? scrollTouchLockedDir === "prev"
+          ? "已是第一章"
+          : "已是最后一章"
+        : armed
+          ? scrollTouchLockedDir === "prev"
+            ? "松手返回上一章"
+            : "松手进入下一章"
+          : scrollTouchLockedDir === "prev"
+            ? "继续下拉返回上一章"
+            : "继续上拉进入下一章";
+      scrollTouchHint.value = {
+        direction: scrollTouchLockedDir,
+        armed,
+        blocked: !canSwitch,
+        text,
+      };
+    } else {
+      scrollTouchHint.value = null;
+    }
+    return;
+  }
+
   if (hasActiveTextSelection()) {
     if (pageTurn.phase.value === "dragging") {
       pageTurn.abort();
     }
     return;
   }
-  const touch = event.touches[0];
   const locked = pageTurn.movePointer(touch.clientX, touch.clientY, "touch");
   if (locked) {
     // 仅在突破 10px 死区并锁定横向手势后阻止默认滚动，保障长按划词与系统选词菜单零干扰
@@ -1464,6 +1678,31 @@ function handleTouchMove(event: TouchEvent) {
 }
 
 function handleTouchEnd(event: TouchEvent) {
+  if (!isPaginated.value) {
+    const dir = scrollTouchLockedDir;
+    const pull = scrollTouchPullPx;
+    const canceled = event.type === "touchcancel";
+    resetScrollTouchPull();
+    if (
+      canceled ||
+      !dir ||
+      pull < SCROLL_PULL_TRIGGER_PX ||
+      props.wheelSwitchDisabled ||
+      hasActiveTextSelection()
+    ) {
+      return;
+    }
+    if (dir === "next" && props.hasNext) {
+      emit("dismissSelectionUi");
+      emit("wheelNextChapter");
+    } else if (dir === "prev" && props.hasPrev) {
+      holdScrollUnderlayHidden();
+      emit("dismissSelectionUi");
+      emit("wheelPrevChapter");
+    }
+    return;
+  }
+
   const touch = event.changedTouches[0];
   if (!touch) {
     pageTurn.endPointer(0, "touch", true);
@@ -1535,8 +1774,9 @@ function handleContentClick(event: MouseEvent) {
   const target = event.target;
   if (!(target instanceof HTMLElement)) return;
 
-  if (target.tagName === "IMG") {
-    const src = (target as HTMLImageElement).src;
+  const imgEl = target.closest<HTMLImageElement>("img");
+  if (imgEl) {
+    const src = imgEl.src;
     if (src) {
       emit("previewImage", src);
     }
@@ -1553,15 +1793,6 @@ function handleContentClick(event: MouseEvent) {
     return;
   }
 
-  if (target.closest("button, a, input, textarea, select")) {
-    return;
-  }
-
-  const selection = window.getSelection();
-  if (selection && selection.toString().trim().length > 0) {
-    return;
-  }
-
   const highlightMark = target.closest<HTMLElement>("mark.reader-highlight[data-highlight-id]");
   if (highlightMark && highlightMark.dataset.highlightId) {
     event.stopPropagation();
@@ -1569,6 +1800,19 @@ function handleContentClick(event: MouseEvent) {
       id: highlightMark.dataset.highlightId,
       rect: highlightMark.getBoundingClientRect(),
     });
+    return;
+  }
+
+  if (
+    target.closest(
+      'button, a, input, textarea, select, [role="doc-noteref"], [role="doc-footnote"], sup',
+    )
+  ) {
+    return;
+  }
+
+  const selection = window.getSelection();
+  if (selection && selection.toString().trim().length > 0) {
     return;
   }
 
@@ -1638,9 +1882,45 @@ function handleDocumentSelectionChange() {
   }
 }
 
+/** 折叠 EPUB 章末连续纯空段落/块，严禁误隐藏包含图片、矢量、分隔线等有效元素的尾页节点 */
+function collapseTrailingEmptyEpubBlocks(root: HTMLElement) {
+  const epubBody = root.querySelector<HTMLElement>(".epub-body");
+  if (!epubBody) return;
+
+  const prevCollapsed = epubBody.querySelectorAll<HTMLElement>("[data-qr-trailing-empty]");
+  for (let i = 0; i < prevCollapsed.length; i += 1) {
+    prevCollapsed[i].removeAttribute("data-qr-trailing-empty");
+  }
+
+  let cursor: ChildNode | null = epubBody.lastChild;
+  while (cursor) {
+    if (cursor.nodeType === Node.TEXT_NODE) {
+      const cleaned = (cursor.textContent ?? "").replace(/[\s\u00a0\u200b\u3000]+/g, "");
+      if (cleaned.length > 0) break;
+      cursor = cursor.previousSibling;
+      continue;
+    }
+    if (cursor.nodeType !== Node.ELEMENT_NODE) {
+      cursor = cursor.previousSibling;
+      continue;
+    }
+    const el = cursor as HTMLElement;
+    if (EPUB_PROTECTED_TAGS.has(el.tagName) || el.querySelector(EPUB_PROTECTED_MEDIA_SELECTOR)) {
+      break;
+    }
+    const cleaned = (el.textContent ?? "").replace(/[\s\u00a0\u200b\u3000]+/g, "");
+    if (cleaned.length > 0) {
+      break;
+    }
+    el.setAttribute("data-qr-trailing-empty", "true");
+    cursor = cursor.previousSibling;
+  }
+}
+
 function syncHighlights() {
   if (!articleEl.value) return;
   applyHighlightsToDom(articleEl.value, props.highlights);
+  collapseTrailingEmptyEpubBlocks(articleEl.value);
 }
 
 watch(
@@ -1670,12 +1950,14 @@ watch(
   () => [props.loading, props.wheelSwitchDisabled, props.chapter, props.error] as const,
   () => {
     resetEdgeCharge();
+    resetScrollTouchPull();
     if (props.wheelSwitchDisabled) {
       pageTurn.abort();
     }
     if (props.error) {
       clearChapterRevealFallback();
       hideUnderlayContent.value = false;
+      revealScrollUnderlay();
     }
     lastScrollTop = scrollEl.value?.scrollTop ?? 0;
   },
@@ -1709,6 +1991,7 @@ defineExpose({
   turnPageBy,
   goToPage,
   restorePaginatedPosition,
+  revealScrollUnderlay,
   captureSnapshot,
   revealElement,
   isElementVisible,
@@ -1772,8 +2055,10 @@ onBeforeUnmount(() => {
   const wrap = wrapEl.value;
   mouseDragActive = false;
   resetEdgeCharge();
+  resetScrollTouchPull();
   pageTurn.abort();
   clearChapterRevealFallback();
+  clearScrollRevealFallback();
   invalidateTurnCloneCache(true);
   if (selectionTimer !== null) {
     window.clearTimeout(selectionTimer);
@@ -1838,7 +2123,7 @@ onBeforeUnmount(() => {
         :class="{
           'is-scrollbar-hidden': scrollbarHidden && !isPaginated,
           'is-paginated': isPaginated,
-          'is-underlay-hidden': isPaginated && hideUnderlayContent,
+          'is-underlay-hidden': isPaginated ? hideUnderlayContent : scrollUnderlayHidden,
           'is-rubberband-active': rubberbandActive,
         }"
         :style="paginatedScrollStyle"
@@ -1879,7 +2164,7 @@ onBeforeUnmount(() => {
             {{ isStealthCode ? `// ${chapter.title}` : chapter.title }}
           </h1>
           <div class="txt-body">
-            <p v-for="(para, idx) in chapter.paragraphs ?? []" :key="idx" class="txt-paragraph">
+            <p v-for="(para, idx) in visibleTxtParagraphs" :key="idx" class="txt-paragraph">
               {{ para }}
             </p>
           </div>
@@ -1971,18 +2256,22 @@ onBeforeUnmount(() => {
 
     <Transition name="edge-hint">
       <div
-        v-if="!isPaginated && edgeHint"
+        v-if="activeEdgeHint"
         class="edge-switch-hint"
         :class="[
-          edgeHint === 'prev' ? 'is-top' : 'is-bottom',
-          { 'is-below-topbar': edgeHint === 'prev' && topBarVisible },
+          activeEdgeHint.direction === 'prev' ? 'is-top' : 'is-bottom',
+          {
+            'is-below-topbar': activeEdgeHint.direction === 'prev' && topBarVisible,
+            'is-armed': activeEdgeHint.armed,
+            'is-blocked': activeEdgeHint.blocked,
+          },
         ]"
         role="status"
         aria-live="polite"
       >
-        <ArrowUp v-if="edgeHint === 'prev'" :size="13" :stroke-width="1.6" class="edge-hint-icon" />
+        <ArrowUp v-if="activeEdgeHint.direction === 'prev'" :size="13" :stroke-width="1.6" class="edge-hint-icon" />
         <ArrowDown v-else :size="13" :stroke-width="1.6" class="edge-hint-icon" />
-        <span>{{ edgeHint === "prev" ? "继续向上滚动返回上一章" : "继续向下滚动进入下一章" }}</span>
+        <span>{{ activeEdgeHint.text }}</span>
       </div>
     </Transition>
 
@@ -1999,6 +2288,7 @@ onBeforeUnmount(() => {
   min-height: 0;
   overflow: hidden;
   background-color: var(--bg-reader);
+  -webkit-tap-highlight-color: transparent;
 }
 
 .reader-canvas-wrap.is-paginated-wrap {
@@ -2281,6 +2571,8 @@ onBeforeUnmount(() => {
   line-height: var(--reader-line-height);
   color: var(--text-primary);
   user-select: text;
+  -webkit-user-select: text;
+  -webkit-touch-callout: default;
   transition: opacity 120ms ease;
 }
 
@@ -2395,7 +2687,9 @@ onBeforeUnmount(() => {
 .reader-article.is-paginated .epub-body :deep(h1),
 .reader-article.is-paginated .epub-body :deep(h2),
 .reader-article.is-paginated .epub-body :deep(h3),
-.reader-article.is-paginated .epub-body :deep(h4) {
+.reader-article.is-paginated .epub-body :deep(h4),
+.reader-article.is-paginated .epub-body :deep(h5),
+.reader-article.is-paginated .epub-body :deep(h6) {
   break-inside: avoid;
   break-after: avoid;
 }
@@ -2410,10 +2704,16 @@ onBeforeUnmount(() => {
 
 .reader-article.is-paginated .epub-body :deep(img),
 .reader-article.is-paginated .epub-body :deep(figure),
+.reader-article.is-paginated .epub-body :deep(figcaption),
+.reader-article.is-paginated .epub-body :deep(blockquote),
 .reader-article.is-paginated .epub-body :deep(table),
 .reader-article.is-paginated .epub-body :deep(pre),
 .reader-article.is-paginated .chapter-nav {
   break-inside: avoid;
+}
+
+.epub-body :deep([data-qr-trailing-empty="true"]) {
+  display: none !important;
 }
 
 .reader-article.is-paginated .epub-body :deep(img) {
@@ -2519,6 +2819,19 @@ onBeforeUnmount(() => {
   bottom: calc(18px + var(--safe-bottom));
 }
 
+.edge-switch-hint.is-armed {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.edge-switch-hint.is-blocked {
+  color: var(--text-muted);
+}
+
+.edge-switch-hint.is-blocked .edge-hint-icon {
+  color: var(--text-muted);
+}
+
 .edge-hint-icon {
   flex-shrink: 0;
   color: var(--accent);
@@ -2571,6 +2884,7 @@ onBeforeUnmount(() => {
   font-weight: 600;
   line-height: 1.38;
   letter-spacing: 0.04em;
+  text-indent: 0;
   color: var(--text-primary);
 }
 
@@ -2598,14 +2912,16 @@ onBeforeUnmount(() => {
   text-indent: var(--reader-first-line-indent);
   text-align: justify;
   letter-spacing: 0.015em;
-  word-break: break-word;
-  overflow-wrap: anywhere;
+  overflow-wrap: break-word;
+  line-break: strict;
 }
 
 .epub-body :deep(h1),
 .epub-body :deep(h2),
 .epub-body :deep(h3),
-.epub-body :deep(h4) {
+.epub-body :deep(h4),
+.epub-body :deep(h5),
+.epub-body :deep(h6) {
   margin: 1.5em 0 0.85em;
   line-height: 1.38;
   font-weight: 600;
@@ -2634,8 +2950,17 @@ onBeforeUnmount(() => {
   text-indent: var(--reader-first-line-indent);
   text-align: justify;
   letter-spacing: 0.015em;
-  word-break: break-word;
-  overflow-wrap: anywhere;
+  overflow-wrap: break-word;
+  line-break: strict;
+}
+
+.epub-body :deep(p[align="center"]),
+.epub-body :deep(p[style*="text-align: center"]),
+.epub-body :deep(p[style*="text-align:center"]),
+.epub-body :deep(figure p),
+.epub-body :deep(.center),
+.epub-body :deep(.text-center) {
+  text-indent: 0;
 }
 
 .epub-body :deep(blockquote) {

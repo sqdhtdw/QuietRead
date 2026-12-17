@@ -189,9 +189,41 @@ function initSystemThemeListener() {
   themeMediaBound = true;
 }
 
+export const THEME_META_COLORS: Record<
+  ThemeId,
+  { page: string; reader: string; scheme: "light" | "dark" }
+> = {
+  paper: { page: "#f5f5f7", reader: "#fbfbfa", scheme: "light" },
+  sepia: { page: "#f4ecd8", reader: "#f7f0df", scheme: "light" },
+  sage: { page: "#e7efe6", reader: "#edf4ec", scheme: "light" },
+  ink: { page: "#141415", reader: "#161618", scheme: "dark" },
+};
+
+/** 同步 <meta name="theme-color"> 与根元素 color-scheme，防止冷启动/切章/安全区露出异色边 */
+export function syncThemeMetaColor(theme: ThemeId, inReader?: boolean) {
+  if (typeof document === "undefined") return;
+  const root = document.documentElement;
+  const readerActive = inReader ?? root.classList.contains("is-reader-active");
+  const entry = THEME_META_COLORS[theme] ?? THEME_META_COLORS.paper;
+  const color = readerActive ? entry.reader : entry.page;
+  root.style.colorScheme = entry.scheme;
+
+  let meta = document.querySelector<HTMLMetaElement>('meta[name="theme-color"]');
+  if (!meta && document.head) {
+    meta = document.createElement("meta");
+    meta.name = "theme-color";
+    document.head.appendChild(meta);
+  }
+  if (meta && meta.content !== color) {
+    meta.content = color;
+  }
+}
+
 export function applySettingsToDom(settings: AppSettings) {
   const root = document.documentElement;
-  root.setAttribute("data-theme", resolveEffectiveTheme(settings));
+  const theme = resolveEffectiveTheme(settings);
+  root.setAttribute("data-theme", theme);
+  syncThemeMetaColor(theme);
   root.classList.toggle("is-window-translucent", (settings.windowOpacity ?? 1) < 0.999);
   root.style.setProperty("--reader-font-family", formatFontFamily(settings.fontFamily));
   root.style.setProperty("--reader-font-size", `${settings.fontSize}px`);

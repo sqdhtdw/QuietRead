@@ -1,6 +1,6 @@
 [package]
 name = "quietread"
-version = "2.0.0"
+version = "2.0.1"
 description = "极简安静的 Windows 本地小说阅读器"
 authors = ["sqdhtdw"]
 license = "MIT"

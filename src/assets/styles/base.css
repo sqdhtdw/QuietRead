@@ -1,6 +1,14 @@
 html,
-body {
+body,
+#app {
   overscroll-behavior: none;
+  background-color: var(--bg-page);
+}
+
+html.is-reader-active,
+html.is-reader-active body,
+html.is-reader-active #app {
+  background-color: var(--bg-reader);
 }
 
 body {
@@ -10,8 +18,17 @@ body {
   color: var(--text-primary);
   background-color: var(--bg-page);
   user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
   -webkit-font-smoothing: antialiased;
   text-rendering: optimizeLegibility;
+}
+
+input,
+textarea {
+  user-select: text;
+  -webkit-user-select: text;
+  -webkit-touch-callout: default;
 }
 
 input:focus-visible,

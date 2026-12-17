@@ -189,6 +189,7 @@ onBeforeUnmount(() => {
   padding: calc(24px + var(--safe-top)) calc(24px + var(--safe-right))
     calc(24px + var(--safe-bottom)) calc(24px + var(--safe-left));
   background-color: var(--backdrop-dim);
+  overscroll-behavior: contain;
 }
 
 .modal-card {
@@ -252,6 +253,7 @@ onBeforeUnmount(() => {
   flex-direction: column;
   gap: 3px;
   overflow-y: auto;
+  overscroll-behavior: contain;
 }
 
 .nav-item {
@@ -319,6 +321,7 @@ onBeforeUnmount(() => {
   min-width: 0;
   min-height: 0;
   overflow-y: auto;
+  overscroll-behavior: contain;
   padding: 16px 22px 24px;
 }
 

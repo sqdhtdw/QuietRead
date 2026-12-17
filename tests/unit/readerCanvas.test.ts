@@ -1,6 +1,7 @@
 import { createApp, defineComponent, nextTick, ref } from "vue";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import ReaderCanvas, { type PageStatePayload } from "@/components/reader/ReaderCanvas.vue";
+import { syncThemeMetaColor, THEME_META_COLORS } from "@/stores/settings";
 import type { ChapterContent, PageTurnMode, ReadingMode } from "@/types";
 
 class MockResizeObserver {
@@ -513,6 +514,140 @@ describe("ReaderCanvas 翻页换算与滚轮防误触状态机", () => {
     await nextTick();
     expect(ctx.scroll.scrollLeft).toBe(402);
     expect(ctx.scroll.classList.contains("is-underlay-hidden")).toBe(false);
+
+    ctx.unmount();
+  });
+
+  it("scroll 模式触控边缘切章：同一次滑到底不误切，停稳后二次上拉/下拉切章、兼容短章并防首末章误触发", async () => {
+    function makeTouchEvent(
+      type: "touchstart" | "touchmove" | "touchend" | "touchcancel",
+      x: number,
+      y: number,
+    ): Event {
+      const ev = new Event(type, { bubbles: true, cancelable: true });
+      const point = { clientX: x, clientY: y };
+      Object.defineProperty(ev, "touches", {
+        value: type === "touchend" || type === "touchcancel" ? [] : [point],
+        configurable: true,
+      });
+      Object.defineProperty(ev, "changedTouches", { value: [point], configurable: true });
+      return ev;
+    }
+
+    const ctx = mountCanvas("scroll", "scroll");
+    defineBoxMetrics(ctx.scroll, { clientWidth: 402, clientHeight: 778, scrollHeight: 1600 });
+
+    // 1. 起手位于正文中部（未触底）一路滑到底部 -> 同一次拖拽严禁触发切章或弹出提示
+    ctx.scroll.scrollTop = 300;
+    ctx.wrap.dispatchEvent(makeTouchEvent("touchstart", 200, 600));
+    ctx.scroll.scrollTop = 822; // 滑到底部（1600 - 778 = 822）
+    ctx.wrap.dispatchEvent(makeTouchEvent("touchmove", 200, 460));
+    await nextTick();
+    expect(ctx.host.querySelector(".edge-switch-hint")).toBeNull();
+    ctx.wrap.dispatchEvent(makeTouchEvent("touchend", 200, 460));
+    expect(ctx.wheelNext).not.toHaveBeenCalled();
+
+    // 2. 已在底部停稳（容差 <= 2px，测试 820.5 模拟 @3x 小数像素）-> 再次上拉触发提示并切下一章
+    ctx.scroll.scrollTop = 820.5;
+    ctx.wrap.dispatchEvent(makeTouchEvent("touchstart", 200, 620));
+    ctx.wrap.dispatchEvent(makeTouchEvent("touchmove", 200, 585)); // pull=35px -> 继续上拉提示
+    await nextTick();
+    expect(ctx.host.querySelector(".edge-switch-hint")?.textContent).toContain("继续上拉进入下一章");
+    ctx.wrap.dispatchEvent(makeTouchEvent("touchmove", 200, 530)); // pull=90px >= 68 -> 松手进入下一章
+    await nextTick();
+    expect(ctx.host.querySelector(".edge-switch-hint")?.textContent).toContain("松手进入下一章");
+    const article = ctx.host.querySelector<HTMLElement>("article.reader-article")!;
+    expect(article.style.transform).toMatch(/^translate3d\(0(?:px)?, -\d+px, 0(?:px)?\)$/);
+    ctx.wrap.dispatchEvent(makeTouchEvent("touchend", 200, 530));
+    await nextTick();
+    expect(ctx.wheelNext).toHaveBeenCalledTimes(1);
+    expect(article.style.transform).toBe("");
+
+    // 3. 顶部停稳（scrollTop = 1.5 <= 2）-> 下拉触发切回上一章并先遮挡底层防闪章首，revealScrollUnderlay 后显影
+    ctx.scroll.scrollTop = 1.5;
+    ctx.wrap.dispatchEvent(makeTouchEvent("touchstart", 200, 260));
+    ctx.wrap.dispatchEvent(makeTouchEvent("touchmove", 200, 350)); // pull=90px
+    await nextTick();
+    expect(ctx.host.querySelector(".edge-switch-hint")?.textContent).toContain("松手返回上一章");
+    ctx.wrap.dispatchEvent(makeTouchEvent("touchend", 200, 350));
+    await nextTick();
+    expect(ctx.wheelPrev).toHaveBeenCalledTimes(1);
+    expect(ctx.scroll.classList.contains("is-underlay-hidden")).toBe(true);
+    ctx.canvasRef.value!.revealScrollUnderlay();
+    await nextTick();
+    expect(ctx.scroll.classList.contains("is-underlay-hidden")).toBe(false);
+
+    // 4. 短章节（scrollHeight <= clientHeight + 2）同时满足触顶/触底 -> 上拉下一章、下拉上一章互不干扰
+    defineBoxMetrics(ctx.scroll, { clientWidth: 402, clientHeight: 778, scrollHeight: 500 });
+    ctx.scroll.scrollTop = 0;
+    ctx.wrap.dispatchEvent(makeTouchEvent("touchstart", 200, 500));
+    ctx.wrap.dispatchEvent(makeTouchEvent("touchmove", 200, 410));
+    ctx.wrap.dispatchEvent(makeTouchEvent("touchend", 200, 410));
+    expect(ctx.wheelNext).toHaveBeenCalledTimes(2);
+
+    ctx.wrap.dispatchEvent(makeTouchEvent("touchstart", 200, 300));
+    ctx.wrap.dispatchEvent(makeTouchEvent("touchmove", 200, 390));
+    ctx.wrap.dispatchEvent(makeTouchEvent("touchend", 200, 390));
+    expect(ctx.wheelPrev).toHaveBeenCalledTimes(2);
+    ctx.canvasRef.value!.revealScrollUnderlay();
+
+    // 5. 全书末章时仅提示「已是最后一章」且松手不切章
+    ctx.hasNext.value = false;
+    await nextTick();
+    ctx.wrap.dispatchEvent(makeTouchEvent("touchstart", 200, 500));
+    ctx.wrap.dispatchEvent(makeTouchEvent("touchmove", 200, 410));
+    await nextTick();
+    expect(ctx.host.querySelector(".edge-switch-hint")?.textContent).toContain("已是最后一章");
+    ctx.wrap.dispatchEvent(makeTouchEvent("touchend", 200, 410));
+    expect(ctx.wheelNext).toHaveBeenCalledTimes(2);
+    expect(article.style.transform).toBe("");
+
+    ctx.unmount();
+  });
+
+  it("折叠章末连续空段落不误伤纯插图尾页，注脚点击放行且 theme-color 随四套主题同步", async () => {
+    const ctx = mountCanvas("paginated-single", "curl");
+    // 1. TXT 尾部连续空段落被折叠
+    ctx.chapter.value = {
+      ...SAMPLE_CHAPTER,
+      paragraphs: ["有效首段。", "有效末段。", "", "   ", "\u3000"],
+    };
+    await nextTick();
+    expect(ctx.host.querySelectorAll(".txt-paragraph").length).toBe(2);
+
+    // 2. EPUB 章末连续空段落被标记隐藏，但包含 img 的尾段绝不被误隐藏
+    ctx.chapter.value = {
+      bookId: "0123456789abcdef01234567",
+      format: "epub",
+      chapterIndex: 0,
+      title: "插图章",
+      totalChapters: 2,
+      charCount: 40,
+      paragraphs: null,
+      html: '<p>正文段落<sup role="doc-noteref">1</sup></p><p><img src="data:image/gif;base64,R0lGODlhAQABAAD/ACwAAAAAAQABAAACADs=" alt="插图" /></p><p><br/></p><p>&nbsp;</p>',
+      anchorId: null,
+    };
+    await nextTick();
+    const epubPs = ctx.host.querySelectorAll<HTMLElement>(".epub-body p");
+    expect(epubPs.length).toBe(4);
+    expect(epubPs[0].hasAttribute("data-qr-trailing-empty")).toBe(false);
+    expect(epubPs[1].hasAttribute("data-qr-trailing-empty")).toBe(false); // 含 img，必须保留！
+    expect(epubPs[2].getAttribute("data-qr-trailing-empty")).toBe("true");
+    expect(epubPs[3].getAttribute("data-qr-trailing-empty")).toBe("true");
+
+    // 3. 点击注脚元素优先放行，不触发中央菜单或翻页
+    const noteRef = ctx.host.querySelector<HTMLElement>('[role="doc-noteref"]')!;
+    noteRef.dispatchEvent(new MouseEvent("click", { clientX: 201, clientY: 400, bubbles: true }));
+    expect(ctx.centerClick).not.toHaveBeenCalled();
+
+    // 4. 四套主题 syncThemeMetaColor 同步 <meta name="theme-color"> 与 colorScheme
+    syncThemeMetaColor("ink", true);
+    const meta = document.querySelector<HTMLMetaElement>('meta[name="theme-color"]')!;
+    expect(meta.content).toBe(THEME_META_COLORS.ink.reader);
+    expect(document.documentElement.style.colorScheme).toBe("dark");
+    syncThemeMetaColor("sepia", true);
+    expect(meta.content).toBe(THEME_META_COLORS.sepia.reader);
+    expect(document.documentElement.style.colorScheme).toBe("light");
 
     ctx.unmount();
   });

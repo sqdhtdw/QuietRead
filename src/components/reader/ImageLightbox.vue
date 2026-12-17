@@ -36,6 +36,7 @@ const emit = defineEmits<{
   padding: calc(32px + var(--safe-top)) calc(20px + var(--safe-right))
     calc(32px + var(--safe-bottom)) calc(20px + var(--safe-left));
   background-color: rgba(18, 18, 18, 0.86);
+  overscroll-behavior: contain;
   cursor: zoom-out;
 }
 

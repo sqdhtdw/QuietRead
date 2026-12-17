@@ -7,7 +7,7 @@
 ## 1. 项目定位与实测基准环境
 
 ### 1.1 产品定位
-- **项目名称**：QuietRead（当前版本：`2.0.0`）
+- **项目名称**：QuietRead（当前版本：`2.0.1`）
 - **目标平台**：Windows 10 / Windows 11（x86_64，WebView2）为主端；同步支持 iOS 15+（`aarch64-apple-ios`，WKWebView）跨平台后端条件编译与免签名 `.ipa` 云端侧载出包（移动端专属触控交互与安全区排版在后续独立阶段适配）
 - **核心理念**：参考 **Typora** 与 **Apple Books**，打造安静、克制、高留白、低干扰的轻量级本地小说阅读器，让正文始终处于视觉绝对中心，同时兼顾大体积 TXT（数十 MB、上万章）与标准 EPUB 图文书的流畅阅读。
 - **数据原则**：本地优先、离线可读；个人书库、缓存与 SQLite 数据库仅存于本机应用数据目录，严禁上传或纳入 Git 版本控制（仅应用内更新按需请求 GitHub Releases 公开清单）。
@@ -72,7 +72,7 @@
   - Windows 桌面专属模块（DPAPI、`opacity.rs`、`mini_window.rs`、`tray.rs`、`shortcut.rs`、`watcher.rs` 实时监听、`single_instance.rs`、`tomato.rs` 本地托管子进程与 `explorer.exe` 打开目录）均采用 `#[cfg(target_os = "windows")]` 隔离，非 Windows 平台提供同签名跨平台实现或安全 No-op 桩函数，保证 `lib.rs` 注册的全部 Commands 均可正常编译调用；
   - 凭据静态加密在非 Windows（含 iOS）采用应用沙盒独立随机密钥文件（`{data_dir}/.quietread-sandbox.key`，Unix `0o600` 权限，已列入缓存清理受保护文件名白名单且不随备份导出）+ 纯 Rust `SHA-256` 流加密与 `HMAC-SHA256` 认证（`sandbox_hex:` 前缀），使 WebDAV、AI、OPDS 与自定义 TTS 密钥可在 iPhone 沙盒持久化；
   - iOS 系统「打开方式」通过 `src-tauri/Info.ios.plist` 声明 `.epub` / `.txt` 文档类型、`LSSupportsOpeningDocumentsInPlace = false`（确保系统自动拷贝至应用沙盒 `Documents/Inbox/` 避免安全作用域受限）、`CADisableMinimumFrameDurationOnPhone = true`（解锁 iPhone ProMotion 120Hz 高刷新率滚动与动画）及 `UIBackgroundModes = ["audio"]` 后台音频播放能力，并在 `lib.rs` 监听 `#[cfg(target_os = "ios")] RunEvent::Opened { urls }`，将 `file://` URL 提取为本地路径写入 `pending_open_files` 并派发 `app://open-files`；同时通过 `src-tauri/tauri.ios.conf.json` 显式覆盖主窗口 `visible: true`（Tauri v2 自动按 RFC 7396 合并），防止 Windows 防白屏用的 `visible: false` 影响 iOS 首屏显示；
-  - 前端 `index.html` 声明 `viewport-fit=cover`，全局 `tokens.css` / `base.css` 统一映射 `--safe-top` / `--safe-bottom` / `--safe-left` / `--safe-right`（`env(safe-area-inset-*, 0px)`）、禁用整页 `overscroll-behavior` 回弹并在 `< 640px` 强制表单输入字号 `16px` 防止 iOS 聚焦放大；通过 `src/utils/platform.ts` 在 iOS 端自动隐藏 Windows 窗口控制按钮、摸鱼小窗/置顶按钮并跳过桌面自动更新器与桌面拖放监听；`< 640px` 书架顶栏采用双行布局（首行汉堡侧边栏菜单 + 标题 + 不折行搜书/导入按钮，次行全宽搜索框），筛选栏支持横向平滑滚动不裁切，设置弹窗自动转为全屏单列 + 顶部横向分类胶囊；
+  - 前端 `index.html` 声明 `viewport-fit=cover` 与动态 `<meta name="theme-color">`，全局 `tokens.css` / `base.css` 与 `settingsStore` 实时同步四套主题下的根背景色、`theme-color`、`color-scheme` 与 `--safe-*` 安全区，禁用整页 `overscroll-behavior` 回弹、抽屉/弹窗强制 `overscroll-behavior: contain`、非正文 UI 禁用 `-webkit-touch-callout`（保留 `.reader-article` 原生划词）并在 `< 640px` 强制表单输入字号 `16px` 防止 iOS 聚焦放大；通过 `src/utils/platform.ts` 在 iOS 端自动隐藏 Windows 窗口控制按钮、摸鱼小窗/置顶按钮并跳过桌面自动更新器与桌面拖放监听；`scroll` 模式补充移动端触控二次上拉/下拉边缘切章（`<= 2px` 容差、兼容短章与防单次滑底误触、下拉回上一章对齐底部后显影防闪头），`ReaderView` 监听 `visibilitychange(hidden)` 与 `pagehide` 同步采样并跳过防抖即时落盘阅读锚点；`< 640px` 书架顶栏采用双行布局（首行汉堡侧边栏菜单 + 标题 + 不折行搜书/导入按钮，次行全宽搜索框），筛选栏支持横向平滑滚动不裁切，设置弹窗自动转为全屏单列 + 顶部横向分类胶囊；
   - **120Hz 左右仿真翻页与手势引擎（`pageTurnMode`）**：`app_settings` 新增 `pageTurnMode`（`scroll` 上下滚动 / `slide` 左右平移 / `curl` 左右仿真，iOS 端默认 `curl` + 单栏分页，桌面端默认 `scroll`，老库缺省按既有 `readingMode` 平滑回退）。分页舞台采用全屏贯通纸面配合隐藏安全区探针读取 `--safe-*` 像素，严格按 `Math.floor` 整数像素对齐 `column-width` / `pageStride` / `stageLeftInset` / `translate3d`，配合段落索引与首字符偏移双锚点保位防重排跳变；分页态提供三段式点击热区（左 `30%` 上一页 / 中 `40%` 切换顶底栏 / 右 `30%` 下一页）与触摸跟手拖拽（`10px` 死区保护长按划词，最左侧 `18px` 边缘拖动留给 iOS 系统返回手势且不影响左侧点击热区，桌面宽屏 `>= 640px` 禁用鼠标左键拖拽保留原生划词；支持途中反向快拉取消，位移超 `25%` 或轻扫速度达标则以 `260ms`～`300ms` `cubic-bezier(0.22, 1, 0.36, 1)` 补全翻页，快翻连点支持打断并快速落定上一页后衔接下一页；全书首末章边界施加非线性橡皮筋阻力直接位移回弹而不进入空白翻页层）；`curl` 模式彻底废弃 `rotateY` 透视旋转与中途淡出，采用纯 `overflow: hidden` + `translate3d` + `opacity` **三层折痕卷页模型**（静止底层目标页 + 右侧 `44px` 软阴影、表层盖页外裁切 `c - W` 与内反位移 `W - c` 锁死文字坐标 `0px`、折痕纸背卷边层 `FlapA`/`FlapB` + 自由边 `24px` 暗影 + 独立外层镜像壳 `translate3d(W,0,0) scaleX(-1)` 透出低不透明度哑光纸背字影 + 折痕圆柱明暗过渡，完美适配素白/羊皮/护眼/墨夜 4 套主题），并持久化缓存正面与纸背章节克隆层（仅在章节/排版/视口/主题/插图解码变更时重建、翻页起手仅同步页码位移，且仅在翻页期挂 GPU `will-change`），跨章回翻上一章末页全程以同主题纸面遮挡至末页对齐后显影，全面联动 TTS 听书跨页自动翻页与自动阅读定时翻页；
   - 云端构建由 `.github/workflows/ios-build.yml`（`macos-latest`，支持 `workflow_dispatch` 与 `v*` 标签并行触发）执行：`yarn tauri ios init --ci` → Python `plistlib` 合并 `src-tauri/Info.ios.plist` → `yarn tauri ios build --target aarch64 --no-sign --ci`（含 `xcodebuild archive` 免签名归档兜底）→ `lipo -archs` 校验真机 `arm64` 切片 → 打包 `QuietRead_<version>_ios-unsigned.ipa` 并上传 Artifact / 附加至 Release 资产（供免费 Apple ID 通过 Sideloadly / SideStore 侧载安装）；`src-tauri/gen/` 已在 `.gitignore` 中忽略。
 
@@ -1128,3 +1128,8 @@ pub async fn sync_webdav_now(app: AppHandle, state: State<'_, AppState>, silent:
 ## 9. 版本管理与交付约定
 - 所有提交严格遵循 Conventional Commits：`feat:` / `fix:` / `refactor:` / `docs:` / `chore:`。
 - 每个 Step 完成并通过对应构建、静态检查与测试验证后，先汇报改动摘要与验证状态，**经用户确认后再执行 `git add`、`git commit` 与 `git push`**。
+- **长期强制版本号递增规范（适用于全部后续功能、修复与体验调整提交）**：
+  1. **强制按 SemVer 递增**：每次涉及功能、修复或体验调整的代码提交均须递增版本号（Bug 修复 / 体验微调升修订号 `patch`，新功能 / 较大重构升次版本号 `minor`，破坏性大改升主版本号 `major`），严禁沿用上一版本号（纯文档或注释调整除外）。
+  2. **全仓同步且不改包标识**：每次递增前须全局搜索旧版本号，同步更新 `package.json`、`src-tauri/tauri.conf.json`、`src-tauri/Cargo.toml`、`src-tauri/Cargo.lock`、`SPEC.md` 及前端界面/设置页展示的版本常量（如有）；**始终保持 Bundle Identifier（`com.quietread.app`）不变**，确保 iPhone 覆盖安装保留本地书籍与设置。
+  3. **CI 与 Tag 联动**：保持 `.github/workflows/ios-build.yml` 与 `.github/workflows/release.yml` 动态读取版本号生成产物文件名（不得硬编码旧版本）；推送 `origin/main` 后同步创建带发版说明的附注标签并推送（`vX.Y.Z`），触发自动构建并挂到对应 GitHub Release。
+  4. **提交前自检**：提交前核查全仓版本号一致；凡改动涉及 `Cargo.toml` / `Cargo.lock`，必须补跑 Rust 检查（如 `cargo clippy --offline --manifest-path src-tauri/Cargo.toml -- -D warnings` 或 `cargo test --offline --manifest-path src-tauri/Cargo.toml --lib`），并在交付汇报中明确写出「旧版本 → 新版本」和对应标签。

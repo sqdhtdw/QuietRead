@@ -26,7 +26,7 @@ import { useReadingTracker } from "@/composables/useReadingTracker";
 import { useScrollProgress, type ScrollSnapshot } from "@/composables/useScrollProgress";
 import { useTts } from "@/composables/useTts";
 import { readerStore } from "@/stores/reader";
-import { settingsStore } from "@/stores/settings";
+import { settingsStore, syncThemeMetaColor } from "@/stores/settings";
 import { toastStore } from "@/stores/toast";
 import { updaterStore } from "@/stores/updater";
 import type { BookHighlight, BookmarkItem, HighlightColor, PurifyScope, SettingsTabId } from "@/types";
@@ -84,6 +84,8 @@ let autoReadPatchTimer: number | null = null;
 let pendingAutoReadPatch: { autoScrollSpeed?: number; autoFlipIntervalSec?: number } = {};
 let lastSnapshot: ScrollSnapshot = { scrollRatio: 0, anchorSnippet: "" };
 let lastCenterToggleAt = 0;
+let lastImmediateSaveKey = "";
+let lastImmediateSaveAt = 0;
 
 function isTouchChromeMode(): boolean {
   if (isIosPlatform()) return true;
@@ -325,6 +327,24 @@ function flushActiveProgress() {
     return;
   }
   scrollTracker.flush();
+}
+
+/** 切后台 / pagehide / 失焦时跳过防抖，先同步采样精确阅读锚点再立即落盘，避免依赖会被后台暂停的 rAF */
+function persistProgressImmediately() {
+  if (!r.book || !r.chapter) return;
+  cancelPaginatedPersist();
+  scrollTracker.cancelPending();
+  const snap = captureActiveSnapshot();
+  readerStore.updateLiveScroll(snap.scrollRatio);
+  const saveKey = `${r.book.summary.id}|${r.chapterIndex}|${snap.scrollRatio.toFixed(5)}|${snap.anchorSnippet}`;
+  const now = performance.now();
+  if (saveKey !== lastImmediateSaveKey || now - lastImmediateSaveAt > 150) {
+    lastImmediateSaveKey = saveKey;
+    lastImmediateSaveAt = now;
+    void readerStore.persistProgress(snap.scrollRatio, snap.anchorSnippet);
+  }
+  void readingTracker.flush();
+  flushAutoReadPatch();
 }
 
 function flushAutoReadPatch() {
@@ -686,14 +706,18 @@ async function applyRestoreRequest(
       if (el) {
         el.scrollTop = Math.max(0, el.scrollHeight - el.clientHeight);
       }
+      canvasRef.value?.revealScrollUnderlay();
       const snap = scrollTracker.captureSnapshot();
       lastSnapshot = snap;
       readerStore.updateLiveScroll(snap.scrollRatio);
       void readerStore.persistProgress(snap.scrollRatio, snap.anchorSnippet);
-    } else if (req.highlightId || req.anchorSnippet) {
-      const snap = scrollTracker.captureSnapshot();
-      lastSnapshot = snap;
-      readerStore.updateLiveScroll(snap.scrollRatio);
+    } else {
+      canvasRef.value?.revealScrollUnderlay();
+      if (req.highlightId || req.anchorSnippet) {
+        const snap = scrollTracker.captureSnapshot();
+        lastSnapshot = snap;
+        readerStore.updateLiveScroll(snap.scrollRatio);
+      }
     }
   });
 }
@@ -1172,14 +1196,20 @@ function handleWindowBlur() {
   if (miniMode.value) {
     syncMiniFadeState(false);
   }
-  flushActiveProgress();
-  flushAutoReadPatch();
+  persistProgressImmediately();
 }
 
 function handleVisibilityChange() {
-  if (document.visibilityState !== "visible" && autoRead.active.value && !autoRead.paused.value) {
-    autoRead.pause();
+  if (document.visibilityState === "hidden") {
+    if (autoRead.active.value && !autoRead.paused.value) {
+      autoRead.pause();
+    }
+    persistProgressImmediately();
   }
+}
+
+function handlePageHide() {
+  persistProgressImmediately();
 }
 
 useReaderShortcuts({
@@ -1248,10 +1278,13 @@ useReaderShortcuts({
 });
 
 onMounted(() => {
+  document.documentElement.classList.add("is-reader-active");
+  syncThemeMetaColor(settingsStore.effectiveTheme.value, true);
   window.addEventListener("pointermove", handlePointerMove, { passive: true });
   document.documentElement.addEventListener("mouseenter", handleDocumentMouseEnter);
   document.documentElement.addEventListener("mouseleave", handleDocumentMouseLeave);
   document.addEventListener("visibilitychange", handleVisibilityChange);
+  window.addEventListener("pagehide", handlePageHide);
   window.addEventListener("focus", handleWindowFocus);
   window.addEventListener("blur", handleWindowBlur);
   window.addEventListener("beforeunload", handleWindowBlur);
@@ -1261,7 +1294,9 @@ onMounted(() => {
 });
 
 onBeforeUnmount(() => {
+  document.documentElement.classList.remove("is-reader-active");
   document.documentElement.classList.remove("is-mini-window");
+  syncThemeMetaColor(settingsStore.effectiveTheme.value, false);
   autoRead.stop();
   flushAutoReadPatch();
   clearHideTimer();
@@ -1273,6 +1308,7 @@ onBeforeUnmount(() => {
   document.documentElement.removeEventListener("mouseenter", handleDocumentMouseEnter);
   document.documentElement.removeEventListener("mouseleave", handleDocumentMouseLeave);
   document.removeEventListener("visibilitychange", handleVisibilityChange);
+  window.removeEventListener("pagehide", handlePageHide);
   window.removeEventListener("focus", handleWindowFocus);
   window.removeEventListener("blur", handleWindowBlur);
   window.removeEventListener("beforeunload", handleWindowBlur);
